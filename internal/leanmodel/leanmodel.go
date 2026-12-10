@@ -1,9 +1,12 @@
+//go:build leanmodel
+
 // Package leanmodel runs the Lean model of the analyzer, proof/Main.lean,
 // for the differential tests that hold the Go code to it.
 //
-// The tests that use it build with the leanmodel tag, and need
-// ZLC_LEAN_MODEL set to the built zlcmodel binary. Under the tag a missing
-// binary fails the test: a differential test that skips proves nothing.
+// It builds with the leanmodel tag, as the tests that use it do, so that
+// coverage of the analyzer does not count it. They need ZLC_LEAN_MODEL set
+// to the built zlcmodel binary. Under the tag a missing binary fails the
+// test: a differential test that skips proves nothing.
 package leanmodel
 
 import (
