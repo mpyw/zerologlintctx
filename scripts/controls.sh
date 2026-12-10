@@ -91,6 +91,20 @@ control "an event is made from a Context, as it is from a Logger" internal/chain
     's/st\.typ == zerologapi\.TypeEvent && m\.Result == zerologapi\.TypeLogger/st.typ == zerologapi.TypeEvent \&\& m.Result != zerologapi.TypeNone/' \
     go test -tags leanmodel -count=1 -run TestTraceStateAgreesWithLean ./internal/chain
 
+# The analyzer on generated programs: tracing.go against Prog.lean.
+control "a nil event on a Phi is a no" internal/chain/tracing.go \
+    's/if ssaflow\.IsNilConst\(v\) \{\n\t\treturn neutral/if ssaflow.IsNilConst(v) {\n\t\treturn no/' \
+    go test -tags leanmodel -count=1 -run TestProgramAgreesWithLean .
+control "a Phi merges with some" internal/chain/tracing.go \
+    's/return all\(verdictsOf\(ssaflow\.LiveEdgeValues\(val\)/return some(verdictsOf(ssaflow.LiveEdgeValues(val)/' \
+    go test -tags leanmodel -count=1 -run TestProgramAgreesWithLean .
+control "a fresh context counts as a context" internal/chain/tracing.go \
+    's/return len\(cc\.Args\) > 0 && isFreshContext/return false \&\& isFreshContext/' \
+    go test -tags leanmodel -count=1 -run TestProgramAgreesWithLean .
+control "a func literal call is its returned parameter only" internal/chain/tracing.go \
+    's/found = tr\.traceValue\(result, st\)\.or\(func\(\) verdict \{\n\t+return tr\.traceArgumentReturned\(result, fn, call, st\)\n\t+\}\)/found = tr.traceValue(result, st)/' \
+    go test -tags leanmodel -count=1 -run 'TestProgramAgreesWithLean|TestOrCycleAgreesWithLean' .
+
 # The library table: zerologapi.go against Zerolog.lean, on zerolog itself.
 control "Logger.Output keeps every source" internal/zerologapi/zerologapi.go \
     's/Kind: KindChain, Recv: TypeLogger, Result: TypeLogger, Keeps: SourceStored,/Kind: KindChain, Recv: TypeLogger, Result: TypeLogger, Keeps: AllSources,/' \

@@ -1,0 +1,248 @@
+//go:build leanmodel
+
+package zerologlintctx_test
+
+import (
+	"fmt"
+	"math/rand/v2"
+	"strings"
+)
+
+// genProgram writes the Go source of package name, which has a function f
+// whose events go through branches and loops, and are logged where a
+// terminator is called on them.
+//
+// What it leaves out is what the Lean model does not have: the events are
+// local variables that nothing else holds, are never copied by a call or a
+// closure, and the loggers are each made once, before anything else. A Ctx
+// call on an event always gives its result back to the event it was called
+// on, so that the analyzer's search for an event updated in place (see
+// eventIndex.eventCtxSetInPlace) finds what the trace of the chain finds.
+func genProgram(name string, rng *rand.Rand, opts genOptions) string {
+	g := &progGen{rng: rng, opts: opts}
+	g.loggers = 2 + rng.IntN(4)
+	g.events = 1 + rng.IntN(3)
+	g.conds = 3
+
+	var bodyBuf strings.Builder
+	g.out = &bodyBuf
+	g.indent = 1
+	g.declareLoggers()
+	if opts.literals {
+		g.line("id := func(e *zerolog.Event) *zerolog.Event { return e }")
+		g.line("_ = id")
+	}
+	g.declareEvents()
+	g.block(0, false, 2+rng.IntN(5))
+
+	var src strings.Builder
+	fmt.Fprintf(&src, "package %s\n\nimport (\n\t\"context\"\n\t\"io\"\n\n\t\"github.com/rs/zerolog\"\n\t\"github.com/rs/zerolog/log\"\n)\n\n", name)
+	src.WriteString("var _ = log.Info\nvar _ = context.Background\n\n")
+	bodyText := bodyBuf.String()
+	if opts.oneTerminator {
+		bodyText = g.keepOneTerminator(bodyText)
+	}
+	src.WriteString("func f(ctx context.Context, w io.Writer, c0, c1, c2 bool, n int) {\n")
+	src.WriteString(bodyText)
+	src.WriteString("}\n")
+	return src.String()
+}
+
+// genOptions says which parts of the model a program may use.
+type genOptions struct {
+	// ctxCalls lets an event take a Ctx call. An event is then never
+	// another's: Event.Ctx changes the event it is called on, so that a call
+	// on one variable would give context to the other, as the analyzer finds
+	// (eventIndex.eventCtxSetInPlace), and the model has no heap to say so.
+	ctxCalls bool
+	// literals lets an event pass through a func literal that returns it.
+	// The program then has one terminator: with a func literal called more
+	// than once, the analyzer's answer for a terminator depends on which
+	// terminator it traced before (#408), and the model's does not.
+	literals bool
+	// oneTerminator keeps one of the terminators of the program.
+	oneTerminator bool
+}
+
+type progGen struct {
+	rng     *rand.Rand
+	opts    genOptions
+	out     *strings.Builder
+	indent  int
+	loggers int
+	events  int
+	conds   int
+}
+
+func (g *progGen) line(format string, args ...any) {
+	g.out.WriteString(strings.Repeat("\t", g.indent))
+	fmt.Fprintf(g.out, format, args...)
+	g.out.WriteByte('\n')
+}
+
+// terminatorMarker begins each terminator line as it is written.
+const terminatorMarker = "//TERMINATOR "
+
+// keepOneTerminator turns every terminator but one, chosen at random, into a
+// use of its event, so that the control flow stays as it was written. When
+// there is none, it adds one at the end.
+func (g *progGen) keepOneTerminator(body string) string {
+	lines := strings.Split(body, "\n")
+	var at []int
+	for i, l := range lines {
+		if strings.Contains(l, terminatorMarker) {
+			at = append(at, i)
+		}
+	}
+	if len(at) == 0 {
+		return body + fmt.Sprintf("\t%s.Msg(\"m\")\n", g.event())
+	}
+	keep := at[g.rng.IntN(len(at))]
+	for _, i := range at {
+		l := lines[i]
+		code := l[:strings.Index(l, terminatorMarker)]
+		event := strings.TrimSpace(code)[:strings.Index(strings.TrimSpace(code), ".")]
+		if i == keep {
+			lines[i] = code
+		} else {
+			lines[i] = strings.Repeat("\t", g.indentOf(l)) + "_ = " + event
+		}
+	}
+	return strings.Join(lines, "\n")
+}
+
+func (g *progGen) indentOf(line string) int { return len(line) - len(strings.TrimLeft(line, "\t")) }
+
+func (g *progGen) pick(options ...string) string { return options[g.rng.IntN(len(options))] }
+
+// declareLoggers makes l0, l1, ... each from the one before it or from
+// nothing, with a context, with narrowed sources, or with a fresh context.
+func (g *progGen) declareLoggers() {
+	for i := range g.loggers {
+		from := "l0"
+		if i > 0 {
+			from = fmt.Sprintf("l%d", g.rng.IntN(i))
+		}
+		var recipe string
+		if i == 0 {
+			recipe = g.pick("zerolog.New(w)", "zerolog.Nop()")
+		} else {
+			recipe = g.pick(
+				"zerolog.New(w)",
+				from+".With().Ctx(ctx).Logger()",
+				from+".With().Ctx(ctx).Logger()",
+				from+".With().Str(\"k\", \"v\").Logger()",
+				from+".With().Ctx(ctx).Str(\"k\", \"v\").Logger()",
+				from+".Level(zerolog.InfoLevel)",
+				from+".Output(w)",
+				from+".Output(w)",
+				from+".With().Ctx(context.Background()).Logger()",
+			)
+		}
+		g.line("l%d := %s", i, recipe)
+	}
+	for i := range g.loggers {
+		g.line("_ = l%d", i)
+	}
+}
+
+func (g *progGen) declareEvents() {
+	for i := range g.events {
+		g.line("var e%d *zerolog.Event", i)
+		g.line("_ = e%d", i)
+		if g.rng.IntN(10) > 2 {
+			g.line("e%d = %s", i, g.source())
+		}
+	}
+}
+
+// source makes an event.
+func (g *progGen) source() string {
+	l := fmt.Sprintf("l%d", g.rng.IntN(g.loggers))
+	switch g.rng.IntN(20) {
+	case 0, 1, 2:
+		return "zerolog.Ctx(ctx).Info()"
+	case 3:
+		return "log.Info()"
+	case 4:
+		return "zerolog.Ctx(context.Background()).Info()"
+	default:
+		return fmt.Sprintf("%s.%s()", l, g.pick("Info", "Warn", "Debug"))
+	}
+}
+
+func (g *progGen) event() string { return fmt.Sprintf("e%d", g.rng.IntN(g.events)) }
+
+func (g *progGen) cond() string { return fmt.Sprintf("c%d", g.rng.IntN(g.conds)) }
+
+// block writes up to n statements, deeper than depth.
+func (g *progGen) block(depth int, inLoop bool, n int) {
+	for range n {
+		g.statement(depth, inLoop)
+	}
+}
+
+func (g *progGen) statement(depth int, inLoop bool) {
+	if g.opts.literals && g.rng.IntN(4) == 0 {
+		g.line("%s = id(%s)", g.event(), g.event())
+		return
+	}
+	switch k := g.rng.IntN(20); {
+	case k < 5:
+		g.terminator()
+	case k < 8:
+		g.line("%s = %s", g.event(), g.source())
+	case k < 10:
+		e := g.event()
+		g.line("%s = %s.%s", e, g.pickEvent(e), g.pick("Str(\"k\", \"v\")", "Int(\"n\", 1)", "Bool(\"b\", true)"))
+	case k < 11:
+		g.line("%s = nil", g.event())
+	case k < 12 && !g.opts.ctxCalls:
+		e := g.event()
+		g.line("%s = %s", e, g.event())
+	case k < 14 && g.opts.ctxCalls:
+		e := g.event()
+		g.line("%s = %s.Ctx(%s)", e, e, g.pick("ctx", "ctx", "context.Background()"))
+	case k < 17 && depth < 3:
+		g.line("if %s {", g.cond())
+		g.indent++
+		g.block(depth+1, inLoop, 1+g.rng.IntN(3))
+		g.indent--
+		if g.rng.IntN(2) == 0 {
+			g.line("} else {")
+			g.indent++
+			g.block(depth+1, inLoop, 1+g.rng.IntN(3))
+			g.indent--
+		}
+		g.line("}")
+	case k < 19 && depth < 3:
+		if g.rng.IntN(3) == 0 {
+			g.line("for range n {")
+		} else {
+			g.line("for %s {", g.cond())
+		}
+		g.indent++
+		g.block(depth+1, true, 1+g.rng.IntN(3))
+		if g.rng.IntN(3) == 0 {
+			g.line("if %s {", g.cond())
+			g.line("\t%s", g.pick("break", "continue"))
+			g.line("}")
+		}
+		g.indent--
+		g.line("}")
+	default:
+		g.terminator()
+	}
+}
+
+func (g *progGen) terminator() {
+	g.line("%s.%s %s", g.event(), g.pick("Msg(\"m\")", "Send()"), terminatorMarker)
+}
+
+// pickEvent is an event to chain on to: the event it is for, or another.
+func (g *progGen) pickEvent(own string) string {
+	if !g.opts.ctxCalls && g.rng.IntN(3) == 0 {
+		return g.event()
+	}
+	return own
+}
