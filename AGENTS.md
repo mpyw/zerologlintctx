@@ -130,7 +130,7 @@ All fixture packages import the same zerolog stub under `testdata/src/github.com
 
 ## Lean Proofs
 
-`proof/` proves the order facts of the verdict merge, when a trace in progress may be taken as `neutral`, and what zerolog does with a context. Go tests under the build tag `leanmodel` hold `internal/chain` and `internal/zerologapi` to that model on generated inputs, and `scripts/controls.sh` seeds a bug under each. Read [the lean-proofs skill](./.agents/skills/lean-proofs/SKILL.md) before changing `proof/`, and [proof/INVARIANTS.md](./proof/INVARIANTS.md) for what is claimed.
+`proof/` proves the order facts of the verdict merge, when a trace in progress may be taken as `neutral`, and what zerolog does with a context. Go tests under the build tag `leanmodel` hold `internal/chain` and `internal/zerologapi` to that model on generated inputs, and the analyzer to its trace on generated programs (`lean_program_test.go`), and `scripts/controls.sh` seeds a bug under each. Read [the lean-proofs skill](./.agents/skills/lean-proofs/SKILL.md) before changing `proof/`, and [proof/INVARIANTS.md](./proof/INVARIANTS.md) for what is claimed.
 
 - A new zerolog function or method that handles an Event, a Logger or a Context fails `TestLibraryModelAgreesWithLean` until `proof/ZerologLintCtx/Zerolog.lean` ports it from zerolog's source, with its `file:line`.
 - The tests run zerolog's code, loaded from the module cache. They run in a sandbox without a network, like the tests of any third-party code.

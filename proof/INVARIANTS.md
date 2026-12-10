@@ -28,9 +28,51 @@ theorem uses an axiom beyond Lean's standard ones. The Go checks run with
 | Taking a trace in progress for `yes` is wrong | `inProgress_yes_wrong` | |
 | The hypothesis is needed: with a `some` on the cycle, the answer depends on the entry point | `alt_cycle_entry_matters` | |
 
-Open: whether the tracer can build a cycle through one of the five `or` calls
-of `tracing.go`. That is a claim about programs, the step 4 of roadmap issue
-#404.
+The tracer can build a cycle through `or`: `traceReturns` (`tracing.go:641`)
+joins the value a func literal returns with the argument that call passes,
+and a loop feeds the call's result back into that argument (#408). The claims
+above need every merge on a cycle to be `all`, so they say nothing of that
+shape. It is not unsound, only inconsistent: the next section holds for it, and
+the answer for a terminator depends on the node the trace enters at, and on
+which terminator the checker traced before. That is a false positive in the
+analyzer, and `TestOrCycleAgreesWithLean` and `TestTraceOrderMattersToAnalyzer`
+hold it down until it is fixed.
+
+## A silent terminator has context on every path (`Sound.lean`, `Value.lean`, `Prog.lean`, `Tracer.lean`, `Adequate.lean`)
+
+A function is a list of blocks with Phis, calls of zerolog and calls of a func
+literal that returns its parameter (`Prog`). A run keeps what each instruction
+gave. `Tracer.lean` makes the graph that the tracer walks from it, and the
+claim is about every run, with any loops.
+
+| Claim | Theorem | Go check |
+| --- | --- | --- |
+| A run owes the graph one earlier value for each Phi and each `alt`, and a fine one for each source of `yes` or `neutral`. Then a node the trace does not answer `no` for has a fine value in the run. No hypothesis on the merges, so it holds with an `alt` on a cycle | `Prov.sound`, `Prov.sound_top` | |
+| A call that sets a context gives a value with it, unless it is given a fresh one (`Entry.results`, read from zerolog's effect, against `Entry.expected`, what the tracer is told) | `entails_source` | `TestLibraryModelAgreesWithLean` ties `expected` to `Classify` |
+| A call the tracer follows to its receiver gives a fine value when the receiver's is, for each narrowing | `entails_receiver`, `results_some` | same |
+| Every instruction of a run, and every Phi on entering a block, leaves what `Prov` asks | `exec_prov`, `phiEntries_fit`, `call_fits`, `litCall_prov`, `Reach.prov` | |
+| **A silent terminator has context on every path**: when the trace of its receiver is `yes`, each value that any run gives it is nil or has a context | `silent_sound` | `TestProgramAgreesWithLean` |
+
+`TestProgramAgreesWithLean` reads the SSA that go/ssa builds of generated
+functions into `Prog` and holds the analyzer to `verdictAt`, both ways, on
+branches, loops, nil events, Phis, Output narrowing, fresh contexts,
+`zerolog.Ctx`, and func literals. With `Event.Ctx` calls it holds one way
+only: the trace being `yes` must silence the analyzer, which also looks for a
+`Ctx` call that changes the event in place, and may find context that the
+trace does not.
+
+### Not modeled
+
+* Stores and loads through fields, pointers and slices. A Logger variable that
+  is stored once, before its uses, is read by the exporter as the value stored,
+  and the differential test is what holds that to the tracer.
+* Closures that capture variables, and func literals that return more than
+  their parameter.
+* `Ctx` calls that change an event in place (`event.go`, `eventCtxSetInPlace`).
+* Dead-edge pruning (`LiveEdgeValues`) and the frame-scoped memo, which the
+  model reads as the trace of `Cycle.lean`, without a memo.
+* The counterexamples for each guard of the tracer (roadmap step 5), but
+  `inProgress_no_wrong`, `inProgress_yes_wrong` and `alt_cycle_entry_matters`.
 
 ## The trace state (`ZerologLintCtx/State.lean`, `internal/chain/tracing.go`)
 

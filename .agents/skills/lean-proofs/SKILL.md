@@ -15,10 +15,13 @@ The plan is the roadmap issue, mpyw/zerologlintctx#404. `proof/INVARIANTS.md` li
 | `./proof/verify.sh` | Builds, then checks that every file is imported and every theorem uses the standard axioms only. Rerun `./proof/theorems.sh` into `proof/Axioms.lean` below its header when a theorem is added |
 | `ZLC_LEAN_MODEL=$PWD/proof/.lake/build/bin/zlcmodel go test -tags leanmodel -count=1 ./...` | The differential tests. A missing binary fails them |
 | `./scripts/controls.sh` | Seeds one bug at a time, and requires a check to catch each |
+| `TestProgramAgreesWithLean` (root package) | Generates programs, reads their SSA into `Prog` (`lean_export_test.go`), and holds the analyzer to `Prog.verdictAt`. A shape that has no floor in `requireFloors` is not tested |
 
 ## Do not hide the risk in a hypothesis
 
 A theorem is only as good as its hypotheses. `Cycle.trace_eq_yes_iff` holds for a graph of sources and `all` merges, which is `PhiOnly`. That is a statement about the Go code: `tracing.go` merges with `some` at five call sites, through `verdict.or`. The theorem does not say that no cycle runs through one, and `Cycle.alt_cycle_entry_matters` shows what goes wrong if one does. The hypothesis is named, its counterexample is a theorem, and `proof/INVARIANTS.md` lists the question as open until a theorem or a test settles it.
+
+It was settled by running a program: a func literal that returns its parameter, called twice, once in a loop, builds a cycle through `or` at `tracing.go:641` (#408). Prefer a theorem that does not need the hypothesis. `Sound.Prov.sound` is one: a trace that is not `no` is a fine value in every run, whatever the merges on a cycle, so the cycle costs a false positive and no missed report.
 
 When a hypothesis states something about the Go code, prove it in a theorem of its own, or make sure a differential test covers it, and name the one that does in the doc comment. `TestTraceMemoAgreesWithLean` covers the other half of the cycle claim: that `traceMemo` computes what `Cycle.trace` does.
 
