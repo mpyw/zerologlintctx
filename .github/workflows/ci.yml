@@ -75,6 +75,57 @@ jobs:
           use_oidc: true
         continue-on-error: true
 
+  # The proofs and the checks that tie them to the Go code run as parallel
+  # jobs, since each needs only the Lean model, which builds in under a
+  # minute. The controls edit files in place, so they need a checkout of
+  # their own, which a job is.
+  proof:
+    name: ${{ matrix.name }}
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          # lean-toolchain pins the Lean version, which elan installs on
+          # first use. verify.sh builds the proofs, checks their axioms,
+          # and builds zlcmodel. The Lean ports must then compute what the
+          # Go code computes, and say what zerolog's source says.
+          - name: Proof
+            run: ./proof/verify.sh && go test -tags leanmodel -count=1 ./...
+          # Each seeded bug must make a check fail.
+          - name: Controls
+            run: ./scripts/controls.sh
+
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v7
+
+      - name: Set up Go
+        uses: actions/setup-go@v7
+        with:
+          go-version-file: go.mod
+
+      # The library test loads zerolog from this module, which pins the
+      # version the Lean port was read from.
+      - name: Download the zerolog module's dependencies
+        working-directory: internal/zerologapi/testdata/zerolog
+        run: go mod download
+
+      - name: Install elan
+        run: |
+          curl -sSfL https://raw.githubusercontent.com/leanprover/elan/master/elan-init.sh \
+            | sh -s -- -y --default-toolchain none
+          echo "$HOME/.elan/bin" >> "$GITHUB_PATH"
+
+      - name: Build the Lean model
+        working-directory: proof
+        run: lake build zlcmodel
+
+      - name: ${{ matrix.name }}
+        env:
+          ZLC_LEAN_MODEL: ${{ github.workspace }}/proof/.lake/build/bin/zlcmodel
+        run: ${{ matrix.run }}
+
   lint:
     name: Lint
     runs-on: ubuntu-latest

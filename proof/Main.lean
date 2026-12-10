@@ -1,0 +1,150 @@
+import Lean.Data.Json
+import ZerologLintCtx
+
+/-!
+The model as a program, for the differential tests in the Go packages.
+Each line on stdin is a JSON object naming a function and its arguments.
+Each line on stdout is that function's result, as JSON.
+-/
+
+open Lean (Json ToJson toJson)
+open ZerologLintCtx
+
+def verdictOf : String → Except String Verdict
+  | "neutral" => .ok .neutral
+  | "yes" => .ok .yes
+  | "no" => .ok .no
+  | other => .error s!"unknown verdict {other}"
+
+def verdictName : Verdict → String
+  | .neutral => "neutral"
+  | .yes => "yes"
+  | .no => "no"
+
+def ztypeOf : String → Except String ZType
+  | "none" => .ok .none
+  | "event" => .ok .event
+  | "logger" => .ok .logger
+  | "context" => .ok .context
+  | other => .error s!"unknown type {other}"
+
+def ztypeName : ZType → String
+  | .none => "none"
+  | .event => "event"
+  | .logger => "logger"
+  | .context => "context"
+
+def kindOf : String → Except String Kind
+  | "other" => .ok .other
+  | "source" => .ok .source
+  | "handoff" => .ok .handoff
+  | "chain" => .ok .chain
+  | "terminator" => .ok .terminator
+  | "directLog" => .ok .directLog
+  | "inPlaceUpdate" => .ok .inPlaceUpdate
+  | other => .error s!"unknown kind {other}"
+
+def kindName : Kind → String
+  | .other => "other"
+  | .source => "source"
+  | .handoff => "handoff"
+  | .chain => "chain"
+  | .terminator => "terminator"
+  | .directLog => "directLog"
+  | .inPlaceUpdate => "inPlaceUpdate"
+
+def pkgName : Pkg → String
+  | .zerolog => "zerolog"
+  | .log => "log"
+
+/-- Sources as the bits Go keeps, which must be below 8. -/
+def sourcesOf (j : Json) (k : String) : Except String Sources := do
+  let n ← j.getObjValAs? Nat k
+  unless n < 8 do throw s!"{k} is not a set of sources: {n}"
+  return Sources.ofNat n
+
+def methodOf (j : Json) : Except String Method := do
+  return {
+    kind := ← kindOf (← j.getObjValAs? String "kind"),
+    recv := ← ztypeOf (← j.getObjValAs? String "recv"),
+    result := ← ztypeOf (← j.getObjValAs? String "result"),
+    keeps := ← sourcesOf j "keeps",
+    sameAsRecv := ← j.getObjValAs? Bool "same",
+    source := ← sourcesOf j "source" }
+
+def methodJson (m : Method) : List (String × Json) :=
+  [("kind", toJson (kindName m.kind)), ("recv", toJson (ztypeName m.recv)),
+   ("result", toJson (ztypeName m.result)),
+   ("keeps", toJson m.keeps.toNat), ("same", toJson m.sameAsRecv), ("source", toJson m.source.toNat)]
+
+def stateOf (j : Json) : Except String TraceState := do
+  return { typ := ← ztypeOf (← j.getObjValAs? String "typ"), accepts := ← sourcesOf j "accepts" }
+
+def verdictList (j : Json) (k : String) : Except String (List Verdict) := do
+  (← j.getObjValAs? (List String) k).mapM verdictOf
+
+def effectName : Effect → String
+  | .writes => "writes"
+  | .logsDirectly => "logsDirectly"
+  | .returnsSelf => "returnsSelf"
+  | .copiesSlot => "copiesSlot"
+  | .setsSlot _ => "setsSlot"
+  | .dropsSlot => "dropsSlot"
+  | .returnsStored => "returnsStored"
+  | .emptySlot => "emptySlot"
+  | .fromGlobal => "fromGlobal"
+  | .returnsNil => "returnsNil"
+  | .updatesInPlace => "updatesInPlace"
+  | .unrelated => "unrelated"
+
+def entryJson (e : Entry) : Json :=
+  Json.mkObj ([("pkg", toJson (pkgName e.pkg)), ("recv", toJson (ztypeName e.recv)),
+    ("name", toJson e.name), ("src", toJson e.src), ("result", toJson (ztypeName e.result)),
+    ("effect", toJson (effectName e.effect))]
+    ++ methodJson e.expected)
+
+/-- A node of a graph: `kind` is `leaf`, with its `verdict`, or `phi`, with
+its `edges`, the ids of the nodes it is made of. -/
+def nodeOf (j : Json) : Except String Node := do
+  match (← j.getObjValAs? String "kind") with
+  | "leaf" => return .leaf (← verdictOf (← j.getObjValAs? String "verdict"))
+  | "phi" => return .phi (← j.getObjValAs? (List Nat) "edges")
+  | other => throw s!"unknown node kind {other}"
+
+def call (j : Json) : Except String Json := do
+  let fn ← j.getObjValAs? String "fn"
+  match fn with
+  | "all" => return toJson (verdictName (Verdict.all (← verdictList j "verdicts")))
+  | "some" => return toJson (verdictName (Verdict.some (← verdictList j "verdicts")))
+  | "or" =>
+    return toJson (verdictName (Verdict.or (← verdictOf (← j.getObjValAs? String "v"))
+      (← verdictOf (← j.getObjValAs? String "next"))))
+  | "verdictOf" => return toJson (verdictName (Verdict.ofBool (← j.getObjValAs? Bool "found")))
+  | "setsCtx" =>
+    return toJson ((← stateOf (← j.getObjVal? "st")).setsCtx (← methodOf (← j.getObjVal? "m")))
+  | "receiverState" =>
+    match (← stateOf (← j.getObjVal? "st")).receiverState (← methodOf (← j.getObjVal? "m")) with
+    | none => return Json.mkObj [("ok", false)]
+    | some st =>
+      return Json.mkObj [("ok", true), ("typ", ztypeName st.typ), ("accepts", toJson st.accepts.toNat)]
+  | "traceGraph" =>
+    -- the trace of each node of the graph, from nothing in progress
+    let g ← (← j.getObjValAs? (List Json) "nodes").mapM nodeOf
+    let n := g.length
+    unless g.all (fun nd => nd.children.all (· < n)) do throw "an edge leaves the graph"
+    return toJson ((List.range n).map fun i => verdictName (trace g n [] i))
+  | "catalog" => return Json.arr (catalog.map entryJson).toArray
+  | other => throw s!"unknown fn {other}"
+
+partial def loop (stdin : IO.FS.Stream) (stdout : IO.FS.Stream) : IO Unit := do
+  let line ← stdin.getLine
+  if line.isEmpty then return
+  let out := match Json.parse line >>= call with
+    | .ok v => v.compress
+    | .error e => (Json.mkObj [("error", e)]).compress
+  stdout.putStrLn out
+  stdout.flush
+  loop stdin stdout
+
+def main : IO Unit := do
+  loop (← IO.getStdin) (← IO.getStdout)

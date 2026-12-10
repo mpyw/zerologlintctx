@@ -1,0 +1,10 @@
+name = "ZerologLintCtx"
+defaultTargets = ["ZerologLintCtx", "zlcmodel"]
+
+[[lean_lib]]
+name = "ZerologLintCtx"
+
+# The model as a program, which the Go differential tests run.
+[[lean_exe]]
+name = "zlcmodel"
+root = "Main"

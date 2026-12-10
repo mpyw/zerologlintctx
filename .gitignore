@@ -28,3 +28,6 @@ TASKS.md
 
 # Build artifacts
 /dist/
+
+# Lean build output
+proof/.lake/
