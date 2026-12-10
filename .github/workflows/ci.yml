@@ -117,6 +117,15 @@ jobs:
             | sh -s -- -y --default-toolchain none
           echo "$HOME/.elan/bin" >> "$GITHUB_PATH"
 
+      # An exact hit on every input leaves lake nothing to build, and a miss
+      # builds from scratch, never from stale output. The toolchain is not
+      # cached: restoring ~/.elan took as long as elan takes to download it.
+      - name: Cache the Lean build
+        uses: actions/cache@v6
+        with:
+          path: proof/.lake
+          key: lake-${{ runner.os }}-${{ hashFiles('proof/lean-toolchain', 'proof/lake-manifest.json', 'proof/lakefile.toml', 'proof/*.lean', 'proof/ZerologLintCtx/**/*.lean') }}
+
       - name: Build the Lean model
         working-directory: proof
         run: lake build zlcmodel
