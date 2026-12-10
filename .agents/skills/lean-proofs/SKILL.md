@@ -1,0 +1,84 @@
+---
+name: lean-proofs
+description: "Write or change the Lean proofs in zerologlintctx's proof/ directory, or port a Go algorithm to Lean. Read before adding a theorem, changing a definition that Main.lean exposes, reviewing a PR that changes proof/, or answering whether the proofs are enough."
+---
+
+# Proofs that carry weight
+
+`proof/verify.sh` checks the mechanics: every file is imported and built, no escape hatch such as `sorry`, `axiom`, or `implemented_by` is used, and every theorem rests on the standard axioms only. This skill covers what no script can judge, which is whether a theorem says anything.
+
+The plan is the roadmap issue, mpyw/zerologlintctx#404. `proof/INVARIANTS.md` lists each claim, and says which check holds it.
+
+| Command | What it does |
+| --- | --- |
+| `cd proof && lake build` | Builds the proofs and `zlcmodel`, the model as a program |
+| `./proof/verify.sh` | Builds, then checks that every file is imported and every theorem uses the standard axioms only. Rerun `./proof/theorems.sh` into `proof/Axioms.lean` below its header when a theorem is added |
+| `ZLC_LEAN_MODEL=$PWD/proof/.lake/build/bin/zlcmodel go test -tags leanmodel -count=1 ./...` | The differential tests. A missing binary fails them |
+| `./scripts/controls.sh` | Seeds one bug at a time, and requires a check to catch each |
+
+## Do not hide the risk in a hypothesis
+
+A theorem is only as good as its hypotheses. `Cycle.trace_eq_yes_iff` holds for a graph of sources and `all` merges, which is `PhiOnly`. That is a statement about the Go code: `tracing.go` merges with `some` at five call sites, through `verdict.or`. The theorem does not say that no cycle runs through one, and `Cycle.alt_cycle_entry_matters` shows what goes wrong if one does. The hypothesis is named, its counterexample is a theorem, and `proof/INVARIANTS.md` lists the question as open until a theorem or a test settles it.
+
+When a hypothesis states something about the Go code, prove it in a theorem of its own, or make sure a differential test covers it, and name the one that does in the doc comment. `TestTraceMemoAgreesWithLean` covers the other half of the cycle claim: that `traceMemo` computes what `Cycle.trace` does.
+
+## Model what the library does in order
+
+A check whose outcome is fixed in advance makes soundness trivial. A chain is a sequence of calls, and each call narrows or sets the sources that count: `State.receiverState` and `setsCtx` model one step, and the tracer's answer is the walk of the steps, not a verdict read off the last call. A theorem that a chain's verdict survives every step is worth more than one that says a terminator is reported.
+
+## Pair a guard with its counterexample
+
+When the tracer has a guard, such as taking a value in progress for `neutral`, also prove that the guard is needed, with a concrete world where the unguarded version is wrong (`Cycle.inProgress_no_wrong`: taking it for `no` reports every loop whose sources all have context; `Cycle.inProgress_yes_wrong`: taking it for `yes` accepts a cycle that no source feeds). Without the counterexample, a reader can't tell whether the guard matters.
+
+## When the plain statement is false, find out why
+
+When a theorem as first stated is false, find the counterexample, prove the strongest true statement, and record the counterexample in the doc comment.
+
+- `Verdict.all_congr` first said that `all` answers from which verdicts occur. A `neutral` source is the counterexample: `[neutral]` and `[]` hold different verdicts and the same answer. The true statement does not see `neutral`.
+- `zerologapi.go` said that every method of `Event` that returns an event returns the receiver, except `CreateDict`. `Event.Discard` returns `nil` (`event.go:103-109`). `Zerolog.event_chain_returns_self` is the strongest true statement, and `knownGaps` in `internal/zerologapi/lean_test.go` records the gap.
+
+## Port the library apart from the analyzer
+
+A theorem compares two definitions: what the analyzer does, and what the library does. Port the second from the library's source, with its `file:line` in each entry. Never define it from the analyzer's tables, its exception rows, or its helpers. A model built from the analyzer agrees with the analyzer by construction, so the comparison proves nothing.
+
+`Zerolog.lean` is read from zerolog v1.35.1 in the module cache. Each entry's effect is what the body does with the `ctx` field, not what the signature says. `Entry.expected` reads the effect, and `Classify` reads the signature and a table of exceptions, so the two can disagree, and `TestLibraryModelAgreesWithLean` finds where. Where `expected` rests on the analyzer's own decision and not on zerolog, as `Entry.Policy` does for `SourceStored`, the definition says so.
+
+The test checks the port against zerolog too: each entry's `file:line` and result type against the loaded package, and each exported method of `Event`, `Context` and `Logger` against the port, so a new method fails the test until its source is read. `internal/zerologapi/testdata/zerolog` pins the version, and Dependabot bumps it.
+
+## Scope each hypothesis to what the call reads
+
+A hypothesis over every value of the world holds for no real program, so the theorem applies to none. State it over what the call reads, then prove a witness: a concrete world that meets the hypotheses, passed through the theorem itself, so that the theorem's conclusion holds for it (`Cycle.loopWorld_yes` goes through `trace_eq_yes_iff`). A separate example that never calls the theorem doesn't show the hypotheses can be met.
+
+A predicate that a generated world must meet is the same risk. Make it decidable, have the generator check each world with it, and prove that the check implies the predicate.
+
+## Say whether a theorem is per call or per chain
+
+The analyzer reports each terminator on its own. "A silent terminator has context on every path" needs no hypothesis about the calls before it. A statement about the chain of calls on one event needs one: each earlier call returns. State the per-call theorem without that hypothesis, state the chain theorem with it, and prove a chain where the chain theorem's conclusion is false without it. This is roadmap step 4.
+
+## Name a free continuation
+
+When the model takes a parameter that the code doesn't, say that it is free, and name the theorems that fix it. `Cycle.trace` takes `fuel`, and `trace_eq_no_iff` fixes it at the number of nodes. `Verdict.or` models what the Go `or` returns, not that Go skips `next` when `v` is `yes`, and a Go test holds that.
+
+## Make the model's cases match its words
+
+Each doc comment uses the model's own cases. `Effect.returnsSelf` says the body is `return e`, so every entry that carries it must be a method that ends so, and `Zerolog.event_chain_returns_self` is what says which. A case for "not known" must make the analyzer report, or stay silent, as the docs say, and a theorem must say so: `Verdict.reported_iff` says that only `yes` is silent at a terminator, so `neutral` is reported.
+
+## Test both sides of every theorem
+
+A soundness theorem rests on two ports. Each port needs a differential test on generated inputs.
+
+| Port | Compared with | Test |
+| --- | --- | --- |
+| The verdict merge | `verdict.go` | `TestVerdictMergeAgreesWithLean`, `internal/chain/lean_test.go` |
+| The trace without its memo | `traceMemo` | `TestTraceMemoAgreesWithLean` |
+| The trace state | `traceState` | `TestTraceStateAgreesWithLean` |
+| zerolog's effect on the context | `zerologapi.Classify`, on every function and method of zerolog | `TestLibraryModelAgreesWithLean`, `internal/zerologapi/lean_test.go` |
+| zerolog's effect on the context | zerolog, run on the same inputs | Not yet: the oracle of roadmap step 6. Until then, the port is tied to zerolog by reading, and by the `file:line` check |
+
+Expose each in `Main.lean`. Seed a bug in `scripts/controls.sh` that each test must catch. Don't change a ported definition to make a proof easier. Prove a lemma about it instead.
+
+A generator must vary every input the code branches on, and give a floor that fails the test when a shape is never generated: `TestTraceMemoAgreesWithLean` requires cycles, self loops, empty Phis, shared sources, and nodes traced again after their frame was done. Without the floor, a branch no input reaches passes every run.
+
+## What Lean can't reach
+
+Lean proves facts about the model. Whether the model matches the code is settled by the `leanmodel` tests. Whether the library model matches the library is settled, today, by reading its source and checking the citations. Whether the SSA the tracer reads is what Go's builder gives is a stated hypothesis, not a theorem. When someone asks whether the proofs are enough, answer for each link, and say which one covers each claim.

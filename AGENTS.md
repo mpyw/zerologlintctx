@@ -15,6 +15,7 @@ Guidance for contributors and coding agents working in this repository.
 | `internal/ssaflow` | Where a value in SSA form comes from; knows nothing of zerolog |
 | `internal/chain` | The tracer and the checker, on top of the two above |
 | `internal/directive` | `//zerologlintctx:ignore` comments |
+| `proof/` | Lean proofs of what the tracer relies on, and the model the Go tests are held to |
 
 See [Architecture](./docs/ARCHITECTURE.md) for internal design details.
 
@@ -41,6 +42,15 @@ golangci-lint run ./...
 
 # Diff the diagnostics on real modules against testdata/corpus/
 scripts/corpus.sh
+
+# Build the Lean proofs and check their axioms
+./proof/verify.sh
+
+# Hold the Go code to the Lean model, on generated inputs
+ZLC_LEAN_MODEL=$PWD/proof/.lake/build/bin/zlcmodel go test -tags leanmodel -count=1 ./...
+
+# Seed a bug under each check, and require the check to catch it
+./scripts/controls.sh
 ```
 
 > [!IMPORTANT]
@@ -117,6 +127,13 @@ testdata/src/zerolog/      # One package per topic, each its own subtest of Test
 ```
 
 All fixture packages import the same zerolog stub under `testdata/src/github.com/rs/zerolog`. A new directory under `testdata/src/zerolog/` is picked up by `TestZerolog` as a subtest, and by the plugin test through `zerolog/...`.
+
+## Lean Proofs
+
+`proof/` proves the order facts of the verdict merge, when a trace in progress may be taken as `neutral`, and what zerolog does with a context. Go tests under the build tag `leanmodel` hold `internal/chain` and `internal/zerologapi` to that model on generated inputs, and `scripts/controls.sh` seeds a bug under each. Read [the lean-proofs skill](./.agents/skills/lean-proofs/SKILL.md) before changing `proof/`, and [proof/INVARIANTS.md](./proof/INVARIANTS.md) for what is claimed.
+
+- A new zerolog function or method that handles an Event, a Logger or a Context fails `TestLibraryModelAgreesWithLean` until `proof/ZerologLintCtx/Zerolog.lean` ports it from zerolog's source, with its `file:line`.
+- The tests run zerolog's code, loaded from the module cache. They run in a sandbox without a network, like the tests of any third-party code.
 
 ## Code Style
 

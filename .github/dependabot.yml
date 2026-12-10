@@ -10,6 +10,14 @@ updates:
       go-minor:
         patterns: ["*"]
         update-types: ["minor", "patch"]
+  # The zerolog that proof/ZerologLintCtx/Zerolog.lean was read from. A new
+  # version fails TestLibraryModelAgreesWithLean until the port is read again.
+  - package-ecosystem: gomod
+    directory: /internal/zerologapi/testdata/zerolog
+    schedule:
+      interval: weekly
+    cooldown:
+      default-days: 7
   - package-ecosystem: github-actions
     directory: /
     schedule:
