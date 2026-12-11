@@ -34,6 +34,7 @@ for as long as that value's frame is on the stack, is not modelled here. This
 is the trace without the memo, which the memo must agree with.
 `TestTraceMemoAgreesWithLean` (`internal/chain/lean_test.go`) holds it to that
 on generated graphs, loops included, traced in two orders through one memo.
+`keepForever_wrong` shows that the memo needs the rule about frames.
 -/
 
 namespace ZerologLintCtx
@@ -473,6 +474,66 @@ a Phi of itself. With `neutral`, it has no source, and is reported. -/
 theorem inProgress_yes_wrong :
     traceAs yes [Node.phi [0]] 1 [] 0 = yes ∧ trace [Node.phi [0]] 1 [] 0 = neutral := by
   decide
+
+/-! ## A verdict is kept only while its frame is
+
+`traceMemo.trace` (`memo.go:61-99`) keeps the verdict of each value it traces,
+so that a chain of Phis is not traced once per path. A verdict found with a
+value in progress taken as `neutral` holds only while that value's frame is
+on the stack (`memo.go:14-22`). `traceKeep` keeps every verdict for good,
+which is the bug that `traceMemo.holds` guards against. -/
+
+/-- `trace`, with a memo `m` that keeps the verdict of every node it finishes,
+and answers from it for good. It returns the verdict and the memo. -/
+def traceKeep (g : Graph) :
+    Nat → List Nat → List (Nat × Verdict) → Nat → Verdict × List (Nat × Verdict)
+  | 0, stack, m, x =>
+    if x ∈ stack then (neutral, m) else
+    match g.node x with
+    | .leaf v => (v, m)
+    | _ => (neutral, m)
+  | f + 1, stack, m, x =>
+    if x ∈ stack then (neutral, m) else
+    match m.lookup x with
+    | some v => (v, m)
+    | none =>
+      match g.node x with
+      | .leaf v => (v, m)
+      | .phi cs =>
+        let r := cs.foldl (fun (acc : List Verdict × List (Nat × Verdict)) c =>
+          let r := traceKeep g f (x :: stack) acc.2 c
+          (acc.1 ++ [r.1], r.2)) ([], m)
+        (Verdict.all r.1, (x, Verdict.all r.1) :: r.2)
+      | .alt cs =>
+        let r := cs.foldl (fun (acc : List Verdict × List (Nat × Verdict)) c =>
+          let r := traceKeep g f (x :: stack) acc.2 c
+          (acc.1 ++ [r.1], r.2)) ([], m)
+        (Verdict.some r.1, (x, Verdict.some r.1) :: r.2)
+
+/-- Two Phis that lead to each other, one to a source of `yes`, the other to
+a source of `no`:
+
+```
+a = phi(b, yes)    // node 0
+b = phi(a, no)     // node 1
+```
+-/
+def memoWorld : Graph := [Node.phi [1, 2], Node.phi [0, 3], Node.leaf yes, Node.leaf no]
+
+/-- `a` is made of `b`, which is made of a source of `no`, so `a` is `no`. A
+trace of `b` first finds `a` as `yes`, since `b` is in progress and neutral
+there, and a memo that keeps that answers `yes` for `a` once the trace of `b`
+is done. -/
+theorem keepForever_wrong :
+    memoWorld.PhiOnly ∧ Reaches memoWorld 0 3 ∧ memoWorld.node 3 = Node.leaf no ∧
+      trace memoWorld 4 [] 0 = no ∧
+      (traceKeep memoWorld 4 [] (traceKeep memoWorld 4 [] [] 1).2 0).1 = yes := by
+  refine ⟨?_, ?_, by decide, by decide, by decide⟩
+  · intro i cs h
+    unfold Graph.node memoWorld at h
+    rcases i with _ | _ | _ | _ | i <;> simp at h
+  · exact Path.step (x := 0) (c := 1) (y := 3) (by simp) (by decide)
+      (Path.step (x := 1) (c := 3) (y := 3) (by simp) (by decide) (Path.refl (by simp)))
 
 /-! ## The hypothesis is needed
 

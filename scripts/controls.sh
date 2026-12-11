@@ -12,6 +12,7 @@ cd "$(dirname "$0")/.."
 
 export ZLC_LEAN_MODEL="$PWD/proof/.lake/build/bin/zlcmodel"
 failed=0
+total=0
 
 # control [--lean] <name> <file> <perl substitution> <command that must fail>
 #
@@ -27,6 +28,7 @@ control() {
     fi
     local name="$1" file="$2" subst="$3"
     shift 3
+    total=$((total + 1))
     if [ ! -f "$file" ]; then
         echo "BROKEN $name: no file $file"
         failed=1
@@ -87,6 +89,9 @@ control "a chain call keeps every source" internal/chain/tracing.go \
 control "a source counts when it is any source the state accepts" internal/chain/tracing.go \
     's/st\.accepts&m\.Source != 0/st.accepts\&m.Source == m.Source/' \
     go test -tags leanmodel -count=1 -run TestTraceStateAgreesWithLean ./internal/chain
+control "a source counts in any state" internal/chain/tracing.go \
+    's/return m\.Kind == zerologapi\.KindSource && st\.accepts&m\.Source != 0/return m.Kind == zerologapi.KindSource/' \
+    go test -tags leanmodel -count=1 -run TestTraceStateAgreesWithLean ./internal/chain
 control "an event is made from a Context, as it is from a Logger" internal/chain/tracing.go \
     's/st\.typ == zerologapi\.TypeEvent && m\.Result == zerologapi\.TypeLogger/st.typ == zerologapi.TypeEvent \&\& m.Result != zerologapi.TypeNone/' \
     go test -tags leanmodel -count=1 -run TestTraceStateAgreesWithLean ./internal/chain
@@ -104,6 +109,10 @@ control "a fresh context counts as a context" internal/chain/tracing.go \
 control "a func literal call is its returned parameter only" internal/chain/tracing.go \
     's/found = tr\.traceValue\(result, st\)\.or\(func\(\) verdict \{\n\t+return tr\.traceArgumentReturned\(result, fn, call, st\)\n\t+\}\)/found = tr.traceValue(result, st)/' \
     go test -tags leanmodel -count=1 -run 'TestProgramAgreesWithLean|TestOrCycleAgreesWithLean' .
+
+control "a func literal parameter has context when one call passes it" internal/chain/tracing.go \
+    's/return all\(verdictsOf\(calls, func\(call ssa\.CallInstruction\) verdict \{/return some(verdictsOf(calls, func(call ssa.CallInstruction) verdict {/' \
+    go test -tags leanmodel -count=1 -run TestProgramAgreesWithLean .
 
 # The library table: zerologapi.go against Zerolog.lean, on zerolog itself.
 control "Logger.Output keeps every source" internal/zerologapi/zerologapi.go \
@@ -155,4 +164,7 @@ control "a proof file is not imported" proof/ZerologLintCtx.lean \
     ./proof/verify.sh
 rebuild_lean
 
+if [ "$failed" -eq 0 ]; then
+    echo "all $total controls caught"
+fi
 exit $failed

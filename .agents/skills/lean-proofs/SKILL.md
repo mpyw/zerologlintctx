@@ -33,6 +33,8 @@ A check whose outcome is fixed in advance makes soundness trivial. A chain is a 
 
 When the tracer has a guard, such as taking a value in progress for `neutral`, also prove that the guard is needed, with a concrete world where the unguarded version is wrong (`Cycle.inProgress_no_wrong`: taking it for `no` reports every loop whose sources all have context; `Cycle.inProgress_yes_wrong`: taking it for `yes` accepts a cycle that no source feeds). Without the counterexample, a reader can't tell whether the guard matters.
 
+The guards of the tracer on a program are the fields of `Guards` (`Tracer.lean`), and `Guards.real` is the tracer. To add a guard, give it a field, read it where `nodeOfG` makes the choice, and prove a program in `Guards.lean` that the tracer without it gets wrong. `Guards.Unsound` is a silent terminator that a run reaches with no context (`Guards.unsound_of_badRun`, with the run as `Prog.runPicks` picks). `Guards.FalseAlarm` is a reported terminator that has context on every path (`Guards.falseAlarm_of_silent`, from `silent_sound`). Then seed the same bug in `scripts/controls.sh`. A guard that the Go code has and no field names is a choice the model does not vary, and `proof/INVARIANTS.md` lists it as not modeled.
+
 ## When the plain statement is false, find out why
 
 When a theorem as first stated is false, find the counterexample, prove the strongest true statement, and record the counterexample in the doc comment.

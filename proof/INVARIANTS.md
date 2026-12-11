@@ -61,6 +61,35 @@ only: the trace being `yes` must silence the analyzer, which also looks for a
 `Ctx` call that changes the event in place, and may find context that the
 trace does not.
 
+### Each guard of the tracer is needed (`Guards.lean`, `Cycle.lean`)
+
+`Guards` (`Tracer.lean`) names the choices that the tracer makes on a program.
+`Guards.real` is the tracer. Each row turns one choice off, and gives a program
+that the tracer then gets wrong and the real tracer gets right.
+
+| Wrong | Meaning | How the theorem shows it |
+| --- | --- | --- |
+| `Unsound` | Silent for a terminator that some path reaches with no context | A run (`Prog.runPicks`) that gives the terminator's event no context |
+| `FalseAlarm` | Reports a terminator that has context on every path | The real tracer is silent, and `silent_sound` gives the context |
+
+The control seeds the same bug in `internal/chain`. The test beside it must
+catch it.
+
+| Guard | Without it | Theorem | Control |
+| --- | --- | --- | --- |
+| A trace in progress is `neutral` (`memo.go:64`) | `no` reports every loop whose sources have context. `yes` accepts a cycle that no source feeds | `inProgress_no_wrong`, `inProgress_yes_wrong` | "a value in progress is a no" |
+| A verdict is kept only while its frame is on the stack (`memo.go:69`) | A Phi found `yes` while another was in progress is `yes` again once that one is done, though it is `no` | `keepForever_wrong` | "a verdict kept for a frame is used once the frame is gone" |
+| A nil event on a Phi is `neutral` (`tracing.go:214`) | `FalseAlarm` for `var e *Event; if c { e = ….Ctx(ctx) }` | `nilNeutral_needed` | "a nil event on a Phi is a no" |
+| Every edge of a Phi must have context (`tracing.go:241`) | `Unsound` for an event with context on one branch only | `phiAll_needed` | "a Phi merges with some" |
+| A fresh context is no context (`tracing.go:188`) | `Unsound` for `.Ctx(context.Background())` | `freshNoCtx_needed` | "a fresh context counts as a context" |
+| `Logger.Output` keeps only the stored sources (`tracing.go:70`) | `Unsound` for a Logger with `Context.Ctx`, past `Output` | `narrow_needed` | "a chain call keeps every source" |
+| A source counts only when the state accepts it (`tracing.go:45`) | `Unsound`, the same program | `accepts_needed` | "a source counts in any state" |
+| A call of a func literal is what that call passes (`tracing.go:641`) | `FalseAlarm` for `id(ctxEvent)` when `id(plain)` is called too | `litAlt_needed` | "a func literal call is its returned parameter only" |
+| A func literal parameter has context when every call passes it (`tracing.go:414`) | `Unsound` for `id(plain)` when `id(ctxEvent)` is called too | `argsAll_needed` | "a func literal parameter has context when one call passes it" |
+
+The cycle section's hypothesis, that no `some` is on a cycle, is not a guard
+of the tracer. `alt_cycle_entry_matters` shows what it costs when it fails.
+
 ### Not modeled
 
 * Stores and loads through fields, pointers and slices. A Logger variable that
@@ -71,8 +100,10 @@ trace does not.
 * `Ctx` calls that change an event in place (`event.go`, `eventCtxSetInPlace`).
 * Dead-edge pruning (`LiveEdgeValues`) and the frame-scoped memo, which the
   model reads as the trace of `Cycle.lean`, without a memo.
-* The counterexamples for each guard of the tracer (roadmap step 5), but
-  `inProgress_no_wrong`, `inProgress_yes_wrong` and `alt_cycle_entry_matters`.
+* The guards of what is not modeled here, and of dead-edge pruning (roadmap
+  step 5). Each waits for its model.
+* The chain statement. It needs a `Ctx` call in place, and the hypothesis that
+  each call before it returned.
 
 ## The trace state (`ZerologLintCtx/State.lean`, `internal/chain/tracing.go`)
 

@@ -2,7 +2,9 @@ import ZerologLintCtx
 
 -- verify.sh reads what these print: each theorem may rest only on Lean's
 -- standard axioms, so none of them is proved with sorry.
+#print axioms ZerologLintCtx.accepts_needed
 #print axioms ZerologLintCtx.alt_cycle_entry_matters
+#print axioms ZerologLintCtx.argsAll_needed
 #print axioms ZerologLintCtx.call_fits
 #print axioms ZerologLintCtx.catalog_keys_nodup
 #print axioms ZerologLintCtx.catalog_length
@@ -17,14 +19,21 @@ import ZerologLintCtx
 #print axioms ZerologLintCtx.free_cons_lt
 #print axioms ZerologLintCtx.free_nil
 #print axioms ZerologLintCtx.free_pos
+#print axioms ZerologLintCtx.freshNoCtx_needed
+#print axioms ZerologLintCtx.Guards.falseAlarm_of_silent
+#print axioms ZerologLintCtx.Guards.unsound_of_badRun
 #print axioms ZerologLintCtx.handoff_shapes
 #print axioms ZerologLintCtx.hasLeaf_leaf
 #print axioms ZerologLintCtx.inProgress_no_wrong
 #print axioms ZerologLintCtx.inProgress_yes_wrong
+#print axioms ZerologLintCtx.keepForever_wrong
+#print axioms ZerologLintCtx.litAlt_needed
 #print axioms ZerologLintCtx.litCall_prov
 #print axioms ZerologLintCtx.lookup_spec
 #print axioms ZerologLintCtx.loopWorld_phiOnly
 #print axioms ZerologLintCtx.loopWorld_yes
+#print axioms ZerologLintCtx.narrow_needed
+#print axioms ZerologLintCtx.nilNeutral_needed
 #print axioms ZerologLintCtx.node_lt
 #print axioms ZerologLintCtx.nodeOf_call_ne
 #print axioms ZerologLintCtx.nodeOf_call_phi
@@ -42,8 +51,11 @@ import ZerologLintCtx
 #print axioms ZerologLintCtx.Path.closed
 #print axioms ZerologLintCtx.Path.first_edge
 #print axioms ZerologLintCtx.Path.weaken
+#print axioms ZerologLintCtx.phiAll_needed
 #print axioms ZerologLintCtx.phiEntries_fit
 #print axioms ZerologLintCtx.Prog.graph_node
+#print axioms ZerologLintCtx.Prog.not_allFine_of_badRun
+#print axioms ZerologLintCtx.Prog.runPicks_reach
 #print axioms ZerologLintCtx.Prog.wf_lit
 #print axioms ZerologLintCtx.Prov.append
 #print axioms ZerologLintCtx.Prov.sound
