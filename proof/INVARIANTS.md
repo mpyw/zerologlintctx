@@ -38,28 +38,67 @@ which terminator the checker traced before. That is a false positive in the
 analyzer, and `TestOrCycleAgreesWithLean` and `TestTraceOrderMattersToAnalyzer`
 hold it down until it is fixed.
 
-## A silent terminator has context on every path (`Sound.lean`, `Value.lean`, `Prog.lean`, `Tracer.lean`, `Adequate.lean`)
+## A silent terminator has context on every path (`Sound.lean`, `Value.lean`, `Prog.lean`, `Tracer.lean`, `Adequate.lean`, `Memory.lean`, `Silent.lean`)
 
-A function is a list of blocks with Phis, calls of zerolog and calls of a func
-literal that returns its parameter (`Prog`). A run keeps what each instruction
-gave. `Tracer.lean` makes the graph that the tracer walks from it, and the
-claim is about every run, with any loops.
+A function is a list of blocks with Phis, calls of zerolog, calls of a func
+literal that returns its parameter, and stores and loads of memory (`Prog`). A
+run keeps what each instruction gave, and what each store left. `Tracer.lean`
+makes the graph that the tracer walks from it, and the claim is about every
+run, with any loops.
 
 | Claim | Theorem | Go check |
 | --- | --- | --- |
 | A run owes the graph one earlier value for each Phi and each `alt`, and a fine one for each source of `yes` or `neutral`. Then a node the trace does not answer `no` for has a fine value in the run. No hypothesis on the merges, so it holds with an `alt` on a cycle | `Prov.sound`, `Prov.sound_top` | |
 | A call that sets a context gives a value with it, unless it is given a fresh one (`Entry.results`, read from zerolog's effect, against `Entry.expected`, what the tracer is told) | `entails_source` | `TestLibraryModelAgreesWithLean` ties `expected` to `Classify` |
 | A call the tracer follows to its receiver gives a fine value when the receiver's is, for each narrowing | `entails_receiver`, `results_some` | same |
-| Every instruction of a run, and every Phi on entering a block, leaves what `Prov` asks | `exec_prov`, `phiEntries_fit`, `call_fits`, `litCall_prov`, `Reach.prov` | |
-| **A silent terminator has context on every path**: when the trace of its receiver is `yes`, each value that any run gives it is nil or has a context | `silent_sound` | `TestProgramAgreesWithLean` |
+| Every instruction of a run that is not of memory, and every Phi on entering a block, leaves what `Prov` asks | `exec_prov`, `phiEntries_fit`, `call_fits`, `litCall_prov` | |
+| Two places that name one cell are not disjoint, so the walk never skips a store to the cell that a read sees. A store that the walk takes to write the whole place writes one cell | `Place.cover_ne_none`, `Place.cover_must_eq` | `TestProgramAgreesWithLean` ("through memory") |
+| The walk back from a load, which ends at a store that writes the place on every run and goes on past one that may, finds the last store of every run, or the zero value of a variable that nothing wrote, or what the caller left | `MemInv`, kept by `RunInv.exec`, `RunInv.root`, `RunInv.store`, `RunInv.load`, `RunInv.block`, `RunInv.init` | same |
+| A load is a Phi of what the walk finds, and the value it gives was stored by one of them | `load_fits` | same |
+| Every run keeps `Prov`, `MemInv` and where each cell came from | `RunInv.step`, `Reach.inv`, `Reach.prov` | |
+| **A silent terminator has context on every path**: when the trace of its receiver is `yes`, each value that any run gives it is nil or has a context, with events and Loggers held in fields, elements and behind pointers | `silent_sound` | `TestProgramAgreesWithLean` |
 
 `TestProgramAgreesWithLean` reads the SSA that go/ssa builds of generated
 functions into `Prog` and holds the analyzer to `verdictAt`, both ways, on
 branches, loops, nil events, Phis, Output narrowing, fresh contexts,
-`zerolog.Ctx`, and func literals. With `Event.Ctx` calls it holds one way
+`zerolog.Ctx`, func literals, and memory: a struct, an array, a slice made by
+`make` and what a pointer parameter points to, each holding events and
+Loggers, with elements at a constant, at a parameter and at the counter of a
+loop. A Logger that a variable holds is read the same way: a load, just before
+the call that has a pointer receiver. With `Event.Ctx` calls it holds one way
 only: the trace being `yes` must silence the analyzer, which also looks for a
 `Ctx` call that changes the event in place, and may find context that the
 trace does not.
+
+### What a read of memory sees
+
+A place is a root, which a variable that the function makes is (`root true`,
+`ssa.Alloc` or `ssa.MakeSlice`) or what a pointer parameter points to (`root
+false`), and the fields and elements selected from it. A store writes a place,
+and a load reads one (`Prog.lean`). `Prog.table` is what a walk back from a
+load finds, as `storesReaching` does: it ends each path at a store that writes
+the place on every run (`must`), goes on past one that may (`may`), skips one
+to another place (`none`), and ends at where the variable is made, whose zero
+value is a nil event, which is `neutral`. A path that gets to the entry of the
+function reads what the caller left, which is `unknown`.
+
+| Selections | `Place.cover` of a store to the first, of a read of the second |
+| --- | --- |
+| Two fields, or two constant elements | `must` when equal, `none` when not |
+| Two elements at the same parameter | `must` (`indexOnce`: it is one value wherever it is met) |
+| Any other pair of elements, one at an index that is not a constant | `may` |
+| A field and an element | `none` |
+
+The program may not store a struct whole, and may not call anything that
+writes memory: a call leaves memory as it was, which is the known limitation
+of writes through another reference (#115).
+
+A slice that `make` returns is `root true` with its place in `Prog.made`: the
+walk ends where it is made, but a read that no store reaches finds nothing to
+trace, which is a `no`, not the zero value (`storesReachingPointer`,
+`store.go:164`). The tracer reports `s := make([]*zerolog.Event, n); e = s[0]`
+where `var s [3]*zerolog.Event; e = s[0]` is silent, though both read nil
+(#411). The test holds the analyzer to it.
 
 ### Each guard of the tracer is needed (`Guards.lean`, `Cycle.lean`)
 
@@ -86,15 +125,29 @@ catch it.
 | A source counts only when the state accepts it (`tracing.go:45`) | `Unsound`, the same program | `accepts_needed` | "a source counts in any state" |
 | A call of a func literal is what that call passes (`tracing.go:641`) | `FalseAlarm` for `id(ctxEvent)` when `id(plain)` is called too | `litAlt_needed` | "a func literal call is its returned parameter only" |
 | A func literal parameter has context when every call passes it (`tracing.go:414`) | `Unsound` for `id(plain)` when `id(ctxEvent)` is called too | `argsAll_needed` | "a func literal parameter has context when one call passes it" |
+| A store that writes the place on every run ends the walk (`store.go:2337`) | `FalseAlarm` for `h.a = plain; h.a = ctx; h.a.Msg()` | `mustStop_needed` | "a store that writes the place on every run does not end the walk" |
+| A store that may write the place does not end it (`store.go:2334`) | `Unsound` for `arr[0] = plain; arr[n] = ctx; arr[0].Msg()`, with `n` 1 | `mayContinues_needed` | "a store that may write the place ends the walk" |
+| A store to another field or element is not one of the values (`place.go:200`) | `FalseAlarm` for `h.a = ctx; h.b = plain; h.a.Msg()` | `disjoint_needed` | "a store to another field or element is one of the values the read sees" |
+| The walk ends where the variable is made (`store.go:2322`) | `FalseAlarm` for a struct made in a loop, read before the store that follows it | `allocStops_needed` | "the declaration of a variable does not end the walk" |
+| What a variable holds before a store is a nil event, `neutral` (`store.go:2322`) | `FalseAlarm` for `var h holder; if c { h.a = ctxEvent }; h.a.Msg()` | `zeroNeutral_needed` | "the zero value of a variable is not a nil event" |
+| A path to the entry of the function reads what the caller left, which is a `no` (`store.go:2276`) | `Unsound` for `if c { q.a = ctxEvent }; q.a.Msg()` with `q` a parameter | `entryUnknown_needed` | "a path to the entry of the function carries nothing" |
+| Every value that a read sees must have context (`tracing.go:348`) | `Unsound` for a field that holds a ctx event on one branch and a plain one on the other | `storesAll_needed` | "the stores that reach a read merge with some" |
+| A nil event that is stored is `neutral` (`tracing.go:366`) | `FalseAlarm` for `if c { h.a = nil } else { h.a = ctxEvent }` | `nilStore_needed` | "a nil event that is stored is a no" |
+| An element at a parameter is the same element wherever it is met (`store.go:2577`) | `FalseAlarm` for `arr[1] = plain; arr[n] = ctx; arr[n].Msg()` | `onceSame_needed` | "an index that is a parameter is not one value" |
+| An element at a counter of a loop is not one value (`store.go:2577`) | `Unsound` for `arr[0] = plain; arr[i] = ctx; arr[j].Msg()`, with `i` 1 and `j` 0 | `manyNotOnce_needed` | "an index that a loop computes again is one value" |
 
 The cycle section's hypothesis, that no `some` is on a cycle, is not a guard
 of the tracer. `alt_cycle_entry_matters` shows what it costs when it fails.
 
 ### Not modeled
 
-* Stores and loads through fields, pointers and slices. A Logger variable that
-  is stored once, before its uses, is read by the exporter as the value stored,
-  and the differential test is what holds that to the tracer.
+* Pointers that are not a variable or a parameter: a pointer that a Phi picks
+  or that is read from memory (`storePointers`, `storesReachingPicked`), a
+  global, and aliasing between two pointer parameters. The model gives each
+  root its own cells.
+* Struct values stored or copied whole (`copied`), composite literals, and
+  anything that writes memory but a store: a call, a closure, or a callee
+  (#115). A program that has one is refused by the exporter.
 * Closures that capture variables, and func literals that return more than
   their parameter.
 * `Ctx` calls that change an event in place (`event.go`, `eventCtxSetInPlace`).

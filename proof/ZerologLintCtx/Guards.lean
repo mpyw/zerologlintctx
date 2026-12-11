@@ -1,4 +1,4 @@
-import ZerologLintCtx.Adequate
+import ZerologLintCtx.Silent
 
 /-!
 # The guards are needed
@@ -68,34 +68,42 @@ theorem Prog.runPicks_reach {p : Prog} :
       exact Prog.runPicks_reach is (Reach.step hs (List.mem_of_getElem? hi)) h
 
 /-- The value that the run `picks` gives `r` has no context. -/
-def Prog.badRun (p : Prog) (picks : List Nat) (r : Nat) : Bool :=
-  match p.runPicks ⟨0, 0, 0, []⟩ picks with
+def Prog.badRun (p : Prog) (picks : List Nat) (r : Nat) (iv orc : List Nat := []) : Bool :=
+  match p.runPicks (p.initSt iv orc) picks with
   | none => false
   | some s =>
     match lookup s.log r with
     | none => false
     | some v => !decide (v.ok Sources.all)
 
-theorem Prog.not_allFine_of_badRun {p : Prog} {picks : List Nat} {r : Nat}
-    (h : p.badRun picks r = true) : ¬ p.AllFine r := by
+theorem Prog.not_allFine_of_badRun {p : Prog} {picks : List Nat} {r : Nat} {iv orc : List Nat}
+    (h : p.badRun picks r iv orc = true) : ¬ p.AllFine r := by
   intro hfine
   unfold Prog.badRun at h
-  cases hrun : p.runPicks ⟨0, 0, 0, []⟩ picks with
+  cases hrun : p.runPicks (p.initSt iv orc) picks with
   | none => simp [hrun] at h
   | some s =>
     cases hl : lookup s.log r with
     | none => simp [hrun, hl] at h
     | some v =>
       simp only [hrun, hl, Bool.not_eq_true', decide_eq_false_iff_not] at h
-      exact h (hfine s (Prog.runPicks_reach picks Reach.init hrun) v hl)
+      exact h (hfine s (Prog.runPicks_reach picks (Reach.init iv orc) hrun) v hl)
 
 /-- A guard is needed when, without it, the tracer is silent for a
-terminator that a run reaches with no context. The tracer with it is not. -/
-theorem Guards.unsound_of_badRun {gd : Guards} {p : Prog} {r : Nat} (picks : List Nat)
-    (hwf : p.wf = true) (hg : p.verdictAtG gd r = yes) (hbad : p.badRun picks r = true) :
+terminator that a run reaches with no context. The tracer with it is not. The
+run is given the values of its `once` indexes (`iv`) and its `many` indexes
+(`orc`). -/
+theorem Guards.unsound_of_badRunWith {gd : Guards} {p : Prog} {r : Nat} (iv orc picks : List Nat)
+    (hwf : p.wf = true) (hg : p.verdictAtG gd r = yes) (hbad : p.badRun picks r iv orc = true) :
     gd.Unsound p r ∧ p.verdictAt r ≠ yes :=
   ⟨⟨hg, Prog.not_allFine_of_badRun hbad⟩,
     fun h => Prog.not_allFine_of_badRun hbad (silent_sound p hwf h)⟩
+
+/-- `Guards.unsound_of_badRunWith`, for a program with no indexes. -/
+theorem Guards.unsound_of_badRun {gd : Guards} {p : Prog} {r : Nat} (picks : List Nat)
+    (hwf : p.wf = true) (hg : p.verdictAtG gd r = yes) (hbad : p.badRun picks r = true) :
+    gd.Unsound p r ∧ p.verdictAt r ≠ yes :=
+  Guards.unsound_of_badRunWith [] [] picks hwf hg hbad
 
 /-- A guard is needed when, without it, the tracer reports a terminator that
 has context on every path. The tracer with it is silent, which `silent_sound`
@@ -242,5 +250,220 @@ theorem argsAll_needed :
     ({ Guards.real with argsAll := false }).Unsound idWorld 6 ∧ idWorld.verdictAt 6 ≠ yes :=
   Guards.unsound_of_badRun [0, 0, 0, 0, 0, 0] (by decide +kernel) (by decide +kernel)
     (by decide +kernel)
+
+/-! ## Stores and loads
+
+A struct, an array or a slice that holds events is a variable that is made
+(`root true`, `ssa.Alloc` or `ssa.MakeSlice`), or what a pointer parameter
+points to (`root false`). The addresses of its fields and elements are
+`fieldAddr` and `indexAddr`. A read of one is a load, and the tracer finds what
+it sees by walking back from it (`Prog.table`). Each world below names one
+choice of that walk. -/
+
+def holderA : Nat := 0
+
+def holderB : Nat := 1
+
+/-- ```go
+var h holder
+l := zerolog.New(w)
+h.a = l.Info()
+h.a = l.Info().Ctx(ctx)
+h.a.Msg("x")
+```
+The second store writes the field on every run, so the read sees that one only. -/
+def mustWorld : Prog where
+  ops := [.root true, .fieldAddr 0 holderA, opNew, opOn .logger "Info" 2, .store 1 3,
+          opOn .logger "Info" 2, opOn .event "Ctx" 5, .store 1 6, .load 1]
+  blocks := [blk [] [] [0, 2, 3, 4, 5, 6, 7, 8] []]
+
+/-- A store that writes the field on every run ends the walk. -/
+theorem mustStop_needed :
+    ({ Guards.real with coverOf := fun (c : Cover) => if c = Cover.must then Cover.may else c }).FalseAlarm mustWorld 8 ∧
+      mustWorld.verdictAt 8 = yes :=
+  Guards.falseAlarm_of_silent (by decide +kernel) (by decide +kernel) (by decide +kernel)
+
+/-- ```go
+var arr [2]*zerolog.Event
+l := zerolog.New(w)
+arr[0] = l.Info()
+arr[n] = l.Info().Ctx(ctx)
+arr[0].Msg("x")
+```
+`n` is 1: the second store is to another element. -/
+def mayWorld : Prog where
+  ops := [.root true, .indexAddr 0 (.const 0), .indexAddr 0 (.once 0), opNew, opOn .logger "Info" 3,
+          .store 1 4, opOn .logger "Info" 3, opOn .event "Ctx" 6, .store 2 7, .load 1]
+  blocks := [blk [] [] [0, 3, 4, 5, 6, 7, 8, 9] []]
+
+/-- A store that may write the element does not end the walk. -/
+theorem mayContinues_needed :
+    ({ Guards.real with coverOf := fun (c : Cover) => if c = Cover.may then Cover.must else c }).Unsound mayWorld 9 ∧
+      mayWorld.verdictAt 9 ≠ yes :=
+  Guards.unsound_of_badRunWith [1] [] [0, 0, 0, 0, 0, 0, 0, 0] (by decide +kernel)
+    (by decide +kernel) (by decide +kernel)
+
+/-- ```go
+var h holder
+l := zerolog.New(w)
+h.a = l.Info().Ctx(ctx)
+h.b = l.Info()
+h.a.Msg("x")
+```
+-/
+def disjointWorld : Prog where
+  ops := [.root true, .fieldAddr 0 holderA, .fieldAddr 0 holderB, opNew, opOn .logger "Info" 3,
+          opOn .event "Ctx" 4, .store 1 5, opOn .logger "Info" 3, .store 2 7, .load 1]
+  blocks := [blk [] [] [0, 3, 4, 5, 6, 7, 8, 9] []]
+
+/-- A store to another field is not one of the values the read sees. -/
+theorem disjoint_needed :
+    ({ Guards.real with coverOf := fun (c : Cover) => if c = Cover.none then Cover.may else c }).FalseAlarm disjointWorld 9 ∧
+      disjointWorld.verdictAt 9 = yes :=
+  Guards.falseAlarm_of_silent (by decide +kernel) (by decide +kernel) (by decide +kernel)
+
+/-- ```go
+for c {
+    var k holder
+    if c2 { k.a = l.Info().Ctx(ctx) }
+    k.a.Msg("x")
+    k.a = l.Info()
+}
+```
+The store at the end of the loop is to the `k` of the run before. -/
+def allocWorld : Prog where
+  ops := [.root true, .fieldAddr 0 holderA, opNew, opOn .logger "Info" 2, opOn .logger "Info" 2,
+          opOn .event "Ctx" 4, .store 1 5, .load 1, .store 1 3]
+  blocks := [blk [] [] [2, 3, 4, 5] [1], blk [0, 3] [] [0] [2, 3], blk [1] [] [6] [3],
+             blk [1, 2] [] [7, 8] [1]]
+
+/-- The walk ends at the declaration of the variable, so a loop that makes it
+again does not read what the run before left. -/
+theorem allocStops_needed :
+    ({ Guards.real with allocStops := false }).FalseAlarm allocWorld 7 ∧
+      allocWorld.verdictAt 7 = yes :=
+  Guards.falseAlarm_of_silent (by decide +kernel) (by decide +kernel) (by decide +kernel)
+
+/-- ```go
+var h holder
+if c { h.a = l.Info().Ctx(ctx) }
+h.a.Msg("x")
+```
+-/
+def zeroWorld : Prog where
+  ops := [.root true, .fieldAddr 0 holderA, opNew, opOn .logger "Info" 2, opOn .event "Ctx" 3,
+          .store 1 4, .load 1]
+  blocks := [blk [] [] [0, 2] [1, 2], blk [0] [] [3, 4, 5] [3], blk [0] [] [] [3],
+             blk [1, 2] [] [6] []]
+
+/-- What a variable holds before anything is stored is a nil event, which is
+neutral. -/
+theorem zeroNeutral_needed :
+    ({ Guards.real with zeroNeutral := false }).FalseAlarm zeroWorld 6 ∧
+      zeroWorld.verdictAt 6 = yes :=
+  Guards.falseAlarm_of_silent (by decide +kernel) (by decide +kernel) (by decide +kernel)
+
+/-- ```go
+func f(q *holder) {
+    if c { q.a = l.Info().Ctx(ctx) }
+    q.a.Msg("x")
+}
+```
+-/
+def entryWorld : Prog where
+  ops := [.root false, .fieldAddr 0 holderA, opNew, opOn .logger "Info" 2, opOn .event "Ctx" 3,
+          .store 1 4, .load 1]
+  blocks := [blk [] [] [2] [1, 2], blk [0] [] [3, 4, 5] [3], blk [0] [] [] [3],
+             blk [1, 2] [] [6] []]
+
+/-- A path that gets to the entry of the function reads what the caller left in
+the pointer's target, which nothing is known of. -/
+theorem entryUnknown_needed :
+    ({ Guards.real with entryUnknown := false }).Unsound entryWorld 6 ∧
+      entryWorld.verdictAt 6 ≠ yes :=
+  Guards.unsound_of_badRun [0, 1, 0, 1] (by decide +kernel) (by decide +kernel)
+    (by decide +kernel)
+
+/-- ```go
+var h holder
+if c { h.a = l.Info().Ctx(ctx) } else { h.a = l.Info() }
+h.a.Msg("x")
+```
+-/
+def storesWorld : Prog where
+  ops := [.root true, .fieldAddr 0 holderA, opNew, opOn .logger "Info" 2, opOn .event "Ctx" 3,
+          .store 1 4, opOn .logger "Info" 2, .store 1 6, .load 1]
+  blocks := [blk [] [] [0, 2] [1, 2], blk [0] [] [3, 4, 5] [3], blk [0] [] [6, 7] [3],
+             blk [1, 2] [] [8] []]
+
+/-- A read that sees two stores has context when each of them gives it. -/
+theorem storesAll_needed :
+    ({ Guards.real with storesAll := false }).Unsound storesWorld 8 ∧
+      storesWorld.verdictAt 8 ≠ yes :=
+  Guards.unsound_of_badRun [0, 0, 1, 0, 0, 0, 0] (by decide +kernel) (by decide +kernel)
+    (by decide +kernel)
+
+/-- ```go
+var h holder
+if c { h.a = nil } else { h.a = l.Info().Ctx(ctx) }
+h.a.Msg("x")
+```
+-/
+def nilStoreWorld : Prog where
+  ops := [.root true, .fieldAddr 0 holderA, .nilConst, opNew, opOn .logger "Info" 3,
+          opOn .event "Ctx" 4, .store 1 2, .store 1 5, .load 1]
+  blocks := [blk [] [] [0, 2, 3] [1, 2], blk [0] [] [6] [3], blk [0] [] [4, 5, 7] [3],
+             blk [1, 2] [] [8] []]
+
+/-- A nil event that is stored is neutral, as one on a Phi is. -/
+theorem nilStore_needed :
+    ({ Guards.real with nilNeutral := false }).FalseAlarm nilStoreWorld 8 ∧
+      nilStoreWorld.verdictAt 8 = yes :=
+  Guards.falseAlarm_of_silent (by decide +kernel) (by decide +kernel) (by decide +kernel)
+
+/-- ```go
+var arr [2]*zerolog.Event
+arr[1] = l.Info()
+arr[n] = l.Info().Ctx(ctx)
+arr[n].Msg("x")
+```
+-/
+def onceWorld : Prog where
+  ops := [.root true, .indexAddr 0 (.const 1), .indexAddr 0 (.once 0), opNew, opOn .logger "Info" 3,
+          .store 1 4, opOn .logger "Info" 3, opOn .event "Ctx" 6, .store 2 7,
+          .indexAddr 0 (.once 0), .load 9]
+  blocks := [blk [] [] [0, 3, 4, 5, 6, 7, 8, 10] []]
+
+/-- An index that is a parameter is one value wherever it is met, so a store
+at it writes the element that a read at it sees. -/
+theorem onceSame_needed :
+    ({ Guards.real with ixCover := fun a b =>
+        match a, b with
+        | .once _, .once _ => .may
+        | _, _ => Ix.cover a b }).FalseAlarm onceWorld 10 ∧ onceWorld.verdictAt 10 = yes :=
+  Guards.falseAlarm_of_silent (by decide +kernel) (by decide +kernel) (by decide +kernel)
+
+/-- ```go
+var arr [2]*zerolog.Event
+arr[0] = l.Info()
+arr[i] = l.Info().Ctx(ctx)
+arr[j].Msg("x")
+```
+-/
+def manyWorld : Prog where
+  ops := [.root true, .indexAddr 0 (.const 0), .indexAddr 0 .many, opNew, opOn .logger "Info" 3,
+          .store 1 4, opOn .logger "Info" 3, opOn .event "Ctx" 6, .store 2 7,
+          .indexAddr 0 .many, .load 9]
+  blocks := [blk [] [] [0, 3, 4, 5, 6, 7, 8, 10] []]
+
+/-- An index that is computed on each run, such as one of a loop, is not one
+value, so a store at it may write another element than a read at it sees. -/
+theorem manyNotOnce_needed :
+    ({ Guards.real with ixCover := fun a b =>
+        match a, b with
+        | .many, .many => .must
+        | _, _ => Ix.cover a b }).Unsound manyWorld 10 ∧ manyWorld.verdictAt 10 ≠ yes :=
+  Guards.unsound_of_badRunWith [] [1, 0] [0, 0, 0, 0, 0, 0, 0, 0] (by decide +kernel)
+    (by decide +kernel) (by decide +kernel)
 
 end ZerologLintCtx

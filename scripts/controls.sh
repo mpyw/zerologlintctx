@@ -114,6 +114,40 @@ control "a func literal parameter has context when one call passes it" internal/
     's/return all\(verdictsOf\(calls, func\(call ssa\.CallInstruction\) verdict \{/return some(verdictsOf(calls, func(call ssa.CallInstruction) verdict {/' \
     go test -tags leanmodel -count=1 -run TestProgramAgreesWithLean .
 
+control "a store that writes the place on every run does not end the walk" internal/ssaflow/store.go \
+    's/(if cover == coverMay \{\n\t\t\treturn WalkOn\n\t\t\}\n\t\t)return WalkStop/$1return WalkOn/' \
+    go test -tags leanmodel -count=1 -run 'TestProgramAgreesWithLean/through_memory' .
+control "a store that may write the place ends the walk" internal/ssaflow/store.go \
+    's/\t\tif cover == coverMay \{\n\t\t\treturn WalkOn\n\t\t\}\n//' \
+    go test -tags leanmodel -count=1 -run 'TestProgramAgreesWithLean/through_memory' .
+control "a store to another field or element is one of the values the read sees" internal/ssaflow/place.go \
+    's/(case !s\.same\(o\):\n\t\t\treturn )coverNone/$1coverMay/' \
+    go test -tags leanmodel -count=1 -run 'TestProgramAgreesWithLean/through_memory' .
+control "the declaration of a variable does not end the walk" internal/ssaflow/store.go \
+    's/(if in == w\.at\.root \{\n\t\t\t)return WalkStop( \/\/ Its zero value has nothing to trace)/$1return WalkOn$2/' \
+    go test -tags leanmodel -count=1 -run 'TestProgramAgreesWithLean/through_memory' .
+control "the zero value of a variable is not a nil event" internal/ssaflow/store.go \
+    's/(if in == w\.at\.root \{\n\t\t\t)(return WalkStop \/\/ Its zero value has nothing to trace)/$1w.out.unknown = true\n\t\t\t$2/' \
+    go test -tags leanmodel -count=1 -run 'TestProgramAgreesWithLean/through_memory' .
+control "a path to the entry of the function carries nothing" internal/ssaflow/store.go \
+    's/(\tdefault:\n)\t\tw\.out\.unknown = true\n(\t\}\n\}\n\n\/\/ walkOut)/$1$2/' \
+    go test -tags leanmodel -count=1 -run 'TestProgramAgreesWithLean/through_memory' .
+control "an index that is a parameter is not one value" internal/ssaflow/store.go \
+    's/return !ok \|\| !w\.positions\.reaches\(def, def\)/_, _ = def, ok\n\treturn false/' \
+    go test -tags leanmodel -count=1 -run 'TestProgramAgreesWithLean/through_memory' .
+control "an index that a loop computes again is one value" internal/ssaflow/store.go \
+    's/return !ok \|\| !w\.positions\.reaches\(def, def\)/_, _ = def, ok\n\treturn true/' \
+    go test -tags leanmodel -count=1 -run 'TestProgramAgreesWithLean/through_memory' .
+control "a slice that no store reaches is a nil event" internal/ssaflow/store.go \
+    's/\tif r\.isEmpty\(\) \{\n\t\treturn r, false\n\t\}\n\tr\.unknown = r\.unknown \|\| w\.pointer\.unseen/\tr.unknown = r.unknown || w.pointer.unseen/' \
+    go test -tags leanmodel -count=1 -run 'TestProgramAgreesWithLean/through_memory' .
+control "the stores that reach a read merge with some" internal/chain/tracing.go \
+    's/return all\(func\(yield func\(verdict\) bool\) \{\n\t\tfor src := range sources \{/return some(func(yield func(verdict) bool) {\n\t\tfor src := range sources {/' \
+    go test -tags leanmodel -count=1 -run 'TestProgramAgreesWithLean/through_memory' .
+control "a nil event that is stored is a no" internal/chain/tracing.go \
+    's/(\t\treturn tr\.traceValue\(src\.V, st\)\n\t\}\n\treturn tr\.)traceSource\(src\.V, st\)/$1traceValue(src.V, st)/' \
+    go test -tags leanmodel -count=1 -run 'TestProgramAgreesWithLean/through_memory' .
+
 # The library table: zerologapi.go against Zerolog.lean, on zerolog itself.
 control "Logger.Output keeps every source" internal/zerologapi/zerologapi.go \
     's/Kind: KindChain, Recv: TypeLogger, Result: TypeLogger, Keeps: SourceStored,/Kind: KindChain, Recv: TypeLogger, Result: TypeLogger, Keeps: AllSources,/' \

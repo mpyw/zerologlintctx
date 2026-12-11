@@ -141,7 +141,8 @@ func askPrograms(t *testing.T, results []*programResult) {
 		}
 		asked = append(asked, res)
 		requests = append(requests, map[string]any{
-			"fn": "program", "ops": res.ir.Ops, "blocks": res.ir.Blocks, "terms": res.ir.Terms,
+			"fn": "program", "ops": res.ir.Ops, "blocks": res.ir.Blocks, "made": res.ir.Made,
+			"terms": res.ir.Terms,
 		})
 	}
 	answers := leanmodel.Ask(t, requests)
@@ -186,6 +187,36 @@ func TestProgramAgreesWithLean(t *testing.T) {
 			"loop": 500, "phi": 500, "func literal called": 1000, "func literal called twice": 600,
 			"func literal call that a loop feeds back": 500,
 			"func literal called twice and fed back":   450,
+		})
+	})
+	t.Run("through memory", func(t *testing.T) {
+		shapes := checkPrograms(t, 800, 23, genOptions{stores: true}, false)
+		requireFloors(t, shapes, map[string]int{
+			"programs": 800, "terminators": 2300,
+			"terminator yes": 600, "terminator neutral": 550, "terminator no": 1000,
+			"terminator read from memory":                       450,
+			"terminator read from memory, yes":                  400,
+			"terminator read from memory, neutral":              550,
+			"terminator read from memory, no":                   700,
+			"loop":                                              180,
+			"phi":                                               100,
+			"store to a field":                                  380,
+			"store to a slice element":                          290,
+			"store to an element at a constant":                 280,
+			"store to an element at a parameter":                270,
+			"store to an element at a loop counter":             60,
+			"store through a pointer parameter":                 190,
+			"load through a pointer parameter":                  260,
+			"Logger stored in a field":                          130,
+			"Logger read from a field":                          280,
+			"nil stored":                                        110,
+			"variable made in a loop":                           55,
+			"read of a slice that no store reaches":             100,
+			"read of a variable that no store reaches":          310,
+			"read of a pointer parameter that no store reaches": 180,
+			"store with cover must of a read":                   470,
+			"store with cover may of a read":                    230,
+			"store with cover none of a read":                   480,
 		})
 	})
 	t.Run("with Ctx calls on events", func(t *testing.T) {
@@ -266,6 +297,7 @@ func countShapes(shapes map[string]int, res *programResult) {
 		shapes["terminators"]++
 		shapes["terminator "+map[string]string{"yes": "yes", "neutral": "neutral", "no": "no"}[v]]++
 	}
+	memoryShapes(shapes, res)
 	has := map[string]bool{}
 	for _, op := range ir.Ops {
 		switch op.Op {

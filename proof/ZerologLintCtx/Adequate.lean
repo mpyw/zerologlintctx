@@ -27,11 +27,11 @@ abbrev Prog.Fits (p : Prog) (log : Log Val) (e : Nat × Val) : Prop :=
 
 theorem nodeOf_unknown {p : Prog} {n : Nat} (h : p.ops[owner n]? = some .unknown) :
     nodeOf p n = .leaf no := by
-  simp [nodeOf, nodeOfG, h]
+  simp [nodeOf, nodeOfG, nodeOfT, h]
 
 theorem nodeOf_nilConst {p : Prog} {n : Nat} (h : p.ops[owner n]? = some .nilConst) :
     nodeOf p n = if n % 2 == 1 then .leaf neutral else .leaf no := by
-  simp [nodeOf, nodeOfG, h]
+  simp [nodeOf, nodeOfG, nodeOfT, h]
 
 /-- What a node of a call of `e` can be. -/
 theorem nodeOf_call_yes {p : Prog} {n ei : Nat} {recv : Option Nat} {fresh : Bool} {e : Entry}
@@ -39,7 +39,7 @@ theorem nodeOf_call_yes {p : Prog} {n ei : Nat} {recv : Option Nat} {fresh : Boo
     (h : nodeOf p n = .leaf yes) :
     stateOf n ∈ TraceState.states ∧ e.result = (stateOf n).typ ∧
       (stateOf n).setsCtx e.expected = true ∧ fresh = false := by
-  unfold nodeOf nodeOfG at h
+  unfold nodeOf nodeOfG nodeOfT at h
   simp only [Guards.real, ↓reduceIte, hop, hcat] at h
   split at h
   · rename_i hg
@@ -57,7 +57,7 @@ theorem nodeOf_call_phi {p : Prog} {n ei : Nat} {recv : Option Nat} {fresh : Boo
       (stateOf n).setsCtx e.expected = false ∧
       ∃ st' r, (stateOf n).receiverState e.expected = some st' ∧ recv = some r ∧
         cs = [nodeId r st' false] := by
-  unfold nodeOf nodeOfG at h
+  unfold nodeOf nodeOfG nodeOfT at h
   simp only [Guards.real, ↓reduceIte, hop, hcat] at h
   split at h
   · rename_i hg
@@ -74,7 +74,7 @@ theorem nodeOf_call_phi {p : Prog} {n ei : Nat} {recv : Option Nat} {fresh : Boo
 theorem nodeOf_call_ne {p : Prog} {n ei : Nat} {recv : Option Nat} {fresh : Bool} {e : Entry}
     (hop : p.ops[owner n]? = some (.call ei recv fresh)) (hcat : catalog[ei]? = some e) :
     (∀ cs, nodeOf p n ≠ .alt cs) ∧ nodeOf p n ≠ .leaf neutral := by
-  unfold nodeOf nodeOfG
+  unfold nodeOf nodeOfG nodeOfT
   simp only [Guards.real, ↓reduceIte, hop, hcat]
   refine ⟨fun cs => ?_, ?_⟩ <;>
   · split
@@ -86,7 +86,7 @@ theorem nodeOf_call_ne {p : Prog} {n ei : Nat} {recv : Option Nat} {fresh : Bool
 theorem nodeOf_phi_phi {p : Prog} {n : Nat} {edges cs : List Nat}
     (hop : p.ops[owner n]? = some (.phi edges)) (h : nodeOf p n = .phi cs) :
     cs = edges.map fun c => p.edgeNode c (stateOf n) := by
-  unfold nodeOf nodeOfG at h
+  unfold nodeOf nodeOfG nodeOfT at h
   simp only [Guards.real, ↓reduceIte, hop] at h
   split at h
   · simp only [Node.phi.injEq] at h
@@ -96,7 +96,7 @@ theorem nodeOf_phi_phi {p : Prog} {n : Nat} {edges cs : List Nat}
 theorem nodeOf_phi_ne {p : Prog} {n : Nat} {edges : List Nat}
     (hop : p.ops[owner n]? = some (.phi edges)) :
     (∀ cs, nodeOf p n ≠ .alt cs) ∧ (∀ v, nodeOf p n ≠ .leaf v ∨ v = no) := by
-  unfold nodeOf nodeOfG
+  unfold nodeOf nodeOfG nodeOfT
   simp only [Guards.real, ↓reduceIte, hop]
   refine ⟨fun cs => ?_, fun v => ?_⟩
   · split <;> simp
@@ -179,7 +179,7 @@ theorem nodeOf_litParam {p : Prog} {n : Nat} {args : List Nat}
     (∀ w, nodeOf p n = .leaf w → w = no) ∧
     (∀ cs, nodeOf p n = .phi cs → cs = args.map fun a => nodeId a (stateOf n) false) ∧
     (∀ cs, nodeOf p n ≠ .alt cs) := by
-  unfold nodeOf nodeOfG
+  unfold nodeOf nodeOfG nodeOfT
   simp only [Guards.real, ↓reduceIte, hop]
   refine ⟨fun w h => ?_, fun cs h => ?_, fun cs => ?_⟩
   · split at h
@@ -196,7 +196,7 @@ theorem nodeOf_litCall {p : Prog} {n param arg : Nat}
     (hop : p.ops[owner n]? = some (.litCall param arg)) :
     (∀ w, nodeOf p n = .leaf w → w = no) ∧ (∀ cs, nodeOf p n ≠ .phi cs) ∧
     (∀ cs, nodeOf p n = .alt cs → cs = [nodeId param (stateOf n) false, nodeId arg (stateOf n) false]) := by
-  unfold nodeOf nodeOfG
+  unfold nodeOf nodeOfG nodeOfT
   simp only [Guards.real, ↓reduceIte, hop]
   refine ⟨fun w h => ?_, fun cs => ?_, fun cs h => ?_⟩
   · split at h
@@ -291,6 +291,11 @@ theorem exec_fits (p : Prog) (x : Nat) (log log' : Log Val)
     cases op with
     | phi edges => simp at h
     | litParam args => simp at h
+    | root _ => simp at h
+    | fieldAddr _ _ => simp at h
+    | indexAddr _ _ => simp at h
+    | store _ _ => simp at h
+    | load _ => simp at h
     | litCall param arg => exact absurd hop (hnl param arg)
     | unknown =>
       simp only [List.mem_map] at h
@@ -365,6 +370,11 @@ theorem phiEntries_fit (p : Prog) (b : Block) (prev : Nat) (log : Log Val) :
     | call _ _ _ => simp at hv
     | litParam _ => simp at hv
     | litCall _ _ => simp at hv
+    | root _ => simp at hv
+    | fieldAddr _ _ => simp at hv
+    | indexAddr _ _ => simp at hv
+    | store _ _ => simp at hv
+    | load _ => simp at hv
     | phi edges =>
       simp only at hv
       cases hed : edges[b.preds.idxOf prev]? with
@@ -404,6 +414,9 @@ theorem Prog.wf_lit {p : Prog} (h : p.wf = true) {x param arg : Nat}
   have hmem : Op.litCall param arg ∈ p.ops := List.mem_of_getElem? hop
   unfold Prog.wf at h
   simp only [Bool.and_eq_true] at h
+  have h := h.1
+  unfold Prog.wfCore at h
+  simp only [Bool.and_eq_true] at h
   have hall := (List.all_eq_true.1 h.1.1.2) _ hmem
   simp only at hall
   cases hp : p.ops[param]? with
@@ -432,54 +445,5 @@ theorem exec_prov {p : Prog} (hwf : p.wf = true) (x : Nat) {log log' : Log Val}
       fun param arg hh => hl ⟨param, arg, hh⟩
     obtain ⟨new, rfl, hnew⟩ := exec_fits p x log log' hnl h
     exact hP.append hnew
-
-/-- Every run owes the graph what it asks. -/
-theorem Reach.prov {p : Prog} (hwf : p.wf = true) {s : St} (h : Reach p s) :
-    Prov p.graph owner okAt s.log := by
-  induction h with
-  | init =>
-    refine ⟨?_, ?_, ?_, ?_⟩ <;> intro k <;> simp
-  | @step s t hs ht ih =>
-    unfold Prog.step at ht
-    cases hb : p.blocks[s.blk]? with
-    | none => simp [hb] at ht
-    | some b =>
-      simp only [hb] at ht
-      cases hi : b.instrs[s.idx]? with
-      | some x =>
-        simp only [hi, List.mem_map] at ht
-        obtain ⟨log', hlog, rfl⟩ := ht
-        exact exec_prov hwf x ih hlog
-      | none =>
-        simp only [hi, List.mem_filterMap] at ht
-        obtain ⟨t', _, ht'⟩ := ht
-        cases hbt : p.blocks[t']? with
-        | none => simp [hbt] at ht'
-        | some bt =>
-          simp only [hbt, Option.some.injEq] at ht'
-          subst ht'
-          exact ih.append (phiEntries_fit p bt s.blk s.log)
-
-/-- Every path of `p` that gives the value `r` gives it a fine one, for every
-source: a nil event, which logs nothing, or a value that has a context. For
-the receiver of a terminator, that is a terminator that has context on every
-path. -/
-def Prog.AllFine (p : Prog) (r : Nat) : Prop :=
-  ∀ s, Reach p s → ∀ v, lookup s.log r = some v → v.ok Sources.all
-
-/-- **A silent terminator has context on every path.** When the trace of the
-receiver `r` of a terminator is `yes`, every value that any run of the
-program gives `r` is fine for every source: it is a nil event, which logs
-nothing, or it has a context. The program may have loops, and Phis that lead
-back to themselves, which the trace takes as `neutral`; the trace may be the
-answer of `some` too (`Prov.sound`). -/
-theorem silent_sound (p : Prog) (hwf : p.wf = true) {r : Nat} (h : p.verdictAt r = yes) :
-    p.AllFine r := by
-  intro s hs v hv
-  obtain ⟨j, hj⟩ := lookup_spec hv
-  have hP := hs.prov hwf
-  have := hP.sound_top (n := nodeId r TraceState.event false) (k := j) (v := v)
-    (by rw [owner_nodeId]; exact hj) h
-  simpa [okAt, stateOf_nodeId, TraceState.event] using this
 
 end ZerologLintCtx
