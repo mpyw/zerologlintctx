@@ -112,8 +112,11 @@ def nodeOf (j : Json) : Except String Node := do
   | other => throw s!"unknown node kind {other}"
 
 /-- An instruction of a program: `op` is `unknown`, `nil`, `call` with its
-catalog `entry`, `recv` (an id, or null) and `fresh`, or `phi` with its
-`edges`. -/
+catalog `entry`, `recv` (an id, or null) and `fresh`, `phi` with its `edges`,
+`litParam`, `litCall`, or one of memory: `root` (`known`), `fieldAddr` and
+`indexAddr` (a `base` address, the field `k` or the index `ix` of kind `const`,
+`once` or `many` and its number `n`), `store` (`addr`, `val`) and `load`
+(`addr`). -/
 def opOf (j : Json) : Except String Op := do
   match (← j.getObjValAs? String "op") with
   | "unknown" => return .unknown
@@ -127,18 +130,32 @@ def opOf (j : Json) : Except String Op := do
   | "phi" => return .phi (← j.getObjValAs? (List Nat) "edges")
   | "litParam" => return .litParam (← j.getObjValAs? (List Nat) "edges")
   | "litCall" => return .litCall (← j.getObjValAs? Nat "param") (← j.getObjValAs? Nat "arg")
+  | "root" => return .root (← j.getObjValAs? Bool "known")
+  | "fieldAddr" => return .fieldAddr (← j.getObjValAs? Nat "base") (← j.getObjValAs? Nat "k")
+  | "indexAddr" =>
+    let ix ← match (← j.getObjValAs? String "ix") with
+      | "const" => pure (Ix.const (← j.getObjValAs? Nat "n"))
+      | "once" => pure (Ix.once (← j.getObjValAs? Nat "n"))
+      | "many" => pure Ix.many
+      | other => throw s!"unknown index {other}"
+    return .indexAddr (← j.getObjValAs? Nat "base") ix
+  | "store" => return .store (← j.getObjValAs? Nat "addr") (← j.getObjValAs? Nat "val")
+  | "load" => return .load (← j.getObjValAs? Nat "addr")
   | other => throw s!"unknown op {other}"
 
 def blockOf (j : Json) : Except String Block := do
   return { preds := ← j.getObjValAs? (List Nat) "preds", phis := ← j.getObjValAs? (List Nat) "phis",
            instrs := ← j.getObjValAs? (List Nat) "instrs", succs := ← j.getObjValAs? (List Nat) "succs" }
 
-/-- A program: its `ops` by id, its `blocks`, and `terms`, the ids of the
-receivers of its terminators. -/
+/-- A program: its `ops` by id, its `blocks`, the roots that `make` returns
+(`made`), and `terms`, the ids of the receivers of its terminators. -/
 def progOf (j : Json) : Except String Prog := do
   let ops ← (← j.getObjValAs? (List Json) "ops").mapM opOf
   let blocks ← (← j.getObjValAs? (List Json) "blocks").mapM blockOf
-  let p : Prog := { ops, blocks }
+  let made ← match j.getObjValAs? (List Nat) "made" with
+    | .ok l => pure l
+    | .error _ => pure []
+  let p : Prog := { ops, blocks, made }
   unless p.wf do throw "the program is not well formed"
   return p
 

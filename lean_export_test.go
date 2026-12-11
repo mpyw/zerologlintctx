@@ -4,6 +4,7 @@ package zerologlintctx_test
 
 import (
 	"fmt"
+	"go/constant"
 	"go/token"
 	"go/types"
 	"reflect"
@@ -30,6 +31,19 @@ type irOp struct {
 	// Param and Arg are those of a call of a func literal.
 	Param int `json:"param"`
 	Arg   int `json:"arg"`
+	// Known tells that a root is a variable that the function makes, which
+	// holds the zero value until it is stored to.
+	Known bool `json:"known"`
+	// Base is the address that a field or element is of, K its field, Ix
+	// the kind of its index (const, once or many), and N the constant, or
+	// the number of the parameter that the index is.
+	Base int    `json:"base"`
+	K    int    `json:"k"`
+	Ix   string `json:"ix"`
+	N    int    `json:"n"`
+	// Addr and Val are those of a store, and Addr that of a load.
+	Addr int `json:"addr"`
+	Val  int `json:"val"`
 }
 
 type irBlock struct {
@@ -42,10 +56,13 @@ type irBlock struct {
 // irProgram is a function as the Lean model reads it, with the receivers
 // of its terminators and where each terminator is called.
 type irProgram struct {
-	Ops       []irOp    `json:"ops"`
-	Blocks    []irBlock `json:"blocks"`
-	Terms     []int     `json:"terms"`
-	TermLines []int     `json:"-"`
+	Ops    []irOp    `json:"ops"`
+	Blocks []irBlock `json:"blocks"`
+	// Made are the roots that make returns, which a read finds nothing for
+	// when no store reaches it.
+	Made      []int `json:"made"`
+	Terms     []int `json:"terms"`
+	TermLines []int `json:"-"`
 }
 
 // catalogKey names a function or method of zerolog as the Lean port does.
@@ -71,7 +88,11 @@ type exporter struct {
 	ids    map[ssa.Value]int
 	nils   []int // ids of the nil constants, which are defined at the top of the entry block
 	nilIDs map[*ssa.Const]int
-	stored map[*ssa.Alloc]*ssa.Store
+
+	stores    map[*ssa.Store]int
+	recvLoads map[*ssa.Call]int
+
+	onces map[*ssa.Parameter]int
 }
 
 var errUnsupported = fmt.Errorf("unsupported")
@@ -91,7 +112,8 @@ var exportAnalyzer = &analysis.Analyzer{
 			}
 			e := &exporter{
 				fn: fn, catalog: exportCatalog, fset: pass.Fset,
-				ids: map[ssa.Value]int{}, nilIDs: map[*ssa.Const]int{}, stored: map[*ssa.Alloc]*ssa.Store{},
+				ids: map[ssa.Value]int{}, nilIDs: map[*ssa.Const]int{}, stores: map[*ssa.Store]int{},
+				recvLoads: map[*ssa.Call]int{}, onces: map[*ssa.Parameter]int{},
 			}
 			return e.export()
 		}
@@ -104,44 +126,23 @@ var exportAnalyzer = &analysis.Analyzer{
 var exportCatalog map[catalogKey]catalogEntry
 
 func (e *exporter) export() (*irProgram, error) {
-	if err := e.scanAllocs(); err != nil {
-		return nil, err
-	}
 	if err := e.scanLiterals(); err != nil {
 		return nil, err
 	}
-	// Give each value of the chain an id, in the order of the blocks.
+	for _, p := range e.fn.Params {
+		if isRootParam(p.Type()) {
+			e.ids[p] = len(e.ops)
+			e.ops = append(e.ops, irOp{Op: "root", Edges: []int{}})
+		}
+	}
 	for _, b := range e.fn.Blocks {
 		for _, in := range b.Instrs {
-			switch in := in.(type) {
-			case *ssa.Call:
-				if lit := e.literalOf(in); lit != nil {
-					if *e.lits[lit] < 0 {
-						*e.lits[lit] = len(e.ops)
-						e.ops = append(e.ops, irOp{Op: "litParam", Edges: []int{}})
-					}
-					e.ids[in] = len(e.ops)
-					e.ops = append(e.ops, irOp{Op: "litCall", Param: *e.lits[lit], Edges: []int{}})
-					continue
-				}
-				ce, ok, err := e.catalogOf(in)
-				if err != nil {
-					return nil, err
-				}
-				if ok && ce.kind != "terminator" {
-					e.ids[in] = len(e.ops)
-					e.ops = append(e.ops, irOp{Op: "call", Entry: ce.index, Edges: []int{}})
-				}
-			case *ssa.Phi:
-				if isChainType(in.Type()) {
-					e.ids[in] = len(e.ops)
-					e.ops = append(e.ops, irOp{Op: "phi", Edges: []int{}})
-				}
+			if err := e.assign(in); err != nil {
+				return nil, err
 			}
 		}
 	}
-	// Then what each one is made of.
-	prog := &irProgram{Terms: []int{}}
+	prog := &irProgram{Terms: []int{}, Made: []int{}}
 	for _, b := range e.fn.Blocks {
 		blk := irBlock{Preds: []int{}, Phis: []int{}, Instrs: []int{}, Succs: []int{}}
 		for _, p := range b.Preds {
@@ -178,6 +179,14 @@ func (e *exporter) export() (*irProgram, error) {
 				if err != nil {
 					return nil, err
 				}
+				if load, ok := e.recvLoads[in]; ok {
+					addr, err := e.address(in.Call.Args[0])
+					if err != nil {
+						return nil, err
+					}
+					e.ops[load].Addr = addr
+					blk.Instrs = append(blk.Instrs, load)
+				}
 				if ce.kind == "terminator" {
 					if recv == nil {
 						return nil, fmt.Errorf("%w: terminator without a receiver", errUnsupported)
@@ -203,15 +212,55 @@ func (e *exporter) export() (*irProgram, error) {
 					e.ops[id].Edges = append(e.ops[id].Edges, c)
 				}
 				blk.Phis = append(blk.Phis, id)
-			case *ssa.Alloc, *ssa.Store, *ssa.If, *ssa.Jump, *ssa.Return, *ssa.DebugRef:
+			case *ssa.Alloc:
+				blk.Instrs = append(blk.Instrs, e.ids[in])
+			case *ssa.MakeSlice:
+				blk.Instrs = append(blk.Instrs, e.ids[in])
+				prog.Made = append(prog.Made, e.ids[in])
+			case *ssa.FieldAddr:
+				base, err := e.address(in.X)
+				if err != nil {
+					return nil, err
+				}
+				id := e.ids[in]
+				e.ops[id].Base = base
+				e.ops[id].K = in.Field
+			case *ssa.IndexAddr:
+				base, err := e.address(in.X)
+				if err != nil {
+					return nil, err
+				}
+				id := e.ids[in]
+				e.ops[id].Base = base
+				if err := e.setIndex(&e.ops[id], in.Index); err != nil {
+					return nil, err
+				}
+			case *ssa.Store:
+				id := e.stores[in]
+				addr, err := e.address(in.Addr)
+				if err != nil {
+					return nil, err
+				}
+				val, err := e.resolve(in.Val)
+				if err != nil {
+					return nil, err
+				}
+				e.ops[id].Addr = addr
+				e.ops[id].Val = val
+				blk.Instrs = append(blk.Instrs, id)
+			case *ssa.UnOp:
+				id := e.ids[in]
+				addr, err := e.address(in.X)
+				if err != nil {
+					return nil, err
+				}
+				e.ops[id].Addr = addr
+				blk.Instrs = append(blk.Instrs, id)
+			case *ssa.If, *ssa.Jump, *ssa.Return, *ssa.DebugRef:
 			case *ssa.BinOp:
 				// The counter of a loop over an int.
 				if b, ok := in.X.Type().Underlying().(*types.Basic); !ok || b.Info()&types.IsInteger == 0 {
 					return nil, fmt.Errorf("%w: instruction %s", errUnsupported, in)
-				}
-			case *ssa.UnOp:
-				if _, err := e.resolveLoad(in); err != nil {
-					return nil, fmt.Errorf("%w: %s", errUnsupported, in)
 				}
 			default:
 				return nil, fmt.Errorf("%w: instruction %s", errUnsupported, in)
@@ -228,38 +277,68 @@ func (e *exporter) export() (*irProgram, error) {
 	return prog, nil
 }
 
-// scanAllocs finds the variable that a function stores a Logger in, once, and
-// reads from. The tracer reads what the store that reaches a use left in it,
-// and the model has no memory, so the address stands for what is stored,
-// which holds when the store is the only one and comes before every use.
-func (e *exporter) scanAllocs() error {
-	for _, b := range e.fn.Blocks {
-		for _, in := range b.Instrs {
-			if a, ok := in.(*ssa.Alloc); ok {
-				for _, ref := range *a.Referrers() {
-					st, ok := ref.(*ssa.Store)
-					if !ok || st.Addr != ssa.Value(a) {
-						continue
-					}
-					if e.stored[a] != nil {
-						return fmt.Errorf("%w: %s is stored twice", errUnsupported, a.Name())
-					}
-					e.stored[a] = st
-				}
-				st := e.stored[a]
-				if st == nil {
-					return fmt.Errorf("%w: %s is never stored", errUnsupported, a.Name())
-				}
-				for _, ref := range *a.Referrers() {
-					if ref == ssa.Instruction(st) {
-						continue
-					}
-					if !comesBefore(st, ref) {
-						return fmt.Errorf("%w: %s is used before it is stored", errUnsupported, a.Name())
-					}
-				}
+func (e *exporter) assign(in ssa.Instruction) error {
+	add := func(v ssa.Value, op string) {
+		e.ids[v] = len(e.ops)
+		e.ops = append(e.ops, irOp{Op: op, Edges: []int{}})
+	}
+	switch in := in.(type) {
+	case *ssa.Call:
+		if lit := e.literalOf(in); lit != nil {
+			if *e.lits[lit] < 0 {
+				*e.lits[lit] = len(e.ops)
+				e.ops = append(e.ops, irOp{Op: "litParam", Edges: []int{}})
 			}
+			e.ids[in] = len(e.ops)
+			e.ops = append(e.ops, irOp{Op: "litCall", Param: *e.lits[lit], Edges: []int{}})
+			return nil
 		}
+		ce, ok, err := e.catalogOf(in)
+		if err != nil {
+			return err
+		}
+		if !ok {
+			return nil
+		}
+		if in.Call.StaticCallee().Signature.Recv() != nil && len(in.Call.Args) > 0 && isAddress(in.Call.Args[0]) {
+			e.recvLoads[in] = len(e.ops)
+			e.ops = append(e.ops, irOp{Op: "load", Edges: []int{}})
+		}
+		if ce.kind != "terminator" {
+			e.ids[in] = len(e.ops)
+			e.ops = append(e.ops, irOp{Op: "call", Entry: ce.index, Edges: []int{}})
+		}
+	case *ssa.Phi:
+		if isChainType(in.Type()) {
+			add(in, "phi")
+		}
+	case *ssa.Alloc:
+		if !holdsChain(in.Type().(*types.Pointer).Elem()) {
+			return fmt.Errorf("%w: variable %s", errUnsupported, in.Name())
+		}
+		add(in, "root")
+		e.ops[e.ids[in]].Known = true
+	case *ssa.MakeSlice:
+		if !holdsChain(in.Type().Underlying().(*types.Slice).Elem()) {
+			return fmt.Errorf("%w: slice %s", errUnsupported, in.Name())
+		}
+		add(in, "root")
+		e.ops[e.ids[in]].Known = true
+	case *ssa.FieldAddr:
+		add(in, "fieldAddr")
+	case *ssa.IndexAddr:
+		add(in, "indexAddr")
+	case *ssa.Store:
+		if !isChainType(in.Val.Type()) {
+			return fmt.Errorf("%w: store of %s", errUnsupported, in.Val.Type())
+		}
+		e.stores[in] = len(e.ops)
+		e.ops = append(e.ops, irOp{Op: "store", Edges: []int{}})
+	case *ssa.UnOp:
+		if in.Op != token.MUL || !isChainType(in.Type()) {
+			return fmt.Errorf("%w: unary %s", errUnsupported, in)
+		}
+		add(in, "load")
 	}
 	return nil
 }
@@ -306,23 +385,6 @@ func (e *exporter) literalOf(call *ssa.Call) *ssa.Function {
 		return nil
 	}
 	return g
-}
-
-// comesBefore reports whether a runs before every run of b: it is in a block
-// that dominates b's, and earlier in it when it is the same one.
-func comesBefore(a, b ssa.Instruction) bool {
-	if a.Block() == b.Block() {
-		for _, in := range a.Block().Instrs {
-			if in == a {
-				return true
-			}
-			if in == b {
-				return false
-			}
-		}
-		return false
-	}
-	return a.Block().Dominates(b.Block())
 }
 
 // catalogOf finds the Lean port's entry for a call of zerolog. ok is false
@@ -403,6 +465,9 @@ func (e *exporter) receiverOf(call *ssa.Call) (*int, error) {
 	if len(call.Call.Args) == 0 {
 		return nil, fmt.Errorf("%w: method call without a receiver", errUnsupported)
 	}
+	if load, ok := e.recvLoads[call]; ok {
+		return &load, nil
+	}
 	id, err := e.resolve(call.Call.Args[0])
 	if err != nil {
 		return nil, err
@@ -410,12 +475,9 @@ func (e *exporter) receiverOf(call *ssa.Call) (*int, error) {
 	return &id, nil
 }
 
-// resolve gives the id of a value of the chain, which is what the model has
-// of it: an instruction, a Phi, a nil constant, or what a variable that is
-// stored once holds.
 func (e *exporter) resolve(v ssa.Value) (int, error) {
 	switch v := v.(type) {
-	case *ssa.Call, *ssa.Phi:
+	case *ssa.Call, *ssa.Phi, *ssa.UnOp:
 		id, ok := e.ids[v]
 		if !ok {
 			return 0, fmt.Errorf("%w: %s is not in the model", errUnsupported, v.Name())
@@ -433,29 +495,96 @@ func (e *exporter) resolve(v ssa.Value) (int, error) {
 		e.nils = append(e.nils, id)
 		e.ops = append(e.ops, irOp{Op: "nil", Edges: []int{}})
 		return id, nil
-	case *ssa.Alloc:
-		st := e.stored[v]
-		if st == nil {
-			return 0, fmt.Errorf("%w: %s", errUnsupported, v.Name())
-		}
-		return e.resolve(st.Val)
-	case *ssa.UnOp:
-		return e.resolveLoad(v)
 	}
 	return 0, fmt.Errorf("%w: value %s (%T)", errUnsupported, v.Name(), v)
 }
 
-// resolveLoad gives the id of what a load of a variable that is stored once
-// reads.
-func (e *exporter) resolveLoad(u *ssa.UnOp) (int, error) {
-	if u.Op != token.MUL {
-		return 0, fmt.Errorf("%w: unary %s", errUnsupported, u)
+func (e *exporter) address(v ssa.Value) (int, error) {
+	switch v.(type) {
+	case *ssa.Alloc, *ssa.MakeSlice, *ssa.FieldAddr, *ssa.IndexAddr, *ssa.Parameter:
+		if id, ok := e.ids[v]; ok {
+			return id, nil
+		}
 	}
-	a, ok := u.X.(*ssa.Alloc)
-	if !ok {
-		return 0, fmt.Errorf("%w: load of %s", errUnsupported, u.X.Name())
+	return 0, fmt.Errorf("%w: address %s", errUnsupported, v.Name())
+}
+
+func isAddress(v ssa.Value) bool {
+	switch v.(type) {
+	case *ssa.Alloc, *ssa.FieldAddr, *ssa.IndexAddr:
+		return true
 	}
-	return e.resolve(a)
+	return false
+}
+
+func (e *exporter) setIndex(op *irOp, index ssa.Value) error {
+	switch idx := index.(type) {
+	case *ssa.Const:
+		if idx.Value == nil || idx.Value.Kind() != constant.Int {
+			break
+		}
+		op.Ix, op.N = "const", int(idx.Int64())
+		return nil
+	case *ssa.Parameter:
+		n, ok := e.onces[idx]
+		if !ok {
+			n = len(e.onces)
+			e.onces[idx] = n
+		}
+		op.Ix, op.N = "once", n
+		return nil
+	case *ssa.Phi:
+		if !inLoop(idx.Block()) {
+			break
+		}
+		op.Ix = "many"
+		return nil
+	}
+	return fmt.Errorf("%w: index %s", errUnsupported, index.Name())
+}
+
+func inLoop(b *ssa.BasicBlock) bool {
+	seen := map[*ssa.BasicBlock]bool{}
+	var visit func(*ssa.BasicBlock) bool
+	visit = func(x *ssa.BasicBlock) bool {
+		for _, s := range x.Succs {
+			if s == b {
+				return true
+			}
+			if !seen[s] {
+				seen[s] = true
+				if visit(s) {
+					return true
+				}
+			}
+		}
+		return false
+	}
+	return visit(b)
+}
+
+func holdsChain(t types.Type) bool {
+	if isChainType(t) {
+		return true
+	}
+	switch u := t.Underlying().(type) {
+	case *types.Struct:
+		for f := range u.Fields() {
+			if holdsChain(f.Type()) {
+				return true
+			}
+		}
+	case *types.Array:
+		return holdsChain(u.Elem())
+	case *types.Slice:
+		return holdsChain(u.Elem())
+	}
+	return false
+}
+
+func isRootParam(t types.Type) bool {
+	p, ok := t.(*types.Pointer)
+	return ok && !isChainType(t) && holdsChain(p.Elem())
 }
 
 // isChainType reports whether t is a type of the chain: *Event, Logger,

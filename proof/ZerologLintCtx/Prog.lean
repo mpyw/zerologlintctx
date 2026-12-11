@@ -21,6 +21,36 @@ namespace ZerologLintCtx
 
 open Verdict
 
+/-- The index of an element of an array or slice, as the tracer tells two of
+them apart (`place.go`, `sel`, `Place.covers`). -/
+inductive Ix where
+  /-- A constant: the same constant is the same element, and another one is
+  another element. -/
+  | const (k : Nat)
+  /-- The variable `j`, which has one value wherever it is met, as a
+  parameter does (`storeWalk.indexOnce`, `store.go:2570`). The same variable is
+  the same element. -/
+  | once (j : Nat)
+  /-- A value that may be another on each run of the instruction that
+  computes it, as the counter of a loop is: it may be any element, even the
+  one an earlier run of the same index wrote. -/
+  | many
+  deriving DecidableEq, Repr
+
+/-- One step from a place into what is in it: a field of a struct, or an
+element of an array or slice (`place.go`, `sel`). -/
+inductive Sel where
+  | fld (k : Nat)
+  | elem (ix : Ix)
+  deriving DecidableEq, Repr
+
+/-- An address, as `PlaceOf` reads it (`place.go:227`): the variable it is in,
+and the fields and elements selected from it, outermost first. -/
+structure Place where
+  root : Nat
+  path : List Sel
+  deriving DecidableEq, Repr
+
 /-- One instruction, by what the tracer follows of it. The id of an
 instruction is the id of the value it gives. -/
 inductive Op where
@@ -43,6 +73,27 @@ inductive Op where
   /-- A call of the func literal whose parameter is `param`, which `arg`
   is passed for, and whose result is that argument. -/
   | litCall (param arg : Nat)
+  /-- A variable that holds chain values in its fields and elements, and its
+  address. `known` is a local variable, or an array or slice that `make`
+  returns: it holds the zero value, a nil event, when it is made, and the
+  instruction is where it is made (`ssa.Alloc`, `ssa.MakeSlice`). A variable
+  that is not `known` is what a pointer parameter points to: the caller made
+  it, so what is in it is not known, and it is there from the entry of the
+  function, with no instruction. -/
+  | root (known : Bool)
+  /-- The address of field `k` of the struct at the address `base`
+  (`ssa.FieldAddr`). It is not an instruction: it names a place. -/
+  | fieldAddr (base k : Nat)
+  /-- The address of an element of the array or slice at the address `base`
+  (`ssa.IndexAddr`). It is not an instruction either. -/
+  | indexAddr (base : Nat) (ix : Ix)
+  /-- A store of the value `val`, a nil event included, at the address
+  `addr`. -/
+  | store (addr val : Nat)
+  /-- A load from the address `addr`, which gives the value that is there. A
+  read of a variable by a call of a method with a pointer receiver is such a
+  load, just before the call. -/
+  | load (addr : Nat)
   deriving DecidableEq, Repr
 
 /-- A basic block: the blocks that lead to it, its Phis, its other
@@ -59,12 +110,101 @@ structure Block where
 structure Prog where
   ops : List Op
   blocks : List Block
+  /-- The variables that `make` returns, which are `root true` (`ssa.MakeSlice`).
+  The tracer ends a walk at the point where one is made, as it does at a
+  variable's declaration, but it finds nothing to trace for a read that no
+  store reaches (`storesReachingPointer`, `store.go:164`), where a variable
+  has its zero value, a neutral nil event. -/
+  made : List Nat := []
   deriving DecidableEq, Repr
 
-/-- Every id in range, and each instruction where it belongs. The theorems of
-`Adequate.lean` do not need it: it is what the program reader checks of what
-it is given, so that the model is not asked about what no function is. -/
-def Prog.wf (p : Prog) : Bool :=
+/-! ## Places
+
+An address is a root and the selections from it (`Place`). `Prog.place`
+reads one from the chain of `fieldAddr` and `indexAddr` that an address is,
+as `PlaceOf` does. The tracer tells whether a store writes the place a load
+reads, with `Cover`: it writes all of it on every run (`must`), or may write
+it (`may`), or does not (`none`). -/
+
+/-- How much of a place a store to another place writes (`placeCover`,
+`place.go:166`). -/
+inductive Cover where
+  | none
+  | may
+  | must
+  deriving DecidableEq, Repr
+
+namespace Cover
+
+/-- The less of the two covers: a store writes all of a place only when it
+writes all of each selection. -/
+def meet : Cover → Cover → Cover
+  | .none, _ => .none
+  | _, .none => .none
+  | .may, _ => .may
+  | _, .may => .may
+  | .must, .must => .must
+
+end Cover
+
+/-- How much of the element `o` a store to the element `s` writes
+(`sel.same` and `Place.covers`, `place.go:48`, `:189`). -/
+def Ix.cover : Ix → Ix → Cover
+  | .const a, .const b => if a = b then .must else .none
+  | .once a, .once b => if a = b then .must else .may
+  | _, _ => .may
+
+/-- How much of the selection `o` a store at the selection `s` writes, given
+how much a store at the element `a` writes of the element `b`. A field and an
+element are not of one place. -/
+def Sel.coverWith (ixc : Ix → Ix → Cover) : Sel → Sel → Cover
+  | .fld a, .fld b => if a = b then .must else .none
+  | .elem a, .elem b => ixc a b
+  | _, _ => .none
+
+/-- How much of the place `q` a store to the place `s` writes, `Place.covers`
+(`place.go:189`): none when they are not of one root, or the store is to a
+longer place. -/
+def Place.coverWith (ixc : Ix → Ix → Cover) (s q : Place) : Cover :=
+  if s.root ≠ q.root ∨ q.path.length < s.path.length then .none
+  else (s.path.zip q.path).foldl (fun c ab => c.meet (Sel.coverWith ixc ab.1 ab.2)) .must
+
+/-- `Sel.coverWith` of the tracer. -/
+abbrev Sel.cover : Sel → Sel → Cover := Sel.coverWith Ix.cover
+
+/-- `Place.coverWith` of the tracer. -/
+abbrev Place.cover : Place → Place → Cover := Place.coverWith Ix.cover
+
+/-- The place of the address `y`, found through at most `f` addresses: the
+variable that its chain of fields and elements starts in. -/
+def Prog.placeOf (p : Prog) : Nat → Nat → Option Place
+  | 0, _ => none
+  | f + 1, y =>
+    match p.ops[y]? with
+    | some (.root _) => some ⟨y, []⟩
+    | some (.fieldAddr b k) => (p.placeOf f b).map fun q => { q with path := q.path ++ [.fld k] }
+    | some (.indexAddr b ix) => (p.placeOf f b).map fun q => { q with path := q.path ++ [.elem ix] }
+    | _ => none
+
+/-- The place of the address `y`. A chain is as long as the program has
+instructions, at most, so that is how far it is followed. -/
+def Prog.place (p : Prog) (y : Nat) : Option Place := p.placeOf p.ops.length y
+
+/-- Where an instruction is: the block, and its place in it. It is the first
+one in a program that lists an instruction twice. -/
+def Prog.pointOf (p : Prog) (x : Nat) : Option (Nat × Nat) :=
+  (List.range p.blocks.length).findSome? fun b =>
+    (p.blocks[b]?.bind fun blk => blk.instrs.findIdx? (· == x)).map fun i => (b, i)
+
+/-- The places that the stores of `p` write, and the loads read. -/
+def Prog.storePlaces (p : Prog) : List Place :=
+  p.ops.filterMap fun | .store a _ => p.place a | _ => none
+
+def Prog.loadPlaces (p : Prog) : List Place :=
+  p.ops.filterMap fun | .load a => p.place a | _ => none
+
+/-- Every id in range, and each instruction where it belongs. -/
+def Prog.wfCore (p : Prog) : Bool :=
   let n := p.ops.length
   let nb := p.blocks.length
   nb > 0 &&
@@ -75,13 +215,38 @@ def Prog.wf (p : Prog) : Bool :=
     | .litCall param arg => arg < n && (match p.ops[param]? with
         | some (.litParam args) => args.contains arg
         | _ => false)
+    | .fieldAddr b _ => b < n
+    | .indexAddr b _ => b < n
+    | .store a v => a < n && v < n
+    | .load a => a < n
     | _ => true) &&
   p.blocks.all (fun b =>
     b.preds.all (· < nb) && b.succs.all (· < nb) &&
     b.phis.all (fun x => match p.ops[x]? with | some (.phi _) => true | _ => false) &&
     b.instrs.all (fun x => match p.ops[x]? with
-      | some (.phi _) => false | some (.litParam _) => false | some _ => true | none => false)) &&
-  (p.blocks[0]?.all (·.phis.isEmpty))
+      | some (.phi _) => false | some (.litParam _) => false
+      | some (.fieldAddr _ _) => false | some (.indexAddr _ _) => false
+      | some (.root false) => false
+      | some _ => true | none => false)) &&
+  ((p.blocks[0]?.all (·.phis.isEmpty)) && p.made.all (fun r => p.ops[r]? == some (.root true)))
+
+/-- What the memory of a program must be, for the walk back from a read to
+find what a run left there. Every address names a place. A store never writes
+all of a longer place that a load reads: a struct that is stored whole is not
+modeled. The blocks lead to each other as they say, and the entry has no block
+before it. -/
+def Prog.wfMem (p : Prog) : Bool :=
+  p.ops.all (fun
+    | .store a _ => (p.place a).isSome
+    | .load a => (p.place a).isSome
+    | _ => true) &&
+  p.storePlaces.all (fun s => p.loadPlaces.all fun q =>
+    decide (q.path.length ≤ s.path.length) || s.cover q == .none) &&
+  (List.range p.blocks.length).all (fun b =>
+    (p.blocks[b]?).all fun blk => blk.succs.all fun t => (p.blocks[t]?).any (·.preds.contains b)) &&
+  (p.blocks[0]?.all (·.preds.isEmpty))
+
+def Prog.wf (p : Prog) : Bool := p.wfCore && p.wfMem
 
 /-! ## Running it -/
 
@@ -104,6 +269,95 @@ theorem lookup_spec {log : Log Val} {x : Nat} {v : Val} (h : lookup log x = some
   simp at hx hv
   simp [hx, hv]
 
+/-- A field or element, as a run names it: a field, or the element at an index
+that is a number by then. -/
+inductive CSel where
+  | f (k : Nat)
+  | e (k : Nat)
+  deriving DecidableEq, Repr
+
+/-- A place in memory that a run reads and writes: the variable it is in, which
+instance of it (a variable that a loop declares is a new one on each run of the
+loop), and the fields and elements selected from it. -/
+structure Loc where
+  root : Nat
+  obj : Nat
+  path : List CSel
+  deriving DecidableEq, Repr
+
+/-- What a store left in a place: the value, and the id of the value that was
+stored, which is what the tracer follows. -/
+structure MemCell where
+  loc : Loc
+  val : Val
+  src : Nat
+  deriving DecidableEq, Repr
+
+/-- The last cell that was written at `l`. -/
+def lastWrite (mem : List MemCell) (l : Loc) : Option MemCell := mem.find? (·.loc == l)
+
+/-- The instance of the variable `r` that was made last. -/
+def instOf (inst : List (Nat × Nat)) (r : Nat) : Option Nat := (inst.find? (·.1 == r)).map (·.2)
+
+/-- Where a run is: the block and the place in it, the block it came from, what
+each instruction gave, in order, and what is in memory. -/
+structure St where
+  blk : Nat
+  idx : Nat
+  prev : Nat
+  log : Log Val
+  /-- What the stores left, the latest first. -/
+  mem : List MemCell
+  /-- The instance of each variable that is made, the latest first. -/
+  inst : List (Nat × Nat)
+  /-- The next instance that a variable made will be. -/
+  fresh : Nat
+  /-- The value of each `Ix.once` variable, which a run is given when it
+  starts, as it is given its parameters. -/
+  iv : List Nat
+  /-- The values of the `Ix.many` indexes, in the order that they are
+  computed: each is one that the run is given. -/
+  orc : List Nat
+  deriving DecidableEq, Repr
+
+/-- The pointer parameters of a program are there from the start, each in an
+instance of its own. -/
+def Prog.paramInst (p : Prog) : List (Nat × Nat) :=
+  (List.range p.ops.length).filterMap fun (r : Nat) =>
+    match p.ops[r]? with
+    | some (Op.root false) => some (r, 0)
+    | _ => none
+
+/-- Where a run of `p` starts, given the values of its `once` indexes and its
+`many` indexes. -/
+def Prog.initSt (p : Prog) (iv orc : List Nat) : St :=
+  { blk := 0, idx := 0, prev := 0, log := [], mem := [], inst := p.paramInst, fresh := 1, iv, orc }
+
+/-- The place in memory that the address `y` names, given the instances and
+the values of the indexes, and the values of the `many` indexes it takes. -/
+def Prog.evalAddr (p : Prog) (iv : List Nat) (inst : List (Nat × Nat)) :
+    Nat → Nat → List Nat → Option (Loc × List Nat)
+  | 0, _, _ => none
+  | f + 1, y, orc =>
+    match p.ops[y]? with
+    | some (.root _) => (instOf inst y).map fun o => (({ root := y, obj := o, path := [] } : Loc), orc)
+    | some (.fieldAddr b k) =>
+      (p.evalAddr iv inst f b orc).map fun r => ({ r.1 with path := r.1.path ++ [.f k] }, r.2)
+    | some (.indexAddr b ix) =>
+      match p.evalAddr iv inst f b orc with
+      | none => none
+      | some (l, orc') =>
+        match ix with
+        | .const k => some ({ l with path := l.path ++ [.e k] }, orc')
+        | .once j => some ({ l with path := l.path ++ [.e (iv.getD j 0)] }, orc')
+        | .many => some ({ l with path := l.path ++ [.e (orc'.headD 0)] }, orc'.tail)
+    | _ => none
+
+/-- The value of the receiver of a call, read from `log`, which a function has none of. -/
+def recvVal (log : Log Val) : Option Nat → Option Val
+  | none => some Val.nil
+  | some r => lookup log r
+
 /-- The value a Phi of the block `b`, entered from `prev`, takes: the edge that
 `prev` is, read from `log`, the values before the block. -/
 def Prog.phiVal (p : Prog) (b : Block) (prev : Nat) (log : Log Val) (x : Nat) : Option Val :=
@@ -120,25 +374,12 @@ iteration before. -/
 def Prog.phiEntries (p : Prog) (b : Block) (prev : Nat) (log : Log Val) : Log Val :=
   b.phis.filterMap fun x => (p.phiVal b prev log x).map (x, ·)
 
-/-- Where a run is: the block and the place in it, the block it came from, and
-what each instruction gave, in order. -/
-structure St where
-  blk : Nat
-  idx : Nat
-  prev : Nat
-  log : Log Val
-  deriving DecidableEq, Repr
-
-/-- The value of the receiver of a call, read from `log`, which a function has none of. -/
-def recvVal (log : Log Val) : Option Nat → Option Val
-  | none => some Val.nil
-  | some r => lookup log r
-
 /-- The logs that the instruction `x` can leave, from `log`. A call has the
 value that zerolog's source says it gives (`Entry.results`), for the value
 the receiver has. One that gives a value of the chain, and that nothing is
 known of, gives any. A call that gives none leaves the log. A call with a
-receiver nothing was defined for does not run. -/
+receiver nothing was defined for does not run. The instructions that read
+and write memory are `Prog.execMem`'s. -/
 def Prog.exec (p : Prog) (x : Nat) (log : Log Val) : List (Log Val) :=
   match p.ops[x]? with
   | none => []
@@ -146,6 +387,11 @@ def Prog.exec (p : Prog) (x : Nat) (log : Log Val) : List (Log Val) :=
   | some .nilConst => [log ++ [(x, .nil)]]
   | some (.phi _) => []
   | some (.litParam _) => []
+  | some (.root _) => []
+  | some (.fieldAddr _ _) => []
+  | some (.indexAddr _ _) => []
+  | some (.store _ _) => []
+  | some (.load _) => []
   | some (.litCall param arg) =>
     match lookup log arg with
     | some v => [log ++ [(param, v), (x, v)]]
@@ -161,6 +407,42 @@ def Prog.exec (p : Prog) (x : Nat) (log : Log Val) : List (Log Val) :=
         | some w => [log ++ [(x, w)]]
         | none => if e.result = .none then [log] else Val.all.map fun v => log ++ [(x, v)]
 
+/-- The states that an instruction of memory can leave, from `s`.
+
+* A variable that is made (`root true`) is a new instance, and gives a nil
+  event, its zero value, which nothing in it has overwritten yet.
+* A store writes the value, in the place that its address names.
+* A load gives what the last store to the place left there. A place that
+  nothing wrote has the zero value of a variable that is made, and any value
+  at all in what a pointer parameter points to, which the caller made.
+* A load runs where the graph looks for it (`Prog.pointOf`), and nowhere else. -/
+def Prog.execMem (p : Prog) (x : Nat) (s : St) : List St :=
+  match p.ops[x]? with
+  | some (.root true) =>
+    [{ s with log := s.log ++ [(x, .nil)], inst := (x, s.fresh) :: s.inst, fresh := s.fresh + 1 }]
+  | some (.store a v) =>
+    match p.evalAddr s.iv s.inst p.ops.length a s.orc, lookup s.log v with
+    | some (l, orc'), some w => [{ s with mem := ⟨l, w, v⟩ :: s.mem, orc := orc' }]
+    | _, _ => []
+  | some (.load a) =>
+    if p.pointOf x = some (s.blk, s.idx) then
+      match p.evalAddr s.iv s.inst p.ops.length a s.orc with
+      | none => []
+      | some (l, orc') =>
+        match lastWrite s.mem l with
+        | some c => [{ s with log := s.log ++ [(x, c.val)], orc := orc' }]
+        | none =>
+          match p.ops[l.root]? with
+          | some (.root true) => [{ s with log := s.log ++ [(x, .nil)], orc := orc' }]
+          | _ => Val.all.map fun v => { s with log := s.log ++ [(x, v)], orc := orc' }
+    else []
+  | _ => []
+
+/-- Whether an instruction is run by `execMem`. -/
+def Op.isMem : Op → Bool
+  | .root true | .store _ _ | .load _ => true
+  | _ => false
+
 /-- One step of a run: the next instruction of the block, or, at the end of
 it, any block it leads to, with that block's Phis. -/
 def Prog.step (p : Prog) (s : St) : List St :=
@@ -168,16 +450,20 @@ def Prog.step (p : Prog) (s : St) : List St :=
   | none => []
   | some b =>
     match b.instrs[s.idx]? with
-    | some x => (p.exec x s.log).map fun log => { s with idx := s.idx + 1, log }
+    | some x =>
+      if (p.ops[x]?).any Op.isMem then
+        (p.execMem x s).map fun t => { t with idx := s.idx + 1 }
+      else
+        (p.exec x s.log).map fun log => { s with idx := s.idx + 1, log }
     | none =>
       b.succs.filterMap fun t =>
         match p.blocks[t]? with
-        | some bt => some ⟨t, 0, s.blk, s.log ++ p.phiEntries bt s.blk s.log⟩
+        | some bt => some { s with blk := t, idx := 0, prev := s.blk, log := s.log ++ p.phiEntries bt s.blk s.log }
         | none => none
 
-/-- Every state a run of `p` can be in. -/
+/-- Every state a run of `p` can be in, from any values of the indexes. -/
 inductive Reach (p : Prog) : St → Prop where
-  | init : Reach p ⟨0, 0, 0, []⟩
+  | init (iv orc : List Nat) : Reach p (p.initSt iv orc)
   | step {s t : St} : Reach p s → t ∈ p.step s → Reach p t
 
 end ZerologLintCtx

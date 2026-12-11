@@ -50,6 +50,30 @@ structure Guards where
   has context when every call passes an argument that has. When false, when
   one does. -/
   argsAll : Bool
+  /-- `sel.same`, `place.go:48`: how much of the element `b` a store at the
+  element `a` writes. -/
+  ixCover : Ix → Ix → Cover
+  /-- `stepAt`, `store.go:2324-2337`: what the walk does at a store, given how much
+  of the place that the read is of the store writes. A `must` store is the one
+  value that the read sees, so the walk ends there. A `may` store is one of
+  them, and the walk goes on. A `none` store is not of the place. -/
+  coverOf : Cover → Cover
+  /-- `stepAt`, `store.go:2322`: a path ends at the declaration of the
+  variable. A store before it, which a loop may run again, was to another
+  variable. When false, it goes on past it. -/
+  allocStops : Bool
+  /-- `stepAt`, `store.go:2322`: what the declaration carries is the zero
+  value, a nil event, which has nothing to trace: `neutral`. When false, a
+  `no`. -/
+  zeroNeutral : Bool
+  /-- `reachEntry`, `store.go:2275`: a path that gets to the entry of the
+  function carries the value the caller passed, which is not known: `no`.
+  When false, nothing. -/
+  entryUnknown : Bool
+  /-- `traceResolved`, `tracing.go:347-355`: every value that a read can see
+  must have context, so the stores that reach a read merge with `all`. When
+  false, with `some`. -/
+  storesAll : Bool
 
 /-- The tracer. -/
 def Guards.real : Guards where
@@ -60,6 +84,12 @@ def Guards.real : Guards where
   phiAll := true
   litAlt := true
   argsAll := true
+  ixCover := Ix.cover
+  coverOf := id
+  allocStops := true
+  zeroNeutral := true
+  entryUnknown := true
+  storesAll := true
 
 /-! ## Naming the nodes
 
@@ -136,9 +166,198 @@ def Prog.edgeNodeG (gd : Guards) (p : Prog) (x : Nat) (st : TraceState) : Nat :=
 /-- `edgeNodeG` for the tracer. -/
 def Prog.edgeNode (p : Prog) (x : Nat) (st : TraceState) : Nat := p.edgeNodeG Guards.real x st
 
+
+/-! ## What a read of memory can see
+
+`storesReaching`, `store.go:73`, walks the control flow back from a read, and
+stops each path at the first store that writes the place (`stepAt`,
+`store.go:2318`). What it found is a set, so it is the least solution of one
+equation for each block: the stores that a walk from the end of the block finds
+are those in the block, as far back as a store that stops it, and then those
+that the walks from the ends of the blocks before it find. `Prog.table` is
+that solution, found by going round the blocks until nothing is added
+(`Prog.stable`). It is `none` when that takes more rounds than there are
+places for something to be added in: then the read is a `no`, as it is when
+`storesReaching` gives up. The rounds that it is given are free, and every
+claim about it holds for any of them. -/
+
+/-- What a walk back from a read can find. -/
+inductive Out where
+  /-- A store of the value `c`, which the walk met. -/
+  | val (c : Nat)
+  /-- The declaration of the variable `r`, which a path got to: its zero
+  value, a nil event. -/
+  | zero (r : Nat)
+  /-- The entry of the function, which a path got to with nothing stored: what
+  the caller has there. -/
+  | unknown
+  deriving DecidableEq, Repr
+
+/-- `a` and `b` as one set. -/
+def Out.union (a b : List Out) : List Out := a.foldr (fun o acc => if o ∈ acc then acc else o :: acc) b
+
+theorem Out.mem_union {o : Out} {a b : List Out} : o ∈ Out.union a b ↔ o ∈ a ∨ o ∈ b := by
+  induction a with
+  | nil => simp [Out.union]
+  | cons x a ih =>
+    unfold Out.union at *
+    simp only [List.foldr_cons]
+    by_cases h : x ∈ List.foldr (fun o acc => if o ∈ acc then acc else o :: acc) b a
+    · simp only [h, ↓reduceIte]
+      constructor
+      · intro ho; rcases ih.1 ho with h1 | h1
+        · exact Or.inl (List.mem_cons_of_mem _ h1)
+        · exact Or.inr h1
+      · intro ho
+        rcases ho with ho | ho
+        · rcases List.mem_cons.1 ho with rfl | ho
+          · exact h
+          · exact ih.2 (Or.inl ho)
+        · exact ih.2 (Or.inr ho)
+    · simp only [h, ↓reduceIte, List.mem_cons]
+      constructor
+      · rintro (rfl | ho)
+        · exact Or.inl (Or.inl rfl)
+        · rcases ih.1 ho with h1 | h1
+          · exact Or.inl (Or.inr h1)
+          · exact Or.inr h1
+      · rintro (ho | ho)
+        · rcases ho with rfl | ho
+          · exact Or.inl rfl
+          · exact Or.inr (ih.2 (Or.inl ho))
+        · exact Or.inr (ih.2 (Or.inr ho))
+
+/-- What an instruction does to a walk that passes it, going back. -/
+inductive Eff where
+  | skip
+  /-- A store of `c` that may write the place: it is one of what a read sees,
+  and the walk goes on. -/
+  | may (c : Nat)
+  /-- A store of `c` that writes the place on every run: the walk ends. -/
+  | must (c : Nat)
+  /-- The walk ends, finding `o`. -/
+  | stop (o : Out)
+
+/-- What the walk finds, given what it finds from before the instruction. -/
+def Eff.apply : Eff → List Out → List Out
+  | .skip, s => s
+  | .may c, s => Out.union [.val c] s
+  | .must c, _ => [.val c]
+  | .stop o, _ => [o]
+
+/-- What the instruction `x` does to a walk for the place `P`. -/
+def Prog.effG (gd : Guards) (p : Prog) (P : Place) (x : Nat) : Eff :=
+  match p.ops[x]? with
+  | some (.store a v) =>
+    match p.place a with
+    | some S =>
+      match gd.coverOf (Place.coverWith gd.ixCover S P) with
+      | .none => .skip
+      | .may => .may v
+      | .must => .must v
+    | none => .skip
+  | some (.root true) => if gd.allocStops && x == P.root then .stop (.zero x) else .skip
+  | _ => .skip
+
+/-- What a walk finds that starts `i` instructions into `instrs`, going back
+over them to the top of the block, where `rest` is what it finds from there. -/
+def Prog.walkFrom (gd : Guards) (p : Prog) (P : Place) (instrs : List Nat) :
+    Nat → List Out → List Out
+  | 0, rest => rest
+  | i + 1, rest =>
+    match instrs[i]? with
+    | some x => (p.effG gd P x).apply (p.walkFrom gd P instrs i rest)
+    | none => p.walkFrom gd P instrs i rest
+
+/-- What a walk finds at the top of the block `b`, given what the walks from the
+ends of the blocks `E` find: the walks from the ends of the blocks before it,
+or, at the entry of the function, the value that the caller passed. -/
+def Prog.topOf (gd : Guards) (p : Prog) (E : List (List Out)) (b : Nat) : List Out :=
+  match p.blocks[b]? with
+  | none => []
+  | some blk =>
+    if blk.preds.isEmpty then (if gd.entryUnknown then [.unknown] else [])
+    else blk.preds.foldr (fun q acc => Out.union (E.getD q []) acc) []
+
+/-- What a walk finds from the end of `b`. -/
+def Prog.endOut (gd : Guards) (p : Prog) (P : Place) (E : List (List Out)) (b : Nat) : List Out :=
+  match p.blocks[b]? with
+  | none => []
+  | some blk => p.walkFrom gd P blk.instrs blk.instrs.length (p.topOf gd E b)
+
+/-- What a walk finds that starts `i` instructions into the block `b`. -/
+def Prog.outAt (gd : Guards) (p : Prog) (P : Place) (E : List (List Out)) (b i : Nat) : List Out :=
+  match p.blocks[b]? with
+  | none => []
+  | some blk => p.walkFrom gd P blk.instrs i (p.topOf gd E b)
+
+/-- Each block has all that the walk from its end finds. -/
+def Prog.stable (gd : Guards) (p : Prog) (P : Place) (E : List (List Out)) : Bool :=
+  (List.range p.blocks.length).all fun b => (p.endOut gd P E b).all (· ∈ E.getD b [])
+
+/-- One round: each block takes what the walk from its end finds. -/
+def Prog.round (gd : Guards) (p : Prog) (P : Place) (E : List (List Out)) : List (List Out) :=
+  (List.range p.blocks.length).map fun b => Out.union (E.getD b []) (p.endOut gd P E b)
+
+def Prog.fixTable (gd : Guards) (p : Prog) (P : Place) :
+    Nat → List (List Out) → Option (List (List Out))
+  | 0, _ => none
+  | f + 1, E => if p.stable gd P E then some E else p.fixTable gd P f (p.round gd P E)
+
+/-- What the walks from the end of each block find, for the place `P`. -/
+def Prog.table (gd : Guards) (p : Prog) (P : Place) : Option (List (List Out)) :=
+  p.fixTable gd P (p.blocks.length * (p.ops.length + 2) + 2) (List.replicate p.blocks.length [])
+
+theorem Prog.fixTable_stable {gd : Guards} {p : Prog} {P : Place} :
+    ∀ (f : Nat) (E E' : List (List Out)), p.fixTable gd P f E = some E' → p.stable gd P E' = true := by
+  intro f
+  induction f with
+  | zero => intro E E' h; simp [Prog.fixTable] at h
+  | succ f ih =>
+    intro E E' h
+    unfold Prog.fixTable at h
+    by_cases hs : p.stable gd P E = true
+    · simp only [hs, ↓reduceIte, Option.some.injEq] at h
+      subst h; exact hs
+    · simp only [hs, Bool.false_eq_true, ↓reduceIte] at h
+      exact ih _ _ h
+
+/-- Whether an `Out` is a store. -/
+def Out.isVal : Out → Bool
+  | .val _ => true
+  | _ => false
+
+/-- What a walk back from the load `x` finds: for the place of its address, from
+where it is. It is `none` where there is no place or point, or no table, and
+for what `make` returned, when no store is found: there is nothing to trace
+then, not the zero value of a variable. -/
+def Prog.outsAt (gd : Guards) (p : Prog) (x : Nat) : Option (List Out) :=
+  match p.ops[x]? with
+  | some (.load a) =>
+    match p.place a, p.pointOf x with
+    | some P, some (b, i) =>
+      (p.table gd P).bind fun E =>
+        let outs := p.outAt gd P E b i
+        if p.made.contains P.root && !outs.any Out.isVal then none else some outs
+    | _, _ => none
+  | _ => none
+
+/-- `outsAt` for each instruction, found once for the graph. -/
+def Prog.outsTable (gd : Guards) (p : Prog) : List (Option (List Out)) :=
+  (List.range p.ops.length).map (p.outsAt gd)
+
+/-- The node of what a walk finds, traced in `st`: the value that a store
+left, as an edge of a Phi is; or, for the declaration of a variable, a source
+that is `neutral`, its zero value. -/
+def Prog.outNode (gd : Guards) (p : Prog) (st : TraceState) : Out → Nat
+  | .val c => p.edgeNodeG gd c st
+  | .zero r => nodeId r st gd.zeroNeutral
+  | .unknown => nodeId 0 st false
+
 /-- `traceUncached`, `tracing.go:165-194`, for a value that is a node, with
-the guards `gd`. -/
-def nodeOfG (gd : Guards) (p : Prog) (n : Nat) : Node :=
+the guards `gd`, given what a walk back from each load finds (`Prog.outsTable`).
+A load is `traceUnOp`, `tracing.go:312`. -/
+def nodeOfT (gd : Guards) (p : Prog) (tbl : List (Option (List Out))) (n : Nat) : Node :=
   let x := owner n
   let st := stateOf n
   let src := n % 2 == 1
@@ -174,13 +393,29 @@ def nodeOfG (gd : Guards) (p : Prog) (n : Nat) : Node :=
       if gd.litAlt then .alt [nodeId param st false, nodeId arg st false]
       else .phi [nodeId param st false]
     else .leaf no
+  | some (.root known) => if src ∧ known then .leaf neutral else .leaf no
+  | some (.fieldAddr _ _) => .leaf no
+  | some (.indexAddr _ _) => .leaf no
+  | some (.store _ _) => .leaf no
+  | some (.load _) =>
+    if src = false ∧ st ∈ TraceState.states then
+      match (tbl[x]?).bind id with
+      | some outs =>
+        if Out.unknown ∈ outs then .leaf no
+        else (if gd.storesAll then Node.phi else Node.alt) (outs.map (p.outNode gd st))
+      | none => .leaf no
+    else .leaf no
+
+/-- `traceUncached` of the tracer with the guards `gd`. -/
+def nodeOfG (gd : Guards) (p : Prog) (n : Nat) : Node := nodeOfT gd p (p.outsTable gd) n
 
 /-- `traceUncached` of the tracer. -/
 def nodeOf (p : Prog) (n : Nat) : Node := nodeOfG Guards.real p n
 
 /-- The graph of `p`: a node for each value in each state. -/
 def Prog.graphG (gd : Guards) (p : Prog) : Graph :=
-  (List.range (p.ops.length * 64)).map (nodeOfG gd p)
+  let tbl := p.outsTable gd
+  (List.range (p.ops.length * 64)).map (nodeOfT gd p tbl)
 
 /-- The graph of `p` for the tracer. -/
 def Prog.graph (p : Prog) : Graph := p.graphG Guards.real
@@ -188,12 +423,12 @@ def Prog.graph (p : Prog) : Graph := p.graphG Guards.real
 theorem Prog.graph_node (p : Prog) (n : Nat) : p.graph.node n = nodeOf p n := by
   unfold Graph.node Prog.graph Prog.graphG
   by_cases h : n < p.ops.length * 64
-  · simp [h, nodeOf]
+  · simp [h, nodeOf, nodeOfG]
   · have hx : p.ops[owner n]? = none := by
       apply List.getElem?_eq_none
       unfold owner
       omega
-    simp [h, nodeOf, nodeOfG, hx]
+    simp [h, nodeOf, nodeOfG, nodeOfT, hx]
 
 /-- What the trace answers for the value `x`, which is the receiver of a
 terminator: `receiverHasCtx` reads `traceEvent` (`tracing.go:568-571`). -/

@@ -32,17 +32,25 @@ func genProgram(name string, rng *rand.Rand, opts genOptions) string {
 		g.line("id := func(e *zerolog.Event) *zerolog.Event { return e }")
 		g.line("_ = id")
 	}
+	if opts.stores {
+		g.declareMemory()
+	}
 	g.declareEvents()
 	g.block(0, false, 2+rng.IntN(5))
 
 	var src strings.Builder
 	fmt.Fprintf(&src, "package %s\n\nimport (\n\t\"context\"\n\t\"io\"\n\n\t\"github.com/rs/zerolog\"\n\t\"github.com/rs/zerolog/log\"\n)\n\n", name)
 	src.WriteString("var _ = log.Info\nvar _ = context.Background\n\n")
+	params := "ctx context.Context, w io.Writer, c0, c1, c2 bool, n int"
+	if opts.stores {
+		src.WriteString("type holder struct {\n\ta, b *zerolog.Event\n\tl    zerolog.Logger\n}\n\n")
+		params += ", m int, q *holder"
+	}
 	bodyText := bodyBuf.String()
 	if opts.oneTerminator {
 		bodyText = g.keepOneTerminator(bodyText)
 	}
-	src.WriteString("func f(ctx context.Context, w io.Writer, c0, c1, c2 bool, n int) {\n")
+	fmt.Fprintf(&src, "func f(%s) {\n", params)
 	src.WriteString(bodyText)
 	src.WriteString("}\n")
 	return src.String()
@@ -62,6 +70,8 @@ type genOptions struct {
 	literals bool
 	// oneTerminator keeps one of the terminators of the program.
 	oneTerminator bool
+
+	stores bool
 }
 
 type progGen struct {
@@ -72,6 +82,11 @@ type progGen struct {
 	loggers int
 	events  int
 	conds   int
+
+	loops []string
+
+	scoped []string
+	scopes int
 }
 
 func (g *progGen) line(format string, args ...any) {
@@ -101,7 +116,7 @@ func (g *progGen) keepOneTerminator(body string) string {
 	for _, i := range at {
 		l := lines[i]
 		code := l[:strings.Index(l, terminatorMarker)]
-		event := strings.TrimSpace(code)[:strings.Index(strings.TrimSpace(code), ".")]
+		event := strings.TrimSpace(code)[:strings.LastIndex(strings.TrimSpace(code), ".")]
 		if i == keep {
 			lines[i] = code
 		} else {
@@ -123,27 +138,36 @@ func (g *progGen) declareLoggers() {
 		if i > 0 {
 			from = fmt.Sprintf("l%d", g.rng.IntN(i))
 		}
-		var recipe string
-		if i == 0 {
-			recipe = g.pick("zerolog.New(w)", "zerolog.Nop()")
-		} else {
-			recipe = g.pick(
-				"zerolog.New(w)",
-				from+".With().Ctx(ctx).Logger()",
-				from+".With().Ctx(ctx).Logger()",
-				from+".With().Str(\"k\", \"v\").Logger()",
-				from+".With().Ctx(ctx).Str(\"k\", \"v\").Logger()",
-				from+".Level(zerolog.InfoLevel)",
-				from+".Output(w)",
-				from+".Output(w)",
-				from+".With().Ctx(context.Background()).Logger()",
-			)
-		}
-		g.line("l%d := %s", i, recipe)
+		g.line("l%d := %s", i, g.loggerRecipe(from, i == 0))
 	}
 	for i := range g.loggers {
 		g.line("_ = l%d", i)
 	}
+}
+
+func (g *progGen) loggerRecipe(from string, first bool) string {
+	if first {
+		return g.pick("zerolog.New(w)", "zerolog.Nop()")
+	}
+	return g.pick(
+		"zerolog.New(w)",
+		from+".With().Ctx(ctx).Logger()",
+		from+".With().Ctx(ctx).Logger()",
+		from+".With().Str(\"k\", \"v\").Logger()",
+		from+".With().Ctx(ctx).Str(\"k\", \"v\").Logger()",
+		from+".Level(zerolog.InfoLevel)",
+		from+".Output(w)",
+		from+".Output(w)",
+		from+".With().Ctx(context.Background()).Logger()",
+	)
+}
+
+func (g *progGen) declareMemory() {
+	g.line("var h holder")
+	g.line("p := &h")
+	g.line("var arr [3]*zerolog.Event")
+	g.line("s := make([]*zerolog.Event, n)")
+	g.line("_, _, _, _ = &h, p, &arr, s")
 }
 
 func (g *progGen) declareEvents() {
@@ -158,7 +182,10 @@ func (g *progGen) declareEvents() {
 
 // source makes an event.
 func (g *progGen) source() string {
-	l := fmt.Sprintf("l%d", g.rng.IntN(g.loggers))
+	if g.opts.stores && g.rng.IntN(3) == 0 {
+		return "zerolog.Ctx(ctx).Info()"
+	}
+	l := g.logger()
 	switch g.rng.IntN(20) {
 	case 0, 1, 2:
 		return "zerolog.Ctx(ctx).Info()"
@@ -171,7 +198,33 @@ func (g *progGen) source() string {
 	}
 }
 
-func (g *progGen) event() string { return fmt.Sprintf("e%d", g.rng.IntN(g.events)) }
+func (g *progGen) event() string {
+	if g.opts.stores && g.rng.IntN(5) < 3 {
+		return g.place()
+	}
+	return fmt.Sprintf("e%d", g.rng.IntN(g.events))
+}
+
+func (g *progGen) logger() string {
+	if g.opts.stores && g.rng.IntN(4) == 0 {
+		return g.pick("h.l", "p.l", "q.l")
+	}
+	return fmt.Sprintf("l%d", g.rng.IntN(g.loggers))
+}
+
+func (g *progGen) place() string {
+	options := []string{"h.a", "h.b", "p.a", "p.b", "q.a", "q.b", "arr[0]", "arr[1]", "arr[n]", "arr[m]",
+		"s[0]", "s[2]", "s[n]", "s[m]"}
+	for _, i := range g.loops {
+		for range 5 {
+			options = append(options, "arr["+i+"]", "s["+i+"]")
+		}
+	}
+	for range 3 {
+		options = append(options, g.scoped...)
+	}
+	return g.pick(options...)
+}
 
 func (g *progGen) cond() string { return fmt.Sprintf("c%d", g.rng.IntN(g.conds)) }
 
@@ -185,6 +238,24 @@ func (g *progGen) block(depth int, inLoop bool, n int) {
 func (g *progGen) statement(depth int, inLoop bool) {
 	if g.opts.literals && g.rng.IntN(4) == 0 {
 		g.line("%s = id(%s)", g.event(), g.event())
+		return
+	}
+	if g.opts.stores && g.rng.IntN(8) == 0 {
+		g.line("%s = %s", g.logger(), g.loggerRecipe(g.logger(), false))
+		return
+	}
+	if g.opts.stores && inLoop && depth < 3 && g.rng.IntN(4) == 0 {
+		g.scope(depth)
+		return
+	}
+	if g.opts.stores && g.rng.IntN(6) == 0 {
+		place := g.place()
+		g.line("%s = %s", place, g.source())
+		read := place
+		if g.rng.IntN(3) == 0 {
+			read = g.place()
+		}
+		g.line("%s.%s %s", read, g.pick("Msg(\"m\")", "Send()"), terminatorMarker)
 		return
 	}
 	switch k := g.rng.IntN(20); {
@@ -216,12 +287,21 @@ func (g *progGen) statement(depth int, inLoop bool) {
 		}
 		g.line("}")
 	case k < 19 && depth < 3:
-		if g.rng.IntN(3) == 0 {
+		counter := ""
+		switch {
+		case g.opts.stores && g.rng.IntN(3) != 0:
+			counter = fmt.Sprintf("i%d", depth)
+			g.line("for %s := range n {", counter)
+		case g.rng.IntN(3) == 0:
 			g.line("for range n {")
-		} else {
+		default:
 			g.line("for %s {", g.cond())
 		}
 		g.indent++
+		if counter != "" {
+			g.line("_ = %s", counter)
+			g.loops = append(g.loops, counter)
+		}
 		g.block(depth+1, true, 1+g.rng.IntN(3))
 		if g.rng.IntN(3) == 0 {
 			g.line("if %s {", g.cond())
@@ -230,9 +310,26 @@ func (g *progGen) statement(depth int, inLoop bool) {
 		}
 		g.indent--
 		g.line("}")
+		if counter != "" {
+			g.loops = g.loops[:len(g.loops)-1]
+		}
 	default:
 		g.terminator()
 	}
+}
+
+func (g *progGen) scope(depth int) {
+	name := fmt.Sprintf("k%d", g.scopes)
+	g.scopes++
+	g.line("{")
+	g.indent++
+	g.line("var %s holder", name)
+	g.line("_ = &%s", name)
+	g.scoped = append(g.scoped, name+".a", name+".b")
+	g.block(depth+1, true, 2+g.rng.IntN(4))
+	g.scoped = g.scoped[:len(g.scoped)-2]
+	g.indent--
+	g.line("}")
 }
 
 func (g *progGen) terminator() {

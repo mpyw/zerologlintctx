@@ -8,4 +8,6 @@ import ZerologLintCtx.Value
 import ZerologLintCtx.Prog
 import ZerologLintCtx.Tracer
 import ZerologLintCtx.Adequate
+import ZerologLintCtx.Memory
+import ZerologLintCtx.Silent
 import ZerologLintCtx.Guards
