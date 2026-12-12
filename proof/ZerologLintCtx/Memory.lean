@@ -343,16 +343,15 @@ theorem Prog.outAt_end {p : Prog} {P : Place} {E : List (List Out)} (hs : p.stab
   have := (List.all_eq_true.1 this) o (by simpa [Prog.endOut, hb] using ho)
   simpa using this
 
-theorem Prog.mem_topOf {p : Prog} {E : List (List Out)} {t b : Nat} {blk : Block}
+theorem Prog.mem_topOf {p : Prog} {P : Place} {E : List (List Out)} {t b : Nat} {blk : Block}
     (hb : p.blocks[t]? = some blk) (hp : b ∈ blk.preds) {o : Out} (ho : o ∈ E.getD b []) :
-    o ∈ p.topOf Guards.real E t := by
-  unfold Prog.topOf
-  simp only [hb]
+    o ∈ p.topOf Guards.real P E t := by
   have hne : blk.preds.isEmpty = false := by
     cases h : blk.preds with
     | nil => simp [h] at hp
     | cons => rfl
-  simp only [hne, Bool.false_eq_true, ↓reduceIte]
+  unfold Prog.topOf Prog.topMain
+  simp only [hb, hne, Bool.and_false, Bool.false_eq_true, ↓reduceIte]
   have : ∀ (l : List Nat), b ∈ l →
       o ∈ l.foldr (fun q acc => Out.union (E.getD q []) acc) [] := by
     intro l
@@ -366,12 +365,55 @@ theorem Prog.mem_topOf {p : Prog} {E : List (List Out)} {t b : Nat} {blk : Block
       · exact Or.inr (ih h)
   exact this _ hp
 
-/-- At the entry, which has no block before it, a walk finds the value that the
-caller passed. -/
-theorem Prog.topOf_entry {p : Prog} {E : List (List Out)} {blk : Block}
-    (hb : p.blocks[0]? = some blk) (hp : blk.preds = []) :
-    p.topOf Guards.real E 0 = [.unknown] := by
-  simp [Prog.topOf, hb, hp, Guards.real]
+/-- At the entry of the function, which has no block before it, a walk finds the
+value that the caller passed. -/
+theorem Prog.topOf_entry {p : Prog} {P : Place} {E : List (List Out)} {blk : Block}
+    (hb : p.blocks[0]? = some blk) (hp : blk.preds = []) (hc : blk.clo = false) :
+    p.topOf Guards.real P E 0 = [.unknown] := by
+  simp [Prog.topOf, Prog.topMain, hb, hp, hc, Guards.real]
+
+/-- In a block that is not in a closure, the top is what the blocks before it
+lead to (`Prog.topMain`). -/
+theorem Prog.topOf_main {p : Prog} {P : Place} {E : List (List Out)} {b : Nat} {blk : Block}
+    (hb : p.blocks[b]? = some blk) (hc : blk.clo = false) :
+    p.topOf Guards.real P E b = p.topMain Guards.real E b := by
+  simp [Prog.topOf, hb, hc]
+
+/-- A walk that gets to the entry of a closure goes on from each place that
+calls it: what a walk finds from there is found from the entry. -/
+theorem Prog.topOf_call {p : Prog} {P : Place} {E : List (List Out)} {e x b i : Nat} {blk : Block}
+    (hb : p.blocks[e]? = some blk) (hc : blk.clo = true) (hp : blk.preds = [])
+    (hop : p.ops[x]? = some (.callFn e)) (hpt : p.pointOf x = some (b, i)) (hbc : p.cloOf b = false)
+    {o : Out} (ho : o ∈ p.outAt Guards.real P E b i) : o ∈ p.topOf Guards.real P E e := by
+  have hsite : (b, i) ∈ p.callSites e := by
+    unfold Prog.callSites
+    refine List.mem_filterMap.2 ⟨x, List.mem_range.2 (List.getElem?_eq_some_iff.1 hop).1, ?_⟩
+    simp [hop, hpt]
+  have hcb : ∃ cb, p.blocks[b]? = some cb ∧ cb.clo = false := by
+    unfold Prog.cloOf at hbc
+    cases hcb : p.blocks[b]? with
+    | none => simp [Prog.outAt, hcb] at ho
+    | some cb => simp only [hcb, Option.any_some] at hbc; exact ⟨cb, rfl, by simpa using hbc⟩
+  obtain ⟨cb, hcb, hcbc⟩ := hcb
+  have hout : o ∈ p.walkFrom Guards.real P cb.instrs i (p.topMain Guards.real E b) := by
+    simpa [Prog.outAt, hcb, Prog.topOf_main hcb hcbc] using ho
+  have hck : Guards.real.capturedKnown = true := rfl
+  have hat : Guards.real.atCalls = true := rfl
+  have hac : Guards.real.allCalls = true := rfl
+  unfold Prog.topOf
+  simp only [hb, hc, hp, List.isEmpty_nil, Bool.and_self, ↓reduceIte, hck, hat, hac, Prog.runSites]
+  have : ∀ (l : List (Nat × Nat)), (b, i) ∈ l →
+      o ∈ l.foldr (fun (site : Nat × Nat) acc => Out.union (p.siteOut Guards.real P E site) acc) [] := by
+    intro l
+    induction l with
+    | nil => intro h; simp at h
+    | cons q l ih =>
+      intro h
+      simp only [List.foldr_cons, Out.mem_union]
+      rcases List.mem_cons.1 h with rfl | h
+      · exact Or.inl (by simpa [Prog.siteOut, hcb] using hout)
+      · exact Or.inr (ih h)
+  exact this _ hsite
 
 /-! ## What a run owes the walk -/
 
@@ -383,13 +425,23 @@ def Prog.zeroOf (p : Prog) (P : Place) : Out :=
   | _ => .unknown
 
 /-- For every cell that a load may read, what the last store to it left is
-among what the walk back from where the run is finds; or nothing was written
+among what the walk back from the point `(b, i)` finds; or nothing was written
 there, and the zero value is. -/
-structure MemInv (p : Prog) (s : St) : Prop where
-  cell : ∀ (P : Place) (E : List (List Out)) (l : Loc), P ∈ p.loadPlaces →
+def MemAt (p : Prog) (s : St) (b i : Nat) : Prop :=
+  ∀ (P : Place) (E : List (List Out)) (l : Loc), P ∈ p.loadPlaces →
     p.table Guards.real P = some E → P.Denotes s.iv s.inst l →
-    (∃ c, lastWrite s.mem l = some c ∧ Out.val c.src ∈ p.outAt Guards.real P E s.blk s.idx) ∨
-    (lastWrite s.mem l = none ∧ p.zeroOf P ∈ p.outAt Guards.real P E s.blk s.idx)
+    (∃ c, lastWrite s.mem l = some c ∧ Out.val c.src ∈ p.outAt Guards.real P E b i) ∨
+    (lastWrite s.mem l = none ∧ p.zeroOf P ∈ p.outAt Guards.real P E b i)
+
+structure MemInv (p : Prog) (s : St) : Prop where
+  cell : MemAt p s s.blk s.idx
+
+theorem MemAt.congr {p : Prog} {s t : St} {b i : Nat} (h : MemAt p s b i) (hm : t.mem = s.mem)
+    (hi : t.inst = s.inst) (hv : t.iv = s.iv) : MemAt p t b i := by
+  intro P E l hP hE hD
+  rw [hm]
+  rw [hv, hi] at hD
+  exact h P E l hP hE hD
 
 /-- Each cell, and each variable that is made, came from a value that the log
 holds, and no cell is of an instance that is not made yet. -/
@@ -400,11 +452,15 @@ structure MemLog (p : Prog) (s : St) : Prop where
   memFresh : ∀ c ∈ s.mem, c.loc.obj < s.fresh
   instFresh : ∀ ro ∈ s.inst, ro.2 < s.fresh
 
-/-- What a run keeps, as it goes. -/
+/-- What a run keeps, as it goes. A run is in the body of a closure exactly when
+it has a place to come back to, and that is where it was in the function, with
+memory as it is, since a body stores nothing. -/
 structure RunInv (p : Prog) (s : St) : Prop where
   prov : Prov p.graph owner okAt s.log
   mem : MemInv p s
   log : MemLog p s
+  clo : s.ret = none ↔ p.cloOf s.blk = false
+  frame : ∀ f, s.ret = some f → p.cloOf f.blk = false ∧ MemAt p s f.blk f.idx
 
 theorem instOf_mem {inst : List (Nat × Nat)} {r o : Nat} (h : instOf inst r = some o) :
     ∃ ro ∈ inst, ro.2 = o := by
@@ -452,14 +508,8 @@ theorem Prog.mem_storePlaces {p : Prog} {x a v : Nat} {S : Place}
 
 /-! ## What a well formed program says of its memory -/
 
-theorem Prog.wf_mem {p : Prog} (h : p.wf = true) : p.wfMem = true := by
-  unfold Prog.wf at h
-  simp only [Bool.and_eq_true] at h
-  exact h.2
-
 theorem Prog.wf_entry {p : Prog} (h : p.wf = true) : ∃ blk, p.blocks[0]? = some blk ∧ blk.preds = [] := by
-  have hc : p.wfCore = true := by
-    unfold Prog.wf at h; simp only [Bool.and_eq_true] at h; exact h.1
+  have hc : p.wfCore = true := Prog.wf_core h
   have hne : 0 < p.blocks.length := by
     unfold Prog.wfCore at hc
     simp only [Bool.and_eq_true, decide_eq_true_eq] at hc
@@ -497,6 +547,57 @@ theorem Prog.wf_cover {p : Prog} (h : p.wf = true) {S P : Place}
   simp only [Bool.and_eq_true] at hm
   have := (List.all_eq_true.1 (List.all_eq_true.1 hm.1.1.2 S hS) P hP)
   simpa using this
+
+/-! ## What a well formed program says of its closures -/
+
+theorem Prog.wf_entry_main {p : Prog} (h : p.wf = true) {blk : Block} (hb : p.blocks[0]? = some blk) :
+    blk.clo = false := by
+  have h := Prog.wf_clo h
+  unfold Prog.wfClo at h
+  simp only [Bool.and_eq_true] at h
+  simpa [hb] using h.2
+
+theorem Prog.wf_succ_clo {p : Prog} (h : p.wf = true) {b t : Nat} {blk : Block}
+    (hb : p.blocks[b]? = some blk) (ht : t ∈ blk.succs) : p.cloOf t = blk.clo := by
+  have h := Prog.wf_clo h
+  unfold Prog.wfClo at h
+  simp only [Bool.and_eq_true] at h
+  have h1 := (List.all_eq_true.1 h.1.2) blk (List.mem_of_getElem? hb)
+  simp only [Bool.and_eq_true] at h1
+  have h2 := (List.all_eq_true.1 h1.1) t ht
+  unfold Prog.cloOf
+  cases hbt : p.blocks[t]? with
+  | none => simp [hbt] at h2
+  | some bt => simpa [hbt] using h2
+
+/-- A store, a variable that is made, and a call of a closure are in the
+function, not in a closure. -/
+theorem Prog.wf_instr_main {p : Prog} (h : p.wf = true) {blk : Block} {b i x : Nat}
+    (hb : p.blocks[b]? = some blk) (hi : blk.instrs[i]? = some x)
+    (hx : (∃ a v, p.ops[x]? = some (.store a v)) ∨ p.ops[x]? = some (.root true) ∨
+      (∃ e, p.ops[x]? = some (.callFn e))) : p.cloOf b = false := by
+  have h := Prog.wf_clo h
+  unfold Prog.wfClo at h
+  simp only [Bool.and_eq_true] at h
+  have h1 := (List.all_eq_true.1 h.1.2) blk (List.mem_of_getElem? hb)
+  simp only [Bool.and_eq_true] at h1
+  have h2 := (List.all_eq_true.1 h1.2) x (List.mem_of_getElem? hi)
+  unfold Prog.cloOf
+  simp only [hb, Option.any_some]
+  rcases hx with ⟨a, v, hx⟩ | hx | ⟨e, hx⟩ <;> simp only [hx] at h2 <;> simpa using h2
+
+theorem Prog.wf_call {p : Prog} (h : p.wf = true) {x e : Nat} (hop : p.ops[x]? = some (.callFn e)) :
+    ∃ blk, p.blocks[e]? = some blk ∧ blk.clo = true ∧ blk.preds = [] := by
+  have h := Prog.wf_clo h
+  unfold Prog.wfClo at h
+  simp only [Bool.and_eq_true] at h
+  have h1 := (List.all_eq_true.1 h.1.1.1) _ (List.mem_of_getElem? hop)
+  simp only at h1
+  cases hbe : p.blocks[e]? with
+  | none => simp [hbe] at h1
+  | some blk =>
+    simp only [hbe, Option.any_some, Bool.and_eq_true] at h1
+    exact ⟨blk, rfl, h1.1, by simpa using h1.2⟩
 
 theorem Place.cover_must_len {S P : Place} (h : S.cover P = .must) : S.path.length ≤ P.path.length := by
   unfold Place.cover Place.coverWith at h
@@ -539,6 +640,16 @@ theorem MemInv.congr {p : Prog} {s t : St} (h : MemInv p s) (hm : t.mem = s.mem)
   rw [hv, hi] at hD
   exact h.cell P E l hP hE hD
 
+/-- A step that leaves memory as it is, and where the run comes back to, keeps
+the frame. -/
+theorem RunInv.frame_keep {p : Prog} {s t : St} (h : RunInv p s) (hm : t.mem = s.mem)
+    (hi : t.inst = s.inst) (hv : t.iv = s.iv) (hr : t.ret = s.ret) :
+    ∀ f, t.ret = some f → p.cloOf f.blk = false ∧ MemAt p t f.blk f.idx := by
+  intro f hf
+  rw [hr] at hf
+  obtain ⟨h1, h2⟩ := h.frame f hf
+  exact ⟨h1, h2.congr hm hi hv⟩
+
 theorem Prog.effG_real_skip {p : Prog} {P : Place} {x : Nat} (hx : (p.ops[x]?).any Op.isMem = false) :
     p.effG Guards.real P x = .skip := by
   apply Prog.effG_skip
@@ -571,7 +682,8 @@ theorem RunInv.exec {p : Prog} {s : St} (hwf : p.wf = true) (h : RunInv p s) {b 
     (hm : (p.ops[x]?).any Op.isMem = false) {log' : Log Val} (hlog : log' ∈ p.exec x s.log) :
     RunInv p { s with idx := s.idx + 1, log := log' } := by
   obtain ⟨new, rfl⟩ := Prog.exec_ext hlog
-  refine ⟨exec_prov hwf x h.prov hlog, ?_, h.log.of_ext rfl rfl rfl rfl⟩
+  refine ⟨exec_prov hwf x h.prov hlog, ?_, h.log.of_ext rfl rfl rfl rfl, h.clo,
+    h.frame_keep rfl rfl rfl rfl⟩
   refine h.mem.congr rfl rfl rfl fun P E => ?_
   show p.outAt Guards.real P E s.blk (s.idx + 1) = _
   rw [Prog.outAt_succ hb hi, Prog.effG_real_skip hm]
@@ -581,7 +693,12 @@ theorem RunInv.block {p : Prog} {s : St} (hwf : p.wf = true) (h : RunInv p s) {b
     (hb : p.blocks[s.blk]? = some b) (hi : b.instrs[s.idx]? = none) (ht : t ∈ b.succs)
     (hbt : p.blocks[t]? = some bt) :
     RunInv p { s with blk := t, idx := 0, prev := s.blk, log := s.log ++ p.phiEntries bt s.blk s.log } := by
-  refine ⟨h.prov.append (phiEntries_fit p bt s.blk s.log), ?_, h.log.of_ext rfl rfl rfl rfl⟩
+  have hc : p.cloOf t = p.cloOf s.blk := by
+    rw [Prog.wf_succ_clo hwf hb ht]
+    unfold Prog.cloOf
+    simp [hb]
+  refine ⟨h.prov.append (phiEntries_fit p bt s.blk s.log), ?_, h.log.of_ext rfl rfl rfl rfl,
+    by rw [hc]; exact h.clo, h.frame_keep rfl rfl rfl rfl⟩
   refine ⟨fun P E l hP hE hD => ?_⟩
   have hs : p.stable Guards.real P E = true := by
     unfold Prog.table at hE
@@ -594,7 +711,7 @@ theorem RunInv.block {p : Prog} {s : St} (hwf : p.wf = true) (h : RunInv p s) {b
       o ∈ p.outAt Guards.real P E t 0 := by
     intro o ho
     have h1 := Prog.outAt_end hs hb s.idx hlen ho
-    have h2 := Prog.mem_topOf hbt hpred h1
+    have h2 := Prog.mem_topOf (P := P) hbt hpred h1
     simpa [Prog.outAt, hbt, Prog.walkFrom] using h2
   rcases h.mem.cell P E l hP hE hD with ⟨c, hc, ho⟩ | ⟨hn, ho⟩
   · exact Or.inl ⟨c, hc, carry _ ho⟩
@@ -602,7 +719,7 @@ theorem RunInv.block {p : Prog} {s : St} (hwf : p.wf = true) (h : RunInv p s) {b
 
 theorem RunInv.init {p : Prog} (hwf : p.wf = true) (iv orc : List Nat) : RunInv p (p.initSt iv orc) := by
   obtain ⟨blk, hb, hp⟩ := Prog.wf_entry hwf
-  refine ⟨⟨?_, ?_, ?_, ?_⟩, ⟨fun P E l hP hE hD => ?_⟩, ⟨?_, ?_, ?_, ?_⟩⟩
+  refine ⟨⟨?_, ?_, ?_, ?_⟩, ⟨fun P E l hP hE hD => ?_⟩, ⟨?_, ?_, ?_, ?_⟩, ?_, ?_⟩
   · intro k; simp [Prog.initSt]
   · intro k; simp [Prog.initSt]
   · intro k; simp [Prog.initSt]
@@ -613,7 +730,7 @@ theorem RunInv.init {p : Prog} (hwf : p.wf = true) (iv orc : List Nat) : RunInv 
     have : p.zeroOf P = .unknown := by simp [Prog.zeroOf, hroot]
     rw [this]
     simp only [Prog.initSt, Prog.outAt, hb, Prog.walkFrom]
-    rw [Prog.topOf_entry hb hp]
+    rw [Prog.topOf_entry hb hp (Prog.wf_entry_main hwf hb)]
     simp
   · intro c hc; simp [Prog.initSt] at hc
   · intro r o hr hop
@@ -630,6 +747,9 @@ theorem RunInv.init {p : Prog} (hwf : p.wf = true) (iv orc : List Nat) : RunInv 
       rename_i k
       cases k <;> simp at hr
       subst hr; simp
+  · simp only [Prog.initSt, true_iff]
+    simp [Prog.cloOf, hb, Prog.wf_entry_main hwf hb]
+  · intro f hf; simp [Prog.initSt] at hf
 
 /-! ## The node of a variable that is made, and of a load -/
 
@@ -781,11 +901,13 @@ theorem lastWrite_obj {mem : List MemCell} {l : Loc} {c : MemCell} (h : lastWrit
   simpa using this
 
 /-- A variable that is made, which a run does again each time it passes. -/
-theorem RunInv.root {p : Prog} {s : St} (h : RunInv p s) {b : Block} {x : Nat}
+theorem RunInv.root {p : Prog} {s : St} (hwf : p.wf = true) (h : RunInv p s) {b : Block} {x : Nat}
     (hb : p.blocks[s.blk]? = some b) (hi : b.instrs[s.idx]? = some x)
     (hop : p.ops[x]? = some (.root true)) :
     RunInv p { s with log := s.log ++ [(x, .nil)], inst := (x, s.fresh) :: s.inst, fresh := s.fresh + 1, idx := s.idx + 1 } := by
-  refine ⟨?_, ?_, ?_⟩
+  have hret : s.ret = none :=
+    h.clo.2 (Prog.wf_instr_main hwf hb hi (Or.inr (Or.inl hop)))
+  refine ⟨?_, ?_, ?_, h.clo, fun f hf => by simp [hret] at hf⟩
   · refine h.prov.append ?_
     intro e he
     simp only [List.mem_singleton] at he
@@ -864,7 +986,9 @@ theorem RunInv.store {p : Prog} {s : St} (hwf : p.wf = true) (h : RunInv p s) {b
   obtain ⟨S, hS, hSD⟩ := Prog.evalAddr_denotes p s.iv s.inst _ a s.orc l orc' hev
   have hpl : p.place a = some S := hS
   have hSP : S ∈ p.storePlaces := Prog.mem_storePlaces hop hpl
-  refine ⟨h.prov, ?_, ?_⟩
+  have hret : s.ret = none :=
+    h.clo.2 (Prog.wf_instr_main hwf hb hi (Or.inl ⟨a, v, hop⟩))
+  refine ⟨h.prov, ?_, ?_, h.clo, fun f hf => by simp [hret] at hf⟩
   · refine ⟨fun P E l' hP hE hD => ?_⟩
     have hout : p.outAt Guards.real P E s.blk (s.idx + 1) =
         (p.effG Guards.real P x).apply (p.outAt Guards.real P E s.blk s.idx) :=
@@ -929,7 +1053,7 @@ theorem RunInv.load {p : Prog} {s : St} (h : RunInv p s) {b : Block} {x a : Nat}
     (hv : (∃ c, lastWrite s.mem l = some c ∧ v = c.val) ∨
       (lastWrite s.mem l = none ∧ (p.ops[l.root]? = some (.root true) → v = .nil))) :
     RunInv p { s with log := s.log ++ [(x, v)], orc := orc', idx := s.idx + 1 } := by
-  refine ⟨?_, ?_, ?_⟩
+  refine ⟨?_, ?_, ?_, h.clo, h.frame_keep rfl rfl rfl rfl⟩
   · refine h.prov.append ?_
     intro e he
     simp only [List.mem_singleton] at he
@@ -940,5 +1064,50 @@ theorem RunInv.load {p : Prog} {s : St} (h : RunInv p s) {b : Block} {x a : Nat}
     rw [Prog.outAt_succ hb hi, Prog.effG_real_skip_load hop]
     rfl
   · exact h.log.of_ext rfl rfl rfl rfl
+
+/-! ## A closure is called, and returns -/
+
+/-- A call of a closure. The run goes to its body, and what the walk finds from
+the call is among what it finds from the entry of the body, which is where the
+tracer takes a read of a captured variable to (`Prog.topOf_call`). It comes back
+to the instruction after the call, with memory as it is now. -/
+theorem RunInv.call {p : Prog} {s : St} (hwf : p.wf = true) (h : RunInv p s) {b : Block} {x e : Nat}
+    (hb : p.blocks[s.blk]? = some b) (hi : b.instrs[s.idx]? = some x)
+    (hop : p.ops[x]? = some (.callFn e)) (hpt : p.pointOf x = some (s.blk, s.idx))
+    (hret : s.ret = none) :
+    RunInv p { s with blk := e, idx := 0, prev := s.blk, ret := some ⟨s.blk, s.idx + 1, s.prev⟩ } := by
+  obtain ⟨be, hbe, hcl, hpr⟩ := Prog.wf_call hwf hop
+  have hnc : p.cloOf s.blk = false := h.clo.1 hret
+  refine ⟨h.prov, ⟨?_⟩, h.log.of_ext rfl rfl rfl (new := []) (by simp), ?_, ?_⟩
+  · intro P E l hP hE hD
+    have carry : ∀ o, o ∈ p.outAt Guards.real P E s.blk s.idx → o ∈ p.outAt Guards.real P E e 0 := by
+      intro o ho
+      have := Prog.topOf_call hbe hcl hpr hop hpt hnc ho
+      simpa [Prog.outAt, hbe, Prog.walkFrom] using this
+    rcases h.mem.cell P E l hP hE hD with ⟨c, hc, ho⟩ | ⟨hn, ho⟩
+    · exact Or.inl ⟨c, hc, carry _ ho⟩
+    · exact Or.inr ⟨hn, carry _ ho⟩
+  · simp [Prog.cloOf, hbe, hcl]
+  · intro f hf
+    simp only [Option.some.injEq] at hf
+    subst hf
+    refine ⟨hnc, ?_⟩
+    intro P E l hP hE hD
+    have hout : p.outAt Guards.real P E s.blk (s.idx + 1) =
+        (p.effG Guards.real P x).apply (p.outAt Guards.real P E s.blk s.idx) :=
+      Prog.outAt_succ hb hi
+    have hskip : p.effG Guards.real P x = .skip := by
+      apply Prog.effG_skip
+      · intro a v hh; rw [hop] at hh; cases hh
+      · intro hh; rw [hop] at hh; cases hh
+    rw [hout, hskip]
+    exact h.mem.cell P E l hP hE hD
+
+/-- The body of a closure returns, to where the run was. -/
+theorem RunInv.ret {p : Prog} {s : St} (h : RunInv p s) {f : Frame} (hf : s.ret = some f) :
+    RunInv p { s with blk := f.blk, idx := f.idx, prev := f.prev, ret := none } := by
+  obtain ⟨hc, hm⟩ := h.frame f hf
+  refine ⟨h.prov, ⟨hm⟩, h.log.of_ext rfl rfl rfl (new := []) (by simp), ?_, fun g hg => by simp at hg⟩
+  simp [hc]
 
 end ZerologLintCtx

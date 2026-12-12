@@ -41,8 +41,9 @@ hold it down until it is fixed.
 ## A silent terminator has context on every path (`Sound.lean`, `Value.lean`, `Prog.lean`, `Tracer.lean`, `Adequate.lean`, `Memory.lean`, `Silent.lean`)
 
 A function is a list of blocks with Phis, calls of zerolog, calls of a func
-literal that returns its parameter, and stores and loads of memory (`Prog`). A
-run keeps what each instruction gave, and what each store left. `Tracer.lean`
+literal that returns its parameter, stores and loads of memory, and closures
+that capture variables, made and called (`Prog`). A run keeps what each
+instruction gave, and what each store left. `Tracer.lean`
 makes the graph that the tracer walks from it, and the claim is about every
 run, with any loops.
 
@@ -55,13 +56,15 @@ run, with any loops.
 | Two places that name one cell are not disjoint, so the walk never skips a store to the cell that a read sees. A store that the walk takes to write the whole place writes one cell | `Place.cover_ne_none`, `Place.cover_must_eq` | `TestProgramAgreesWithLean` ("through memory") |
 | The walk back from a load, which ends at a store that writes the place on every run and goes on past one that may, finds the last store of every run, or the zero value of a variable that nothing wrote, or what the caller left | `MemInv`, kept by `RunInv.exec`, `RunInv.root`, `RunInv.store`, `RunInv.load`, `RunInv.block`, `RunInv.init` | same |
 | A load is a Phi of what the walk finds, and the value it gives was stored by one of them | `load_fits` | same |
-| Every run keeps `Prov`, `MemInv` and where each cell came from | `RunInv.step`, `Reach.inv`, `Reach.prov` | |
+| A call of a closure goes to its body, and a read there that no store of the body reaches sees what the walk finds from each call: the walk from the call is among what the walk finds at the entry of the body | `Prog.topOf_call`, `RunInv.call` | `TestProgramAgreesWithLean` ("through closures") |
+| The body returns to the instruction after the call, with the memory that the call left, which is the memory it had | `RunInv.ret` | same |
+| Every run keeps `Prov`, `MemInv`, where each cell came from, and where the run is in a closure | `RunInv.step`, `Reach.inv`, `Reach.prov` | |
 | **A silent terminator has context on every path**: when the trace of its receiver is `yes`, each value that any run gives it is nil or has a context, with events and Loggers held in fields, elements and behind pointers | `silent_sound` | `TestProgramAgreesWithLean` |
 
 `TestProgramAgreesWithLean` reads the SSA that go/ssa builds of generated
 functions into `Prog` and holds the analyzer to `verdictAt`, both ways, on
 branches, loops, nil events, Phis, Output narrowing, fresh contexts,
-`zerolog.Ctx`, func literals, and memory: a struct, an array, a slice made by
+`zerolog.Ctx`, func literals, closures that capture, and memory: a struct, an array, a slice made by
 `make` and what a pointer parameter points to, each holding events and
 Loggers, with elements at a constant, at a parameter and at the counter of a
 loop. A Logger that a variable holds is read the same way: a load, just before
@@ -100,6 +103,29 @@ trace, which is a `no`, not the zero value (`storesReachingPointer`,
 where `var s [3]*zerolog.Event; e = s[0]` is silent, though both read nil
 (#411). The test holds the analyzer to it.
 
+### What a closure sees
+
+A closure is blocks of its own, flagged `clo`, whose entry has no predecessor.
+`mkClosure` makes it, and `callFn` calls it, which runs the body and comes
+back to the next instruction (`St.ret`, one frame deep). go/ssa gives the
+closure the address of each variable it captures (a `FreeVar`), and the body
+reads it by the id of the variable in the function that makes it. A read in the
+body walks back to the entry of the body as in a function, and from there to
+each call, as `walkToRuns` does for a closure that is only called: it starts
+at the call and goes on from the block the call is in (`Prog.runSites`,
+`Prog.topOf`). `RunInv.call` is why that is sound: the walk from the call is
+among what the walk finds at the entry of the body, so `MemInv` holds there.
+
+`wfClo` is what the exporter must give. A closure has no parameter and no
+result, nothing makes or stores in its body, and it is not made in another
+closure. It is called where it is written, by name, at least once, and every
+use of it is a call (`closureRunsOf`). A variable that it captures may be
+written before it is made, between its calls, and after, which is what the
+guards below are about. The body writes none, since the tracer ignores what a
+closure writes (the known limitation "Stores by a closure", in
+`docs/ARCHITECTURE.md`). A captured context or counter holds nothing of the
+chain, and the exporter leaves it out.
+
 ### Each guard of the tracer is needed (`Guards.lean`, `Cycle.lean`)
 
 `Guards` (`Tracer.lean`) names the choices that the tracer makes on a program.
@@ -135,6 +161,9 @@ catch it.
 | A nil event that is stored is `neutral` (`tracing.go:366`) | `FalseAlarm` for `if c { h.a = nil } else { h.a = ctxEvent }` | `nilStore_needed` | "a nil event that is stored is a no" |
 | An element at a parameter is the same element wherever it is met (`store.go:2577`) | `FalseAlarm` for `arr[1] = plain; arr[n] = ctx; arr[n].Msg()` | `onceSame_needed` | "an index that is a parameter is not one value" |
 | An element at a counter of a loop is not one value (`store.go:2577`) | `Unsound` for `arr[0] = plain; arr[i] = ctx; arr[j].Msg()`, with `i` 1 and `j` 0 | `manyNotOnce_needed` | "an index that a loop computes again is one value" |
+| A variable that a closure captures holds what reaches its calls (`resolve.go:214`) | `FalseAlarm` for `e = ctxEvent; g := func() { e.Msg("x") }; g()` | `capturedKnown_needed` | "a variable that a closure captures is unknown to it" |
+| A closure that is only called reads what reaches each call, not where it is made (`store.go:1897`) | `Unsound` for `e = ctxEvent; g := func() { e.Msg("x") }; e = plain; g()` | `atCalls_needed` | "a closure that is only called reads what reaches where it is made" |
+| A closure that is called twice reads what reaches both calls (`store.go:1898`) | `Unsound` for `e = plain; g(); e = ctxEvent; g()` | `allCalls_needed` | "a closure that is called twice reads what reaches the last call only" |
 
 The cycle section's hypothesis, that no `some` is on a cycle, is not a guard
 of the tracer. `alt_cycle_entry_matters` shows what it costs when it fails.
@@ -148,15 +177,22 @@ of the tracer. `alt_cycle_entry_matters` shows what it costs when it fails.
 * Struct values stored or copied whole (`copied`), composite literals, and
   anything that writes memory but a store: a call, a closure, or a callee
   (#115). A program that has one is refused by the exporter.
-* Closures that capture variables, and func literals that return more than
-  their parameter.
+* Closures that are deferred, started with `go`, passed on, stored, or called
+  by a variable, that have parameters or results, that write what they
+  capture, or that are nested, and func literals that return more than their
+  parameter. The exporter refuses them. For a deferred one the tracer walks
+  from the returns after the `defer` (`walkDeferred`), and for the rest it
+  counts every store after the closure is made (`walkEscape`). Each waits for
+  a model of its own.
 * `Ctx` calls that change an event in place (`event.go`, `eventCtxSetInPlace`).
+  They need events that have an identity, a heap where one event is held by
+  two variables, which `Prog` does not have.
 * Dead-edge pruning (`LiveEdgeValues`) and the frame-scoped memo, which the
   model reads as the trace of `Cycle.lean`, without a memo.
 * The guards of what is not modeled here, and of dead-edge pruning (roadmap
   step 5). Each waits for its model.
 * The chain statement. It needs a `Ctx` call in place, and the hypothesis that
-  each call before it returned.
+  each call before it returned. Roadmap step 4 is not done until it is.
 
 ## The trace state (`ZerologLintCtx/State.lean`, `internal/chain/tracing.go`)
 

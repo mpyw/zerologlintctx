@@ -44,13 +44,16 @@ type irOp struct {
 	// Addr and Val are those of a store, and Addr that of a load.
 	Addr int `json:"addr"`
 	Val  int `json:"val"`
+
+	ClosureEntry int `json:"target"`
 }
 
 type irBlock struct {
-	Preds  []int `json:"preds"`
-	Phis   []int `json:"phis"`
-	Instrs []int `json:"instrs"`
-	Succs  []int `json:"succs"`
+	Preds     []int `json:"preds"`
+	Phis      []int `json:"phis"`
+	Instrs    []int `json:"instrs"`
+	Succs     []int `json:"succs"`
+	InClosure bool  `json:"clo"`
 }
 
 // irProgram is a function as the Lean model reads it, with the receivers
@@ -93,6 +96,11 @@ type exporter struct {
 	recvLoads map[*ssa.Call]int
 
 	onces map[*ssa.Parameter]int
+
+	closures   map[*ssa.Function]*ssa.MakeClosure
+	funcs      []*ssa.Function
+	firstBlock map[*ssa.Function]int
+	offChain   map[ssa.Value]bool
 }
 
 var errUnsupported = fmt.Errorf("unsupported")
@@ -114,6 +122,7 @@ var exportAnalyzer = &analysis.Analyzer{
 				fn: fn, catalog: exportCatalog, fset: pass.Fset,
 				ids: map[ssa.Value]int{}, nilIDs: map[*ssa.Const]int{}, stores: map[*ssa.Store]int{},
 				recvLoads: map[*ssa.Call]int{}, onces: map[*ssa.Parameter]int{},
+				offChain: map[ssa.Value]bool{},
 			}
 			return e.export()
 		}
@@ -135,138 +144,35 @@ func (e *exporter) export() (*irProgram, error) {
 			e.ops = append(e.ops, irOp{Op: "root", Edges: []int{}})
 		}
 	}
-	for _, b := range e.fn.Blocks {
-		for _, in := range b.Instrs {
-			if err := e.assign(in); err != nil {
-				return nil, err
-			}
+	if err := e.assignAll(e.fn); err != nil {
+		return nil, err
+	}
+	if err := e.bindFreeVars(); err != nil {
+		return nil, err
+	}
+	for _, g := range e.funcs[1:] {
+		if err := e.assignAll(g); err != nil {
+			return nil, err
 		}
 	}
 	prog := &irProgram{Terms: []int{}, Made: []int{}}
-	for _, b := range e.fn.Blocks {
-		blk := irBlock{Preds: []int{}, Phis: []int{}, Instrs: []int{}, Succs: []int{}}
-		for _, p := range b.Preds {
-			blk.Preds = append(blk.Preds, p.Index)
-		}
-		for _, s := range b.Succs {
-			blk.Succs = append(blk.Succs, s.Index)
-		}
-		for _, in := range b.Instrs {
-			switch in := in.(type) {
-			case *ssa.Call:
-				if lit := e.literalOf(in); lit != nil {
-					arg, err := e.resolve(in.Call.Args[0])
-					if err != nil {
-						return nil, err
-					}
-					id := e.ids[in]
-					e.ops[id].Arg = arg
-					e.ops[*e.lits[lit]].Edges = append(e.ops[*e.lits[lit]].Edges, arg)
-					blk.Instrs = append(blk.Instrs, id)
-					continue
-				}
-				ce, ok, err := e.catalogOf(in)
-				if err != nil {
-					return nil, err
-				}
-				if !ok {
-					if err := e.allowedForeignCall(in); err != nil {
-						return nil, err
-					}
-					continue
-				}
-				recv, err := e.receiverOf(in)
-				if err != nil {
-					return nil, err
-				}
-				if load, ok := e.recvLoads[in]; ok {
-					addr, err := e.address(in.Call.Args[0])
-					if err != nil {
-						return nil, err
-					}
-					e.ops[load].Addr = addr
-					blk.Instrs = append(blk.Instrs, load)
-				}
-				if ce.kind == "terminator" {
-					if recv == nil {
-						return nil, fmt.Errorf("%w: terminator without a receiver", errUnsupported)
-					}
-					prog.Terms = append(prog.Terms, *recv)
-					prog.TermLines = append(prog.TermLines, e.fset.Position(in.Common().Pos()).Line)
-					continue
-				}
-				id := e.ids[in]
-				e.ops[id].Recv = recv
-				e.ops[id].Fresh = e.lastArgIsFreshContext(in)
-				blk.Instrs = append(blk.Instrs, id)
-			case *ssa.Phi:
-				if !isChainType(in.Type()) {
-					continue
-				}
-				id := e.ids[in]
-				for _, edge := range in.Edges {
-					c, err := e.resolve(edge)
-					if err != nil {
-						return nil, err
-					}
-					e.ops[id].Edges = append(e.ops[id].Edges, c)
-				}
-				blk.Phis = append(blk.Phis, id)
-			case *ssa.Alloc:
-				blk.Instrs = append(blk.Instrs, e.ids[in])
-			case *ssa.MakeSlice:
-				blk.Instrs = append(blk.Instrs, e.ids[in])
-				prog.Made = append(prog.Made, e.ids[in])
-			case *ssa.FieldAddr:
-				base, err := e.address(in.X)
-				if err != nil {
-					return nil, err
-				}
-				id := e.ids[in]
-				e.ops[id].Base = base
-				e.ops[id].K = in.Field
-			case *ssa.IndexAddr:
-				base, err := e.address(in.X)
-				if err != nil {
-					return nil, err
-				}
-				id := e.ids[in]
-				e.ops[id].Base = base
-				if err := e.setIndex(&e.ops[id], in.Index); err != nil {
-					return nil, err
-				}
-			case *ssa.Store:
-				id := e.stores[in]
-				addr, err := e.address(in.Addr)
-				if err != nil {
-					return nil, err
-				}
-				val, err := e.resolve(in.Val)
-				if err != nil {
-					return nil, err
-				}
-				e.ops[id].Addr = addr
-				e.ops[id].Val = val
-				blk.Instrs = append(blk.Instrs, id)
-			case *ssa.UnOp:
-				id := e.ids[in]
-				addr, err := e.address(in.X)
-				if err != nil {
-					return nil, err
-				}
-				e.ops[id].Addr = addr
-				blk.Instrs = append(blk.Instrs, id)
-			case *ssa.If, *ssa.Jump, *ssa.Return, *ssa.DebugRef:
-			case *ssa.BinOp:
-				// The counter of a loop over an int.
-				if b, ok := in.X.Type().Underlying().(*types.Basic); !ok || b.Info()&types.IsInteger == 0 {
-					return nil, fmt.Errorf("%w: instruction %s", errUnsupported, in)
-				}
-			default:
-				return nil, fmt.Errorf("%w: instruction %s", errUnsupported, in)
+	for _, fn := range e.funcs {
+		first := e.firstBlock[fn]
+		for _, b := range fn.Blocks {
+			blk := irBlock{Preds: []int{}, Phis: []int{}, Instrs: []int{}, Succs: []int{}, InClosure: fn != e.fn}
+			for _, p := range b.Preds {
+				blk.Preds = append(blk.Preds, first+p.Index)
 			}
+			for _, s := range b.Succs {
+				blk.Succs = append(blk.Succs, first+s.Index)
+			}
+			for _, in := range b.Instrs {
+				if err := e.emit(prog, &blk, in); err != nil {
+					return nil, err
+				}
+			}
+			prog.Blocks = append(prog.Blocks, blk)
 		}
-		prog.Blocks = append(prog.Blocks, blk)
 	}
 	// A nil constant is defined at the top of the entry block: it is not an
 	// instruction in go/ssa.
@@ -277,13 +183,195 @@ func (e *exporter) export() (*irProgram, error) {
 	return prog, nil
 }
 
+func (e *exporter) assignAll(fn *ssa.Function) error {
+	for _, b := range fn.Blocks {
+		for _, in := range b.Instrs {
+			if err := e.assign(in); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
+}
+
+func (e *exporter) bindFreeVars() error {
+	for _, g := range e.funcs[1:] {
+		mc := e.closures[g]
+		for i, fv := range g.FreeVars {
+			bound := mc.Bindings[i]
+			switch id, ok := e.ids[bound]; {
+			case ok:
+				e.ids[fv] = id
+			case e.offChain[bound]:
+				e.offChain[fv] = true
+			default:
+				return fmt.Errorf("%w: variable %s that %s captures", errUnsupported, bound.Name(), g.Name())
+			}
+		}
+	}
+	return nil
+}
+
+func (e *exporter) closureCalled(call *ssa.Call) (*ssa.Function, bool) {
+	mc, ok := call.Call.Value.(*ssa.MakeClosure)
+	if !ok {
+		return nil, false
+	}
+	g := mc.Fn.(*ssa.Function)
+	_, isClosure := e.closures[g]
+	return g, isClosure
+}
+
+func (e *exporter) emit(prog *irProgram, blk *irBlock, in ssa.Instruction) error {
+	switch in := in.(type) {
+	case *ssa.Call:
+		if _, ok := e.closureCalled(in); ok {
+			blk.Instrs = append(blk.Instrs, e.ids[in])
+			return nil
+		}
+		if lit := e.literalOf(in); lit != nil {
+			arg, err := e.resolve(in.Call.Args[0])
+			if err != nil {
+				return err
+			}
+			id := e.ids[in]
+			e.ops[id].Arg = arg
+			e.ops[*e.lits[lit]].Edges = append(e.ops[*e.lits[lit]].Edges, arg)
+			blk.Instrs = append(blk.Instrs, id)
+			return nil
+		}
+		ce, ok, err := e.catalogOf(in)
+		if err != nil {
+			return err
+		}
+		if !ok {
+			return e.allowedForeignCall(in)
+		}
+		recv, err := e.receiverOf(in)
+		if err != nil {
+			return err
+		}
+		if load, ok := e.recvLoads[in]; ok {
+			addr, err := e.address(in.Call.Args[0])
+			if err != nil {
+				return err
+			}
+			e.ops[load].Addr = addr
+			blk.Instrs = append(blk.Instrs, load)
+		}
+		if ce.kind == "terminator" {
+			if recv == nil {
+				return fmt.Errorf("%w: terminator without a receiver", errUnsupported)
+			}
+			prog.Terms = append(prog.Terms, *recv)
+			prog.TermLines = append(prog.TermLines, e.fset.Position(in.Common().Pos()).Line)
+			return nil
+		}
+		id := e.ids[in]
+		e.ops[id].Recv = recv
+		e.ops[id].Fresh = e.lastArgIsFreshContext(in)
+		blk.Instrs = append(blk.Instrs, id)
+	case *ssa.MakeClosure:
+		blk.Instrs = append(blk.Instrs, e.ids[in])
+	case *ssa.Phi:
+		if !isChainType(in.Type()) {
+			return nil
+		}
+		id := e.ids[in]
+		for _, edge := range in.Edges {
+			c, err := e.resolve(edge)
+			if err != nil {
+				return err
+			}
+			e.ops[id].Edges = append(e.ops[id].Edges, c)
+		}
+		blk.Phis = append(blk.Phis, id)
+	case *ssa.Alloc:
+		if blk.InClosure && !e.offChain[in] {
+			return fmt.Errorf("%w: variable made in a closure", errUnsupported)
+		}
+		if !e.offChain[in] {
+			blk.Instrs = append(blk.Instrs, e.ids[in])
+		}
+	case *ssa.MakeSlice:
+		if blk.InClosure {
+			return fmt.Errorf("%w: slice made in a closure", errUnsupported)
+		}
+		blk.Instrs = append(blk.Instrs, e.ids[in])
+		prog.Made = append(prog.Made, e.ids[in])
+	case *ssa.FieldAddr:
+		base, err := e.address(in.X)
+		if err != nil {
+			return err
+		}
+		id := e.ids[in]
+		e.ops[id].Base = base
+		e.ops[id].K = in.Field
+	case *ssa.IndexAddr:
+		base, err := e.address(in.X)
+		if err != nil {
+			return err
+		}
+		id := e.ids[in]
+		e.ops[id].Base = base
+		return e.setIndex(&e.ops[id], in.Index)
+	case *ssa.Store:
+		id, ok := e.stores[in]
+		if !ok {
+			return nil
+		}
+		if blk.InClosure {
+			return fmt.Errorf("%w: store in a closure", errUnsupported)
+		}
+		addr, err := e.address(in.Addr)
+		if err != nil {
+			return err
+		}
+		val, err := e.resolve(in.Val)
+		if err != nil {
+			return err
+		}
+		e.ops[id].Addr = addr
+		e.ops[id].Val = val
+		blk.Instrs = append(blk.Instrs, id)
+	case *ssa.UnOp:
+		id, ok := e.ids[in]
+		if !ok {
+			return nil
+		}
+		addr, err := e.address(in.X)
+		if err != nil {
+			return err
+		}
+		e.ops[id].Addr = addr
+		blk.Instrs = append(blk.Instrs, id)
+	case *ssa.If, *ssa.Jump, *ssa.Return, *ssa.DebugRef:
+	case *ssa.BinOp:
+		// The counter of a loop over an int.
+		if b, ok := in.X.Type().Underlying().(*types.Basic); !ok || b.Info()&types.IsInteger == 0 {
+			return fmt.Errorf("%w: instruction %s", errUnsupported, in)
+		}
+	default:
+		return fmt.Errorf("%w: instruction %s", errUnsupported, in)
+	}
+	return nil
+}
+
 func (e *exporter) assign(in ssa.Instruction) error {
 	add := func(v ssa.Value, op string) {
 		e.ids[v] = len(e.ops)
 		e.ops = append(e.ops, irOp{Op: op, Edges: []int{}})
 	}
 	switch in := in.(type) {
+	case *ssa.MakeClosure:
+		e.ids[in] = len(e.ops)
+		e.ops = append(e.ops, irOp{Op: "mkClosure", ClosureEntry: e.firstBlock[in.Fn.(*ssa.Function)], Edges: []int{}})
 	case *ssa.Call:
+		if g, ok := e.closureCalled(in); ok {
+			e.ids[in] = len(e.ops)
+			e.ops = append(e.ops, irOp{Op: "callFn", ClosureEntry: e.firstBlock[g], Edges: []int{}})
+			return nil
+		}
 		if lit := e.literalOf(in); lit != nil {
 			if *e.lits[lit] < 0 {
 				*e.lits[lit] = len(e.ops)
@@ -314,7 +402,8 @@ func (e *exporter) assign(in ssa.Instruction) error {
 		}
 	case *ssa.Alloc:
 		if !holdsChain(in.Type().(*types.Pointer).Elem()) {
-			return fmt.Errorf("%w: variable %s", errUnsupported, in.Name())
+			e.offChain[in] = true
+			return nil
 		}
 		add(in, "root")
 		e.ops[e.ids[in]].Known = true
@@ -329,12 +418,18 @@ func (e *exporter) assign(in ssa.Instruction) error {
 	case *ssa.IndexAddr:
 		add(in, "indexAddr")
 	case *ssa.Store:
+		if e.offChain[in.Addr] {
+			return nil
+		}
 		if !isChainType(in.Val.Type()) {
 			return fmt.Errorf("%w: store of %s", errUnsupported, in.Val.Type())
 		}
 		e.stores[in] = len(e.ops)
 		e.ops = append(e.ops, irOp{Op: "store", Edges: []int{}})
 	case *ssa.UnOp:
+		if e.offChain[in.X] {
+			return nil
+		}
 		if in.Op != token.MUL || !isChainType(in.Type()) {
 			return fmt.Errorf("%w: unary %s", errUnsupported, in)
 		}
@@ -343,26 +438,59 @@ func (e *exporter) assign(in ssa.Instruction) error {
 	return nil
 }
 
-// scanLiterals finds the func literals of the function, which must each
-// return the one parameter they have, and which nothing but a call uses: so
-// that the arguments of their calls are the arguments the tracer reads for it
-// (see Closures.CallsOf).
+func isCapturingClosure(g *ssa.Function) bool {
+	return len(g.Params) == 0 && g.Signature.Results().Len() == 0 && len(g.FreeVars) > 0 && len(g.AnonFuncs) == 0
+}
+
+func returnsItsParameter(g *ssa.Function) bool {
+	if len(g.Params) != 1 || len(g.FreeVars) != 0 || len(g.Blocks) != 1 || len(g.Blocks[0].Instrs) != 1 {
+		return false
+	}
+	ret, isRet := g.Blocks[0].Instrs[0].(*ssa.Return)
+	return isRet && len(ret.Results) == 1 && ret.Results[0] == ssa.Value(g.Params[0])
+}
+
 func (e *exporter) scanLiterals() error {
 	e.lits = map[*ssa.Function]*int{}
+	e.closures = map[*ssa.Function]*ssa.MakeClosure{}
+	e.funcs = []*ssa.Function{e.fn}
+	e.firstBlock = map[*ssa.Function]int{e.fn: 0}
+	next := len(e.fn.Blocks)
 	for _, g := range e.fn.AnonFuncs {
-		ok := len(g.Params) == 1 && len(g.FreeVars) == 0 && len(g.Blocks) == 1 && len(g.Blocks[0].Instrs) == 1
-		if ok {
-			ret, isRet := g.Blocks[0].Instrs[0].(*ssa.Return)
-			ok = isRet && len(ret.Results) == 1 && ret.Results[0] == ssa.Value(g.Params[0])
+		if isCapturingClosure(g) {
+			e.closures[g] = nil
+			e.funcs = append(e.funcs, g)
+			e.firstBlock[g] = next
+			next += len(g.Blocks)
+			continue
 		}
-		if !ok {
-			return fmt.Errorf("%w: func literal %s is not one that returns its parameter", errUnsupported, g.Name())
+		if !returnsItsParameter(g) {
+			return fmt.Errorf("%w: func literal %s is neither one that returns its parameter nor a closure", errUnsupported, g.Name())
 		}
 		id := -1
 		e.lits[g] = &id
 	}
 	for _, b := range e.fn.Blocks {
 		for _, in := range b.Instrs {
+			if mc, isMake := in.(*ssa.MakeClosure); isMake {
+				g := mc.Fn.(*ssa.Function)
+				if made, isClosure := e.closures[g]; !isClosure || made != nil {
+					return fmt.Errorf("%w: closure of %s", errUnsupported, g.Name())
+				}
+				e.closures[g] = mc
+				calls := 0
+				for _, ref := range *mc.Referrers() {
+					call, isCall := ref.(*ssa.Call)
+					if !isCall || call.Call.Value != ssa.Value(mc) {
+						return fmt.Errorf("%w: closure %s is used but for a call", errUnsupported, mc.Fn.Name())
+					}
+					calls++
+				}
+				if calls == 0 {
+					return fmt.Errorf("%w: closure %s is never called", errUnsupported, mc.Fn.Name())
+				}
+				continue
+			}
 			for _, op := range in.Operands(nil) {
 				g, isFn := (*op).(*ssa.Function)
 				if !isFn || e.lits[g] == nil {
@@ -373,6 +501,11 @@ func (e *exporter) scanLiterals() error {
 					return fmt.Errorf("%w: func literal %s is used but for a call", errUnsupported, g.Name())
 				}
 			}
+		}
+	}
+	for _, g := range e.funcs[1:] {
+		if e.closures[g] == nil {
+			return fmt.Errorf("%w: closure %s is not made where it is written", errUnsupported, g.Name())
 		}
 	}
 	return nil
@@ -501,7 +634,7 @@ func (e *exporter) resolve(v ssa.Value) (int, error) {
 
 func (e *exporter) address(v ssa.Value) (int, error) {
 	switch v.(type) {
-	case *ssa.Alloc, *ssa.MakeSlice, *ssa.FieldAddr, *ssa.IndexAddr, *ssa.Parameter:
+	case *ssa.Alloc, *ssa.MakeSlice, *ssa.FieldAddr, *ssa.IndexAddr, *ssa.Parameter, *ssa.FreeVar:
 		if id, ok := e.ids[v]; ok {
 			return id, nil
 		}
@@ -511,7 +644,7 @@ func (e *exporter) address(v ssa.Value) (int, error) {
 
 func isAddress(v ssa.Value) bool {
 	switch v.(type) {
-	case *ssa.Alloc, *ssa.FieldAddr, *ssa.IndexAddr:
+	case *ssa.Alloc, *ssa.FieldAddr, *ssa.IndexAddr, *ssa.FreeVar:
 		return true
 	}
 	return false

@@ -219,6 +219,26 @@ func TestProgramAgreesWithLean(t *testing.T) {
 			"store with cover none of a read":                   480,
 		})
 	})
+	t.Run("through closures", func(t *testing.T) {
+		shapes := checkPrograms(t, 800, 29, genOptions{closures: true}, false)
+		requireFloors(t, shapes, map[string]int{
+			"programs": 800, "terminators": 5000,
+			"closure called": 800, "closure called twice": 200, "two closures": 250,
+			"closure call in a loop": 110, "closure with a branch": 450, "closure with a loop": 250,
+			"closure reads a captured variable": 800, "closure reads a captured logger": 500,
+			"captured event written after the closure is made":        380,
+			"captured event written between two calls":                95,
+			"terminator in a closure, yes":                            550,
+			"terminator in a closure, neutral":                        320,
+			"terminator in a closure, no":                             1800,
+			"terminator on a captured event in a closure, yes":        280,
+			"terminator on a captured event in a closure, neutral":    270,
+			"terminator on a captured event in a closure, no":         690,
+			"terminator on an event that a closure captures, yes":     390,
+			"terminator on an event that a closure captures, neutral": 350,
+			"terminator on an event that a closure captures, no":      870,
+		})
+	})
 	t.Run("with Ctx calls on events", func(t *testing.T) {
 		shapes := checkPrograms(t, 1000, 13, genOptions{ctxCalls: true}, true)
 		requireFloors(t, shapes, map[string]int{
@@ -298,6 +318,7 @@ func countShapes(shapes map[string]int, res *programResult) {
 		shapes["terminator "+map[string]string{"yes": "yes", "neutral": "neutral", "no": "no"}[v]]++
 	}
 	memoryShapes(shapes, res)
+	closureShapes(shapes, res)
 	has := map[string]bool{}
 	for _, op := range ir.Ops {
 		switch op.Op {

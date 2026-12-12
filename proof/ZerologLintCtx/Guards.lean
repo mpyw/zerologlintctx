@@ -127,7 +127,8 @@ def opOn (recv : ZType) (name : String) (r : Nat) (fresh : Bool := false) : Op :
   .call (ix recv name) (some r) fresh
 
 /-- A block that runs the instructions `is` and then leads to `succs`. -/
-def blk (preds : List Nat) (phis is succs : List Nat) : Block := ⟨preds, phis, is, succs⟩
+def blk (preds : List Nat) (phis is succs : List Nat) (clo : Bool := false) : Block :=
+  { preds, phis, instrs := is, succs, clo }
 
 /-- Entry, two ways, and a join with the Phi `x`:
 
@@ -465,5 +466,82 @@ theorem manyNotOnce_needed :
         | _, _ => Ix.cover a b }).Unsound manyWorld 10 ∧ manyWorld.verdictAt 10 ≠ yes :=
   Guards.unsound_of_badRunWith [] [1, 0] [0, 0, 0, 0, 0, 0, 0, 0] (by decide +kernel)
     (by decide +kernel) (by decide +kernel)
+
+/-! ## Closures that capture
+
+A variable that a closure captures is a root of the function that makes it,
+which the body reads by the same id (go/ssa gives the closure its address as a
+`FreeVar`). The body is blocks of its own, with `clo` set, and the function
+runs it with `callFn` where `closureRunsOf` finds the closure called
+(`closure.go:583`). A read in the body that no store of the body reaches is a
+read of the variable as it is when the closure runs, so the walk goes on from
+each call (`walkToRuns`, `store.go:1897`). Each world below names one choice of
+that. -/
+
+/-- ```go
+var e *zerolog.Event
+e = l.Info().Ctx(ctx)
+g := func() { e.Msg("x") }
+g()
+```
+-/
+def capWorld : Prog where
+  ops := [.root true, opNew, opOn .logger "Info" 1, opOn .event "Ctx" 2, .store 0 3, .mkClosure 1,
+          .callFn 1, .load 0]
+  blocks := [blk [] [] [0, 1, 2, 3, 4, 5, 6] [], blk [] [] [7] [] true]
+
+/-- The tracer is silent on the terminator in the body, and `silent_sound` says
+that each run gives it an event with context. -/
+theorem capWorld_fine : capWorld.verdictAt 7 = yes ∧ capWorld.AllFine 7 :=
+  have h : capWorld.verdictAt 7 = yes := by decide +kernel
+  ⟨h, silent_sound capWorld (by decide +kernel) h⟩
+
+/-- A variable that a closure captures holds what reaches the calls of the
+closure. Where it is not known, the read is a `no`. -/
+theorem capturedKnown_needed :
+    ({ Guards.real with capturedKnown := false }).FalseAlarm capWorld 7 ∧
+      capWorld.verdictAt 7 = yes :=
+  Guards.falseAlarm_of_silent (by decide +kernel) (by decide +kernel) (by decide +kernel)
+
+/-- ```go
+var e *zerolog.Event
+e = l.Info().Ctx(ctx)
+g := func() { e.Msg("x") }
+e = l.Info()
+g()
+```
+The closure reads `e` when it runs, which is after the second store. -/
+def runWorld : Prog where
+  ops := [.root true, opNew, opOn .logger "Info" 1, opOn .event "Ctx" 2, .store 0 3, .mkClosure 1,
+          opOn .logger "Info" 1, .store 0 6, .callFn 1, .load 0]
+  blocks := [blk [] [] [0, 1, 2, 3, 4, 5, 6, 7, 8] [], blk [] [] [9] [] true]
+
+/-- A closure that is only called reads what reaches the call, not what reaches
+where it was made. -/
+theorem atCalls_needed :
+    ({ Guards.real with atCalls := false }).Unsound runWorld 9 ∧ runWorld.verdictAt 9 ≠ yes :=
+  Guards.unsound_of_badRun [0, 0, 0, 0, 0, 0, 0, 0, 0, 0] (by decide +kernel) (by decide +kernel)
+    (by decide +kernel)
+
+/-- ```go
+var e *zerolog.Event
+e = l.Info()
+g := func() { e.Msg("x") }
+g()
+e = l.Info().Ctx(ctx)
+g()
+```
+-/
+def twiceWorld : Prog where
+  ops := [.root true, opNew, opOn .logger "Info" 1, .store 0 2, .mkClosure 1, .callFn 1,
+          opOn .logger "Info" 1, opOn .event "Ctx" 6, .store 0 7, .callFn 1, .load 0]
+  blocks := [blk [] [] [0, 1, 2, 3, 4, 5, 6, 7, 8, 9] [], blk [] [] [10] [] true]
+
+/-- The closure reads what reaches each of its calls. The first sees an event
+that has no context. -/
+theorem allCalls_needed :
+    ({ Guards.real with allCalls := false }).Unsound twiceWorld 10 ∧ twiceWorld.verdictAt 10 ≠ yes :=
+  Guards.unsound_of_badRun [0, 0, 0, 0, 0, 0, 0] (by decide +kernel) (by decide +kernel)
+    (by decide +kernel)
 
 end ZerologLintCtx

@@ -148,6 +148,18 @@ control "a nil event that is stored is a no" internal/chain/tracing.go \
     's/(\t\treturn tr\.traceValue\(src\.V, st\)\n\t\}\n\treturn tr\.)traceSource\(src\.V, st\)/$1traceValue(src.V, st)/' \
     go test -tags leanmodel -count=1 -run 'TestProgramAgreesWithLean/through_memory' .
 
+# A closure that captures: store.go and resolve.go against the call of a closure
+# in Prog.lean (Guards.capturedKnown, atCalls, allCalls).
+control "a variable that a closure captures is unknown to it" internal/ssaflow/resolve.go \
+    's/if len\(makers\) == 0 \{/if true || len(makers) == 0 {/' \
+    go test -tags leanmodel -count=1 -run 'TestProgramAgreesWithLean/through_closures' .
+control "a closure that is only called reads what reaches where it is made" internal/ssaflow/store.go \
+    's/w\.walkBefore\(call, st\)\n/w.walkBefore(mc, st)\n\t\t\t_ = call\n/' \
+    go test -tags leanmodel -count=1 -run 'TestProgramAgreesWithLean/through_closures' .
+control "a closure that is called twice reads what reaches the last call only" internal/ssaflow/store.go \
+    's/(\t\tfor _, call := range )calls( \{\n\t\t\tw\.walkBefore\(call, st\))/$1calls[len(calls)-1:]$2/' \
+    go test -tags leanmodel -count=1 -run 'TestProgramAgreesWithLean/through_closures' .
+
 # The library table: zerologapi.go against Zerolog.lean, on zerolog itself.
 control "Logger.Output keeps every source" internal/zerologapi/zerologapi.go \
     's/Kind: KindChain, Recv: TypeLogger, Result: TypeLogger, Keeps: SourceStored,/Kind: KindChain, Recv: TypeLogger, Result: TypeLogger, Keeps: AllSources,/' \

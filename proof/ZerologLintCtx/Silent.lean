@@ -25,67 +25,84 @@ theorem RunInv.step {p : Prog} {s t : St} (hwf : p.wf = true) (h : RunInv p s) (
     cases hi : b.instrs[s.idx]? with
     | some x =>
       simp only [hi] at ht
-      by_cases hm : (p.ops[x]?).any Op.isMem = true
-      · simp only [hm, ↓reduceIte, List.mem_map] at ht
-        obtain ⟨t0, ht0, rfl⟩ := ht
-        unfold Prog.execMem at ht0
-        cases hop : p.ops[x]? with
-        | none => simp [hop] at ht0
-        | some op =>
-          simp only [hop] at ht0
-          cases op with
-          | root k =>
-            cases k with
-            | true =>
+      split at ht
+      · rename_i e hop
+        split at ht
+        · rename_i hc
+          simp only [List.mem_singleton] at ht
+          subst ht
+          exact h.call hwf hb hi hop hc.1 hc.2
+        · simp at ht
+      · rename_i hnc
+        by_cases hm : (p.ops[x]?).any Op.isMem = true
+        · simp only [hm, ↓reduceIte, List.mem_map] at ht
+          obtain ⟨t0, ht0, rfl⟩ := ht
+          unfold Prog.execMem at ht0
+          cases hop : p.ops[x]? with
+          | none => simp [hop] at ht0
+          | some op =>
+            simp only [hop] at ht0
+            cases op with
+            | root k =>
+              cases k with
+              | true =>
+                dsimp only at ht0
+                simp only [List.mem_singleton] at ht0
+                subst ht0
+                exact h.root hwf hb hi hop
+              | false => simp at ht0
+            | store a v =>
               dsimp only at ht0
-              simp only [List.mem_singleton] at ht0
-              subst ht0
-              exact h.root hb hi hop
-            | false => simp at ht0
-          | store a v =>
-            dsimp only at ht0
-            split at ht0
-            · rename_i l orc' w hev hw
-              simp only [List.mem_singleton] at ht0
-              subst ht0
-              exact h.store hwf hb hi hop hev hw
-            · simp at ht0
-          | load a =>
-            dsimp only at ht0
-            split at ht0
-            · rename_i hpt
               split at ht0
+              · rename_i l orc' w hev hw
+                simp only [List.mem_singleton] at ht0
+                subst ht0
+                exact h.store hwf hb hi hop hev hw
               · simp at ht0
-              · rename_i l orc' hev
+            | load a =>
+              dsimp only at ht0
+              split at ht0
+              · rename_i hpt
                 split at ht0
-                · rename_i c hc
-                  simp only [List.mem_singleton] at ht0
-                  subst ht0
-                  exact h.load hb hi hop hpt hev (Or.inl ⟨c, hc, rfl⟩)
-                · rename_i hnone
+                · simp at ht0
+                · rename_i l orc' hev
                   split at ht0
-                  · simp only [List.mem_singleton] at ht0
+                  · rename_i c hc
+                    simp only [List.mem_singleton] at ht0
                     subst ht0
-                    exact h.load hb hi hop hpt hev (Or.inr ⟨hnone, fun _ => rfl⟩)
-                  · rename_i hnr
-                    simp only [List.mem_map] at ht0
-                    obtain ⟨v, _, rfl⟩ := ht0
-                    exact h.load hb hi hop hpt hev (Or.inr ⟨hnone, fun hr => absurd hr hnr⟩)
-            · simp at ht0
-          | _ => simp [hop, Op.isMem] at hm
-      · have hm' : (p.ops[x]?).any Op.isMem = false := by simpa using hm
-        simp only [hm, Bool.false_eq_true, ↓reduceIte, List.mem_map] at ht
-        obtain ⟨log', hlog, rfl⟩ := ht
-        exact h.exec hwf hb hi hm' hlog
+                    exact h.load hb hi hop hpt hev (Or.inl ⟨c, hc, rfl⟩)
+                  · rename_i hnone
+                    split at ht0
+                    · simp only [List.mem_singleton] at ht0
+                      subst ht0
+                      exact h.load hb hi hop hpt hev (Or.inr ⟨hnone, fun _ => rfl⟩)
+                    · rename_i hnr
+                      simp only [List.mem_map] at ht0
+                      obtain ⟨v, _, rfl⟩ := ht0
+                      exact h.load hb hi hop hpt hev (Or.inr ⟨hnone, fun hr => absurd hr hnr⟩)
+              · simp at ht0
+            | _ => simp [hop, Op.isMem] at hm
+        · have hm' : (p.ops[x]?).any Op.isMem = false := by simpa using hm
+          simp only [hm, Bool.false_eq_true, ↓reduceIte, List.mem_map] at ht
+          obtain ⟨log', hlog, rfl⟩ := ht
+          exact h.exec hwf hb hi hm' hlog
     | none =>
-      simp only [hi, List.mem_filterMap] at ht
-      obtain ⟨t', ht', hbt'⟩ := ht
-      cases hbt : p.blocks[t']? with
-      | none => simp [hbt] at hbt'
-      | some bt =>
-        simp only [hbt, Option.some.injEq] at hbt'
-        subst hbt'
-        exact h.block hwf hb hi ht' hbt
+      simp only [hi] at ht
+      split at ht
+      · split at ht
+        · rename_i f hf
+          simp only [List.mem_singleton] at ht
+          subst ht
+          exact h.ret hf
+        · simp at ht
+      · simp only [List.mem_filterMap] at ht
+        obtain ⟨t', ht', hbt'⟩ := ht
+        cases hbt : p.blocks[t']? with
+        | none => simp [hbt] at hbt'
+        | some bt =>
+          simp only [hbt, Option.some.injEq] at hbt'
+          subst hbt'
+          exact h.block hwf hb hi ht' hbt
 
 /-- Every run keeps the invariant. -/
 theorem Reach.inv {p : Prog} (hwf : p.wf = true) {s : St} (h : Reach p s) : RunInv p s := by

@@ -41,6 +41,10 @@ A load gives the value the last store to its cell left, and the tracer does not 
 
 An exporter that stands for a variable by what is stored in it hides the walk. A Logger variable is a root, a store and a load before each call with a pointer receiver, so that the tracer's walk is what the model's is. When the analyzer treats two kinds of root alike in the model but not in the code, the differential test finds it: a slice from `make` is `root true` with its place in `Prog.made`, because a read that no store reaches is a `no` there and a nil event for a variable (#411).
 
+## Prove a call returns to where the walk was
+
+A closure is blocks of its own that a call enters and leaves (`Op.callFn`, `St.ret`, `Block.clo`), and the tracer reads a captured variable in its body by walking from each call (`Prog.topOf`, `Guards.capturedKnown`, `atCalls`, `allCalls`). The invariant does not change: `MemAt` is `MemInv` at a point that is not the run's own. `RunInv.call` enters the body with the walk from the call among what the walk finds at its entry, and keeps `MemAt` at the next instruction in the frame. `RunInv.ret` returns to it. A program that the exporter gives must be `wfClo`: no store, no variable made, and no closure made in a body, and each body is called. When the exporter cannot give a closure, it refuses it, and `proof/INVARIANTS.md` lists the shape as not modeled.
+
 ## When the plain statement is false, find out why
 
 When a theorem as first stated is false, find the counterexample, prove the strongest true statement, and record the counterexample in the doc comment.

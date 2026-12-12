@@ -3,10 +3,14 @@ import ZerologLintCtx
 -- verify.sh reads what these print: each theorem may rest only on Lean's
 -- standard axioms, so none of them is proved with sorry.
 #print axioms ZerologLintCtx.accepts_needed
+#print axioms ZerologLintCtx.allCalls_needed
 #print axioms ZerologLintCtx.allocStops_needed
 #print axioms ZerologLintCtx.alt_cycle_entry_matters
 #print axioms ZerologLintCtx.argsAll_needed
+#print axioms ZerologLintCtx.atCalls_needed
 #print axioms ZerologLintCtx.call_fits
+#print axioms ZerologLintCtx.capturedKnown_needed
+#print axioms ZerologLintCtx.capWorld_fine
 #print axioms ZerologLintCtx.catalog_keys_nodup
 #print axioms ZerologLintCtx.catalog_length
 #print axioms ZerologLintCtx.Cover.meet_eq_must
@@ -46,6 +50,7 @@ import ZerologLintCtx
 #print axioms ZerologLintCtx.loopWorld_yes
 #print axioms ZerologLintCtx.manyNotOnce_needed
 #print axioms ZerologLintCtx.mayContinues_needed
+#print axioms ZerologLintCtx.MemAt.congr
 #print axioms ZerologLintCtx.MemInv.congr
 #print axioms ZerologLintCtx.MemLog.of_ext
 #print axioms ZerologLintCtx.mustStop_needed
@@ -96,14 +101,22 @@ import ZerologLintCtx
 #print axioms ZerologLintCtx.Prog.outsAt_spec
 #print axioms ZerologLintCtx.Prog.outsTable_get
 #print axioms ZerologLintCtx.Prog.runPicks_reach
+#print axioms ZerologLintCtx.Prog.topOf_call
 #print axioms ZerologLintCtx.Prog.topOf_entry
+#print axioms ZerologLintCtx.Prog.topOf_main
 #print axioms ZerologLintCtx.Prog.walkFrom_ge
 #print axioms ZerologLintCtx.Prog.walkFrom_succ
+#print axioms ZerologLintCtx.Prog.wf_call
+#print axioms ZerologLintCtx.Prog.wf_clo
+#print axioms ZerologLintCtx.Prog.wf_core
 #print axioms ZerologLintCtx.Prog.wf_cover
 #print axioms ZerologLintCtx.Prog.wf_entry
+#print axioms ZerologLintCtx.Prog.wf_entry_main
+#print axioms ZerologLintCtx.Prog.wf_instr_main
 #print axioms ZerologLintCtx.Prog.wf_lit
 #print axioms ZerologLintCtx.Prog.wf_mem
 #print axioms ZerologLintCtx.Prog.wf_succ
+#print axioms ZerologLintCtx.Prog.wf_succ_clo
 #print axioms ZerologLintCtx.Prov.append
 #print axioms ZerologLintCtx.Prov.sound
 #print axioms ZerologLintCtx.Prov.sound_top
@@ -111,9 +124,12 @@ import ZerologLintCtx
 #print axioms ZerologLintCtx.Reach.prov
 #print axioms ZerologLintCtx.results_some
 #print axioms ZerologLintCtx.RunInv.block
+#print axioms ZerologLintCtx.RunInv.call
 #print axioms ZerologLintCtx.RunInv.exec
+#print axioms ZerologLintCtx.RunInv.frame_keep
 #print axioms ZerologLintCtx.RunInv.init
 #print axioms ZerologLintCtx.RunInv.load
+#print axioms ZerologLintCtx.RunInv.ret
 #print axioms ZerologLintCtx.RunInv.root
 #print axioms ZerologLintCtx.RunInv.step
 #print axioms ZerologLintCtx.RunInv.store

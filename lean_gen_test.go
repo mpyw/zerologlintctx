@@ -13,12 +13,17 @@ import (
 // terminator is called on them.
 //
 // What it leaves out is what the Lean model does not have: the events are
-// local variables that nothing else holds, are never copied by a call or a
-// closure, and the loggers are each made once, before anything else. A Ctx
-// call on an event always gives its result back to the event it was called
-// on, so that the analyzer's search for an event updated in place (see
+// local variables that nothing else holds, are never copied by a call, and the
+// loggers are each made once, before anything else. A closure may capture an
+// event or a logger, and read it. It never writes one: the tracer does not see
+// what a closure writes (the known limitation "Stores by a closure"). A Ctx
+// call on an event always gives its result back to the event it was called on,
+// so that the analyzer's search for an event updated in place (see
 // eventIndex.eventCtxSetInPlace) finds what the trace of the chain finds.
 func genProgram(name string, rng *rand.Rand, opts genOptions) string {
+	if opts.closures && (opts.ctxCalls || opts.literals || opts.oneTerminator || opts.stores) {
+		panic("closures are not combined with the other options")
+	}
 	g := &progGen{rng: rng, opts: opts}
 	g.loggers = 2 + rng.IntN(4)
 	g.events = 1 + rng.IntN(3)
@@ -36,7 +41,22 @@ func genProgram(name string, rng *rand.Rand, opts genOptions) string {
 		g.declareMemory()
 	}
 	g.declareEvents()
-	g.block(0, false, 2+rng.IntN(5))
+	n := 2 + rng.IntN(5)
+	defineAt := -1
+	if opts.closures {
+		defineAt = rng.IntN(n)
+	}
+	for i := range n {
+		if i == defineAt {
+			g.defineClosure()
+		}
+		g.statement(0, false)
+	}
+	for _, c := range g.closures {
+		if c.called == 0 {
+			g.callClosure(c)
+		}
+	}
 
 	var src strings.Builder
 	fmt.Fprintf(&src, "package %s\n\nimport (\n\t\"context\"\n\t\"io\"\n\n\t\"github.com/rs/zerolog\"\n\t\"github.com/rs/zerolog/log\"\n)\n\n", name)
@@ -72,6 +92,13 @@ type genOptions struct {
 	oneTerminator bool
 
 	stores bool
+
+	closures bool
+}
+
+type genClosure struct {
+	name   string
+	called int
 }
 
 type progGen struct {
@@ -87,6 +114,11 @@ type progGen struct {
 
 	scoped []string
 	scopes int
+
+	closures  []*genClosure
+	inClosure bool
+	captured  []string
+	locals    []string
 }
 
 func (g *progGen) line(format string, args ...any) {
@@ -199,10 +231,24 @@ func (g *progGen) source() string {
 }
 
 func (g *progGen) event() string {
+	if g.inClosure {
+		pool := append(append([]string{}, g.captured...), g.locals...)
+		return pool[g.rng.IntN(len(pool))]
+	}
 	if g.opts.stores && g.rng.IntN(5) < 3 {
 		return g.place()
 	}
 	return fmt.Sprintf("e%d", g.rng.IntN(g.events))
+}
+
+// target is an event to write: in a closure only one of its own, since a
+// closure that writes a variable it captures is what the tracer does not
+// follow (the known limitation "Stores by a closure").
+func (g *progGen) target() string {
+	if g.inClosure {
+		return g.locals[g.rng.IntN(len(g.locals))]
+	}
+	return g.event()
 }
 
 func (g *progGen) logger() string {
@@ -236,6 +282,16 @@ func (g *progGen) block(depth int, inLoop bool, n int) {
 }
 
 func (g *progGen) statement(depth int, inLoop bool) {
+	if g.opts.closures && !g.inClosure {
+		if depth == 0 && len(g.closures) < 2 && g.rng.IntN(8) == 0 {
+			g.defineClosure()
+			return
+		}
+		if len(g.closures) > 0 && g.rng.IntN(4) == 0 {
+			g.callClosure(g.closures[g.rng.IntN(len(g.closures))])
+			return
+		}
+	}
 	if g.opts.literals && g.rng.IntN(4) == 0 {
 		g.line("%s = id(%s)", g.event(), g.event())
 		return
@@ -262,14 +318,14 @@ func (g *progGen) statement(depth int, inLoop bool) {
 	case k < 5:
 		g.terminator()
 	case k < 8:
-		g.line("%s = %s", g.event(), g.source())
+		g.line("%s = %s", g.target(), g.source())
 	case k < 10:
-		e := g.event()
+		e := g.target()
 		g.line("%s = %s.%s", e, g.pickEvent(e), g.pick("Str(\"k\", \"v\")", "Int(\"n\", 1)", "Bool(\"b\", true)"))
 	case k < 11:
-		g.line("%s = nil", g.event())
+		g.line("%s = nil", g.target())
 	case k < 12 && !g.opts.ctxCalls:
-		e := g.event()
+		e := g.target()
 		g.line("%s = %s", e, g.event())
 	case k < 14 && g.opts.ctxCalls:
 		e := g.event()
@@ -316,6 +372,45 @@ func (g *progGen) statement(depth int, inLoop bool) {
 	default:
 		g.terminator()
 	}
+}
+
+func (g *progGen) defineClosure() {
+	c := &genClosure{name: fmt.Sprintf("g%d", len(g.closures))}
+	g.closures = append(g.closures, c)
+	g.captured = nil
+	for i := range g.events {
+		if g.rng.IntN(2) == 0 {
+			g.captured = append(g.captured, fmt.Sprintf("e%d", i))
+		}
+	}
+	if len(g.captured) == 0 {
+		g.captured = []string{fmt.Sprintf("e%d", g.rng.IntN(g.events))}
+	}
+	g.locals = nil
+	g.line("%s := func() {", c.name)
+	g.indent++
+	g.inClosure = true
+	for _, e := range g.captured {
+		g.line("_ = %s", e)
+	}
+	for i := range 1 + g.rng.IntN(2) {
+		x := fmt.Sprintf("x%d", i)
+		g.line("var %s *zerolog.Event", x)
+		g.line("_ = %s", x)
+		g.locals = append(g.locals, x)
+		if g.rng.IntN(2) == 0 {
+			g.line("%s = %s", x, g.source())
+		}
+	}
+	g.block(1, false, 1+g.rng.IntN(4))
+	g.inClosure = false
+	g.indent--
+	g.line("}")
+}
+
+func (g *progGen) callClosure(c *genClosure) {
+	c.called++
+	g.line("%s()", c.name)
 }
 
 func (g *progGen) scope(depth int) {
