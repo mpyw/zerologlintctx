@@ -296,6 +296,10 @@ theorem exec_fits (p : Prog) (x : Nat) (log log' : Log Val)
     | indexAddr _ _ => simp at h
     | store _ _ => simp at h
     | load _ => simp at h
+    | callFn _ => simp at h
+    | mkClosure _ =>
+      simp only [List.mem_singleton] at h
+      exact ⟨[], by simp [h], by simp⟩
     | litCall param arg => exact absurd hop (hnl param arg)
     | unknown =>
       simp only [List.mem_map] at h
@@ -375,6 +379,8 @@ theorem phiEntries_fit (p : Prog) (b : Block) (prev : Nat) (log : Log Val) :
     | indexAddr _ _ => simp at hv
     | store _ _ => simp at hv
     | load _ => simp at hv
+    | callFn _ => simp at hv
+    | mkClosure _ => simp at hv
     | phi edges =>
       simp only at hv
       cases hed : edges[b.preds.idxOf prev]? with
@@ -406,15 +412,28 @@ theorem phiEntries_fit (p : Prog) (b : Block) (prev : Nat) (log : Log Val) :
           rw [Prog.graph_node] at hy
           exact absurd hy ((nodeOf_phi_ne (p := p) (n := n) (by rw [hn]; exact hop)).1 cs)
 
+theorem Prog.wf_core {p : Prog} (h : p.wf = true) : p.wfCore = true := by
+  unfold Prog.wf at h
+  simp only [Bool.and_eq_true] at h
+  exact h.1.1
+
+theorem Prog.wf_mem {p : Prog} (h : p.wf = true) : p.wfMem = true := by
+  unfold Prog.wf at h
+  simp only [Bool.and_eq_true] at h
+  exact h.1.2
+
+theorem Prog.wf_clo {p : Prog} (h : p.wf = true) : p.wfClo = true := by
+  unfold Prog.wf at h
+  simp only [Bool.and_eq_true] at h
+  exact h.2
+
 /-- The func literals of a well formed program bind the parameter that their
 calls pass arguments for. -/
 theorem Prog.wf_lit {p : Prog} (h : p.wf = true) {x param arg : Nat}
     (hop : p.ops[x]? = some (.litCall param arg)) :
     ∃ args, p.ops[param]? = some (.litParam args) ∧ arg ∈ args := by
   have hmem : Op.litCall param arg ∈ p.ops := List.mem_of_getElem? hop
-  unfold Prog.wf at h
-  simp only [Bool.and_eq_true] at h
-  have h := h.1
+  have h := Prog.wf_core h
   unfold Prog.wfCore at h
   simp only [Bool.and_eq_true] at h
   have hall := (List.all_eq_true.1 h.1.1.2) _ hmem

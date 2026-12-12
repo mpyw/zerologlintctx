@@ -116,7 +116,8 @@ catalog `entry`, `recv` (an id, or null) and `fresh`, `phi` with its `edges`,
 `litParam`, `litCall`, or one of memory: `root` (`known`), `fieldAddr` and
 `indexAddr` (a `base` address, the field `k` or the index `ix` of kind `const`,
 `once` or `many` and its number `n`), `store` (`addr`, `val`) and `load`
-(`addr`). -/
+(`addr`); or of a closure: `mkClosure` and `callFn`, each with the block its
+body starts at (`target`). -/
 def opOf (j : Json) : Except String Op := do
   match (← j.getObjValAs? String "op") with
   | "unknown" => return .unknown
@@ -141,11 +142,14 @@ def opOf (j : Json) : Except String Op := do
     return .indexAddr (← j.getObjValAs? Nat "base") ix
   | "store" => return .store (← j.getObjValAs? Nat "addr") (← j.getObjValAs? Nat "val")
   | "load" => return .load (← j.getObjValAs? Nat "addr")
+  | "mkClosure" => return .mkClosure (← j.getObjValAs? Nat "target")
+  | "callFn" => return .callFn (← j.getObjValAs? Nat "target")
   | other => throw s!"unknown op {other}"
 
 def blockOf (j : Json) : Except String Block := do
   return { preds := ← j.getObjValAs? (List Nat) "preds", phis := ← j.getObjValAs? (List Nat) "phis",
-           instrs := ← j.getObjValAs? (List Nat) "instrs", succs := ← j.getObjValAs? (List Nat) "succs" }
+           instrs := ← j.getObjValAs? (List Nat) "instrs", succs := ← j.getObjValAs? (List Nat) "succs",
+           clo := ← j.getObjValAs? Bool "clo" }
 
 /-- A program: its `ops` by id, its `blocks`, the roots that `make` returns
 (`made`), and `terms`, the ids of the receivers of its terminators. -/

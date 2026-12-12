@@ -74,6 +74,16 @@ structure Guards where
   must have context, so the stores that reach a read merge with `all`. When
   false, with `some`. -/
   storesAll : Bool
+  /-- `yieldFreeVar`, `resolve.go:214`: a variable that a closure captures holds
+  what the walk finds from where the closure runs. When false, nothing is known
+  of it, as for a closure that is made where it cannot be seen. -/
+  capturedKnown : Bool
+  /-- `walkToRuns`, `store.go:1897`: a closure that is only called reads what
+  reaches each call, where it runs. When false, what reaches where it is made. -/
+  atCalls : Bool
+  /-- `walkToRuns`, `store.go:1898`: every call counts. When false, the last
+  one does. -/
+  allCalls : Bool
 
 /-- The tracer. -/
 def Guards.real : Guards where
@@ -90,6 +100,9 @@ def Guards.real : Guards where
   zeroNeutral := true
   entryUnknown := true
   storesAll := true
+  capturedKnown := true
+  atCalls := true
+  allCalls := true
 
 /-! ## Naming the nodes
 
@@ -269,27 +282,57 @@ def Prog.walkFrom (gd : Guards) (p : Prog) (P : Place) (instrs : List Nat) :
     | some x => (p.effG gd P x).apply (p.walkFrom gd P instrs i rest)
     | none => p.walkFrom gd P instrs i rest
 
-/-- What a walk finds at the top of the block `b`, given what the walks from the
-ends of the blocks `E` find: the walks from the ends of the blocks before it,
-or, at the entry of the function, the value that the caller passed. -/
-def Prog.topOf (gd : Guards) (p : Prog) (E : List (List Out)) (b : Nat) : List Out :=
+/-- What a walk finds at the top of a block that a block before it leads to: the
+walks from the ends of the blocks before it, or, at the entry of the function,
+the value that the caller passed. -/
+def Prog.topMain (gd : Guards) (p : Prog) (E : List (List Out)) (b : Nat) : List Out :=
   match p.blocks[b]? with
   | none => []
   | some blk =>
     if blk.preds.isEmpty then (if gd.entryUnknown then [.unknown] else [])
     else blk.preds.foldr (fun q acc => Out.union (E.getD q []) acc) []
 
+/-- Where the walk for the closure that starts at the block `e` begins: where it
+is called, each call. -/
+def Prog.runSites (gd : Guards) (p : Prog) (e : Nat) : List (Nat × Nat) :=
+  if gd.atCalls then
+    (if gd.allCalls then p.callSites e else (p.callSites e).getLast?.toList)
+  else p.makeSites e
+
+/-- What a walk finds that goes on from the call at `site`, a block and a place
+in it: from the top of that block. -/
+def Prog.siteOut (gd : Guards) (p : Prog) (P : Place) (E : List (List Out)) (site : Nat × Nat) :
+    List Out :=
+  match p.blocks[site.1]? with
+  | none => []
+  | some cb => p.walkFrom gd P cb.instrs site.2 (p.topMain gd E site.1)
+
+/-- What a walk finds at the top of the block `b`, given what the walks from the
+ends of the blocks `E` find. At the entry of a closure, a variable that it reads
+is the one it captures, which holds what the walk from where the closure runs
+finds (`yieldFreeVar`, `resolve.go:214`), from the top of the block that
+runs it. -/
+def Prog.topOf (gd : Guards) (p : Prog) (P : Place) (E : List (List Out)) (b : Nat) : List Out :=
+  match p.blocks[b]? with
+  | none => []
+  | some blk =>
+    if blk.clo && blk.preds.isEmpty then
+      if gd.capturedKnown then
+        (p.runSites gd b).foldr (fun (site : Nat × Nat) acc => Out.union (p.siteOut gd P E site) acc) []
+      else [.unknown]
+    else p.topMain gd E b
+
 /-- What a walk finds from the end of `b`. -/
 def Prog.endOut (gd : Guards) (p : Prog) (P : Place) (E : List (List Out)) (b : Nat) : List Out :=
   match p.blocks[b]? with
   | none => []
-  | some blk => p.walkFrom gd P blk.instrs blk.instrs.length (p.topOf gd E b)
+  | some blk => p.walkFrom gd P blk.instrs blk.instrs.length (p.topOf gd P E b)
 
 /-- What a walk finds that starts `i` instructions into the block `b`. -/
 def Prog.outAt (gd : Guards) (p : Prog) (P : Place) (E : List (List Out)) (b i : Nat) : List Out :=
   match p.blocks[b]? with
   | none => []
-  | some blk => p.walkFrom gd P blk.instrs i (p.topOf gd E b)
+  | some blk => p.walkFrom gd P blk.instrs i (p.topOf gd P E b)
 
 /-- Each block has all that the walk from its end finds. -/
 def Prog.stable (gd : Guards) (p : Prog) (P : Place) (E : List (List Out)) : Bool :=
@@ -397,6 +440,8 @@ def nodeOfT (gd : Guards) (p : Prog) (tbl : List (Option (List Out))) (n : Nat) 
   | some (.fieldAddr _ _) => .leaf no
   | some (.indexAddr _ _) => .leaf no
   | some (.store _ _) => .leaf no
+  | some (.mkClosure _) => .leaf no
+  | some (.callFn _) => .leaf no
   | some (.load _) =>
     if src = false ∧ st ∈ TraceState.states then
       match (tbl[x]?).bind id with

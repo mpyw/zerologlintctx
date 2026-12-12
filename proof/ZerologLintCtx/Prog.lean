@@ -94,6 +94,15 @@ inductive Op where
   read of a variable by a call of a method with a pointer receiver is such a
   load, just before the call. -/
   | load (addr : Nat)
+  /-- A closure made (`ssa.MakeClosure`) whose body starts at the block `entry`.
+  It gives no value of the chain. The variables it captures are the roots of
+  the function that makes it, which its body reads by the same ids: go/ssa
+  captures a variable by its address, and `FreeVar` stands for that address. -/
+  | mkClosure (entry : Nat)
+  /-- A call of the closure whose body starts at the block `entry`, where it is
+  made: a call whose callee is the closure itself, not a `go` or `defer`
+  statement. The body runs, then the run goes on after the call. -/
+  | callFn (entry : Nat)
   deriving DecidableEq, Repr
 
 /-- A basic block: the blocks that lead to it, its Phis, its other
@@ -104,6 +113,10 @@ structure Block where
   phis : List Nat
   instrs : List Nat
   succs : List Nat
+  /-- The block is in the body of a closure, which is a function of its own: its
+  entry has no block before it, and a block of it with no successor returns to
+  the call. -/
+  clo : Bool := false
   deriving DecidableEq, Repr
 
 /-- A function. Block `0` is its entry, and has no Phi. -/
@@ -196,6 +209,24 @@ def Prog.pointOf (p : Prog) (x : Nat) : Option (Nat × Nat) :=
   (List.range p.blocks.length).findSome? fun b =>
     (p.blocks[b]?.bind fun blk => blk.instrs.findIdx? (· == x)).map fun i => (b, i)
 
+/-- Where the closure whose body starts at the block `e` is called: each call of
+it, as `closureRunsOf` finds them (`closure.go:583`), in the order of the ids. -/
+def Prog.callSites (p : Prog) (e : Nat) : List (Nat × Nat) :=
+  (List.range p.ops.length).filterMap fun (x : Nat) =>
+    match p.ops[x]? with
+    | some (.callFn e') => if e' = e then p.pointOf x else none
+    | _ => none
+
+/-- Where it is made, which is where the walk for a closure that is only called
+would start if it did not look at the calls. -/
+def Prog.makeSites (p : Prog) (e : Nat) : List (Nat × Nat) :=
+  (List.range p.ops.length).filterMap fun (x : Nat) =>
+    match p.ops[x]? with
+    | some (.mkClosure e') => if e' = e then p.pointOf x else none
+    | _ => none
+
+def Prog.cloOf (p : Prog) (b : Nat) : Bool := (p.blocks[b]?).any (·.clo)
+
 /-- The places that the stores of `p` write, and the loads read. -/
 def Prog.storePlaces (p : Prog) : List Place :=
   p.ops.filterMap fun | .store a _ => p.place a | _ => none
@@ -246,7 +277,37 @@ def Prog.wfMem (p : Prog) : Bool :=
     (p.blocks[b]?).all fun blk => blk.succs.all fun t => (p.blocks[t]?).any (·.preds.contains b)) &&
   (p.blocks[0]?.all (·.preds.isEmpty))
 
-def Prog.wf (p : Prog) : Bool := p.wfCore && p.wfMem
+/-- What the closures of a program must be, for a run to enter the body of one
+and come back, and for the memory not to change while it runs.
+
+* The entry of a closure is a block of its body with no block before it, and the
+  program calls it, as `closureRunsOf` finds.
+* A closure is made and called in the function, not in a closure. Its body
+  makes no variable and stores nothing: the tracer does not look for what a
+  call of a closure writes (the known limitation "Stores by a closure"). So a
+  read after a call sees what it saw before.
+* A block in a body leads only to blocks in a body, and a block of the function
+  only to blocks of the function. The entry block of the program is the
+  function's. -/
+def Prog.wfClo (p : Prog) : Bool :=
+  p.ops.all (fun
+    | .mkClosure e => (p.blocks[e]?).any fun b => b.clo && b.preds.isEmpty
+    | .callFn e => (p.blocks[e]?).any fun b => b.clo && b.preds.isEmpty
+    | _ => true) &&
+  (List.range p.blocks.length).all (fun b =>
+    (p.blocks[b]?).all fun blk =>
+      !(blk.clo && blk.preds.isEmpty) || !(p.callSites b).isEmpty) &&
+  p.blocks.all (fun blk =>
+    blk.succs.all (fun t => (p.blocks[t]?).any (·.clo == blk.clo)) &&
+    blk.instrs.all (fun x => match p.ops[x]? with
+      | some (.store _ _) => !blk.clo
+      | some (.root true) => !blk.clo
+      | some (.mkClosure _) => !blk.clo
+      | some (.callFn _) => !blk.clo
+      | _ => true)) &&
+  (p.blocks[0]?.all (!·.clo))
+
+def Prog.wf (p : Prog) : Bool := p.wfCore && p.wfMem && p.wfClo
 
 /-! ## Running it -/
 
@@ -299,6 +360,14 @@ def lastWrite (mem : List MemCell) (l : Loc) : Option MemCell := mem.find? (·.l
 /-- The instance of the variable `r` that was made last. -/
 def instOf (inst : List (Nat × Nat)) (r : Nat) : Option Nat := (inst.find? (·.1 == r)).map (·.2)
 
+/-- Where a run goes on when the closure it is in returns: the block and the
+place in it, and the block that block was entered from. -/
+structure Frame where
+  blk : Nat
+  idx : Nat
+  prev : Nat
+  deriving DecidableEq, Repr
+
 /-- Where a run is: the block and the place in it, the block it came from, what
 each instruction gave, in order, and what is in memory. -/
 structure St where
@@ -318,6 +387,9 @@ structure St where
   /-- The values of the `Ix.many` indexes, in the order that they are
   computed: each is one that the run is given. -/
   orc : List Nat
+  /-- Where the run goes on after the closure that it is in, which is none in
+  the function. A closure does not call one, so there is one at most. -/
+  ret : Option Frame
   deriving DecidableEq, Repr
 
 /-- The pointer parameters of a program are there from the start, each in an
@@ -331,7 +403,7 @@ def Prog.paramInst (p : Prog) : List (Nat × Nat) :=
 /-- Where a run of `p` starts, given the values of its `once` indexes and its
 `many` indexes. -/
 def Prog.initSt (p : Prog) (iv orc : List Nat) : St :=
-  { blk := 0, idx := 0, prev := 0, log := [], mem := [], inst := p.paramInst, fresh := 1, iv, orc }
+  { blk := 0, idx := 0, prev := 0, log := [], mem := [], inst := p.paramInst, fresh := 1, iv, orc, ret := none }
 
 /-- The place in memory that the address `y` names, given the instances and
 the values of the indexes, and the values of the `many` indexes it takes. -/
@@ -392,6 +464,8 @@ def Prog.exec (p : Prog) (x : Nat) (log : Log Val) : List (Log Val) :=
   | some (.indexAddr _ _) => []
   | some (.store _ _) => []
   | some (.load _) => []
+  | some (.callFn _) => []
+  | some (.mkClosure _) => [log]
   | some (.litCall param arg) =>
     match lookup log arg with
     | some v => [log ++ [(param, v), (x, v)]]
@@ -444,22 +518,35 @@ def Op.isMem : Op → Bool
   | _ => false
 
 /-- One step of a run: the next instruction of the block, or, at the end of
-it, any block it leads to, with that block's Phis. -/
+it, any block it leads to, with that block's Phis. A call of a closure goes to
+its body, and `ret` keeps the place after the call. A block of a body that has
+no successor returns to that place. -/
 def Prog.step (p : Prog) (s : St) : List St :=
   match p.blocks[s.blk]? with
   | none => []
   | some b =>
     match b.instrs[s.idx]? with
     | some x =>
-      if (p.ops[x]?).any Op.isMem then
-        (p.execMem x s).map fun t => { t with idx := s.idx + 1 }
-      else
-        (p.exec x s.log).map fun log => { s with idx := s.idx + 1, log }
+      match p.ops[x]? with
+      | some (.callFn e) =>
+        if p.pointOf x = some (s.blk, s.idx) ∧ s.ret = none then
+          [{ s with blk := e, idx := 0, prev := s.blk, ret := some ⟨s.blk, s.idx + 1, s.prev⟩ }]
+        else []
+      | _ =>
+        if (p.ops[x]?).any Op.isMem then
+          (p.execMem x s).map fun t => { t with idx := s.idx + 1 }
+        else
+          (p.exec x s.log).map fun log => { s with idx := s.idx + 1, log }
     | none =>
-      b.succs.filterMap fun t =>
-        match p.blocks[t]? with
-        | some bt => some { s with blk := t, idx := 0, prev := s.blk, log := s.log ++ p.phiEntries bt s.blk s.log }
-        | none => none
+      if b.succs.isEmpty then
+        match s.ret with
+        | some f => [{ s with blk := f.blk, idx := f.idx, prev := f.prev, ret := none }]
+        | none => []
+      else
+        b.succs.filterMap fun t =>
+          match p.blocks[t]? with
+          | some bt => some { s with blk := t, idx := 0, prev := s.blk, log := s.log ++ p.phiEntries bt s.blk s.log }
+          | none => none
 
 /-- Every state a run of `p` can be in, from any values of the indexes. -/
 inductive Reach (p : Prog) : St → Prop where
