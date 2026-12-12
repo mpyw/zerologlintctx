@@ -186,7 +186,30 @@ of the tracer. `alt_cycle_entry_matters` shows what it costs when it fails.
   a model of its own.
 * `Ctx` calls that change an event in place (`event.go`, `eventCtxSetInPlace`).
   They need events that have an identity, a heap where one event is held by
-  two variables, which `Prog` does not have.
+  two variables, which `Prog` does not have. What the next slice has to carry:
+  * A value of `Prog` is a snapshot of what the chain gave. It is right for an
+    event only while no `Ctx` call given a fresh context runs on it in place:
+    `e1 := e0.Ctx(ctx); e1.Ctx(context.Background()); e2 := e1.Str()` gives
+    `e2` the snapshot with context, and the event has none. That is why
+    `eventCtxSetInPlace` skips its walk only when the chain has context and
+    the function has no fresh `Ctx` call. `silent_sound` is about the trace,
+    which is one condition of the analyzer's answer, not the whole of it.
+  * An event made once (an origin that is on no cycle) with a flow that has
+    one origin needs no identity in the run: a value is nil or that event. The
+    heap is one cell for each origin, and the last writer of the cell (the
+    origin, or a `Ctx` call) is what a walk back from the terminator must find,
+    as `MemInv` does for a store. A flow with two origins needs the walk to
+    carry the value it is for through each Phi (`eventPath`, `edgeCarries`),
+    which is the hard part.
+  * Found while reading the walk, and not fixed here: #414. A Phi edge that has
+    context in its own chain ends the walk, though a fresh `Ctx` call before
+    the Phi replaced it. A model whose walk ends only at a `Ctx` call, the
+    origin and a nil edge differs from the analyzer there, so a differential
+    test must leave the shape out until it is fixed.
+  * A guess, read from `counts` (`event.go:582`) and not run: a `Ctx` call on a
+    value that is nil on some run (a Phi with a nil edge) may count for the
+    event on that run, though it writes nothing there. Run it before the walk
+    is modeled.
 * Dead-edge pruning (`LiveEdgeValues`) and the frame-scoped memo, which the
   model reads as the trace of `Cycle.lean`, without a memo.
 * The guards of what is not modeled here, and of dead-edge pruning (roadmap
