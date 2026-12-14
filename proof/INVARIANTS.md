@@ -194,22 +194,52 @@ of the tracer. `alt_cycle_entry_matters` shows what it costs when it fails.
     `eventCtxSetInPlace` skips its walk only when the chain has context and
     the function has no fresh `Ctx` call. `silent_sound` is about the trace,
     which is one condition of the analyzer's answer, not the whole of it.
-  * An event made once (an origin that is on no cycle) with a flow that has
-    one origin needs no identity in the run: a value is nil or that event. The
-    heap is one cell for each origin, and the last writer of the cell (the
-    origin, or a `Ctx` call) is what a walk back from the terminator must find,
-    as `MemInv` does for a store. A flow with two origins needs the walk to
-    carry the value it is for through each Phi (`eventPath`, `edgeCarries`),
-    which is the hard part.
-  * Found while reading the walk, and not fixed here: #414. A Phi edge that has
-    context in its own chain ends the walk, though a fresh `Ctx` call before
-    the Phi replaced it. A model whose walk ends only at a `Ctx` call, the
-    origin and a nil edge differs from the analyzer there, so a differential
-    test must leave the shape out until it is fixed.
-  * A guess, read from `counts` (`event.go:582`) and not run: a `Ctx` call on a
-    value that is nil on some run (a Phi with a nil edge) may count for the
-    event on that run, though it writes nothing there. Run it before the walk
-    is modeled.
+    Without an `Event.Ctx` call in the function the answer is the trace, so the
+    claim above is the whole answer for every program that the exporter gives
+    now: none of them has one but the "with Ctx calls on events" group, which
+    is held one way only.
+  * The model has two parts. The first is the walk, as the analyzer does it, for
+    a program of `nilConst`, `call`, `phi` and a new `Op.term` (the point of a
+    terminator, which `Prog` has only as the id of its receiver). The Go test
+    holds the analyzer to it both ways. The walk is per source: `sourcesOf` and
+    `expand` (a Phi has the sources of its edges but nil, a method that returns
+    its event has those of its receiver), `ctxCallOn` (`counts`, `freshOn`,
+    `freshOnCarried`), `edgeCarries` and `isOther` (a Phi edge that is nil,
+    another event, or has context of its own ends the path), `ctxRunsBefore`
+    when the chain has no context and `freshCtxLastBefore` when it has, and the
+    entry check. The second part is the claim: a run with a heap, and a theorem
+    that a silent answer is right, under the hypotheses below.
+  * The run is `p.step` with a ghost: the origin of each value and the context
+    state of each origin (`St` and a ghost, stepped together, so that
+    `silent_sound` applies to the `St` half). The invariant, by induction on the
+    run, is that when the walk from the terminator is good at a point for a
+    value of origin `a`, the state of `a` at that point has context. An event
+    made once (an origin on no cycle of the blocks) needs no more identity than
+    its instruction. An origin in a loop needs the runs of `eventRuns`, which
+    is left out.
+  * The claim needs hypotheses, and each is a program on which the analyzer is
+    silent and a run has no context, which a theorem must show. Run on the
+    analyzer at 0b6aba7:
+    * One source for each counting call, and a receiver that is never nil
+      (#416). `var e *Event; if c { e = o }; e.Ctx(ctx); o.Msg("x")` is silent,
+      and `Event.Ctx` on nil writes nothing (zerolog `event.go:499`). The same
+      call in a loop, `for range n { e.Msg("x"); e.Ctx(ctx); e = o }`, is
+      silent. A call on a Phi of two events counts for both of them, so
+      `if c1 { e = a } else { e = b }; e.Ctx(ctx); if c2 { r = a } else { r = b };
+      r.Msg("x")` is silent, and a fresh call on such a Phi is skipped
+      (`freshOn` wants one source).
+    * No fresh `Ctx` call before a Phi edge that has context in its own chain
+      (#414).
+  * What the exporter and the generator must do: `Ctx` calls with their result
+    unused are `call` ops already, and `Terms` holds receivers, so `Op.term`
+    changes `Prog.lean`, the exporter's `emit` and `Main.lean`. The exporter has
+    no event parameter (`resolve` refuses a `Parameter`), so the entry check
+    (a source the function does not make) has no program until it has. A
+    program with an origin in a loop, or with memory, closures or func literals
+    next to a `Ctx` call, is refused. The generator needs a mode of its own:
+    the origins made once outside loops, `Ctx` calls with their result unused,
+    aliases made by chain calls, and branches and loops around them, with a
+    floor for each guard of the walk.
 * Dead-edge pruning (`LiveEdgeValues`) and the frame-scoped memo, which the
   model reads as the trace of `Cycle.lean`, without a memo.
 * The guards of what is not modeled here, and of dead-edge pruning (roadmap
