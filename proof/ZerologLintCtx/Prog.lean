@@ -12,7 +12,7 @@ each instruction gives, when each branch can go either way.
 
 What this models is the SSA the tracer reads, and not Go: that go/ssa builds
 this SSA from the source is the stated hypothesis of roadmap #404. The
-differential test (`TestProgramAgreesWithLean`, `internal/chain/lean_test.go`)
+differential test (`TestProgramAgreesWithLean`, `lean_program_test.go`)
 reads the SSA of generated programs into this shape, and holds the analyzer to
 the verdict of `verdictAt`.
 -/

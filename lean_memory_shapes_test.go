@@ -1,51 +1,57 @@
 //go:build leanmodel
 
+// The memory shapes of a program, counted for the floors of
+// TestProgramAgreesWithLean, so the file joins lean_program_test.go's
+// namespace.
+//
+//declscope:namespace program
+
 package zerologlintctx_test
 
-type irSel struct {
+type programSel struct {
 	kind string
 	n    int
 }
 
-type irPlace struct {
+type programPlace struct {
 	root int
-	path []irSel
+	path []programSel
 }
 
-func (ir *irProgram) placeOf(addr int) irPlace {
+func programPlaceOf(ir *exportedProgram, addr int) programPlace {
 	op := ir.Ops[addr]
 	switch op.Op {
 	case "fieldAddr":
-		p := ir.placeOf(op.Base)
-		p.path = append(p.path, irSel{"field", op.K})
+		p := programPlaceOf(ir, op.Base)
+		p.path = append(p.path, programSel{"field", op.K})
 		return p
 	case "indexAddr":
-		p := ir.placeOf(op.Base)
-		p.path = append(p.path, irSel{op.Ix, op.N})
+		p := programPlaceOf(ir, op.Base)
+		p.path = append(p.path, programSel{op.Ix, op.N})
 		return p
 	}
-	return irPlace{root: addr}
+	return programPlace{root: addr}
 }
 
-// leanPlaceCover is Place.cover of the Lean model (Prog.lean) on the IR.
-func leanPlaceCover(p, q irPlace) string {
+// leanProgramPlaceCover is Place.cover of the Lean model (Prog.lean) on the IR.
+func leanProgramPlaceCover(p, q programPlace) string {
 	if p.root != q.root || len(q.path) < len(p.path) {
 		return "none"
 	}
 	cover := "must"
 	for i, s := range p.path {
-		switch c := leanSelCover(s, q.path[i]); {
-		case c == "none":
+		switch leanProgramSelCover(s, q.path[i]) {
+		case "none":
 			return "none"
-		case c == "may":
+		case "may":
 			cover = "may"
 		}
 	}
 	return cover
 }
 
-// leanSelCover is Sel.cover of the Lean model (Prog.lean) on the IR.
-func leanSelCover(s, o irSel) string {
+// leanProgramSelCover is Sel.cover of the Lean model (Prog.lean) on the IR.
+func leanProgramSelCover(s, o programSel) string {
 	switch {
 	case s.kind == "field" || o.kind == "field":
 		if s.kind == o.kind && s.n == o.n {
@@ -63,7 +69,7 @@ func leanSelCover(s, o irSel) string {
 	return "may"
 }
 
-func memoryShapes(shapes map[string]int, res *programResult) {
+func programMemoryShapes(shapes map[string]int, res *programResult) {
 	ir := res.ir
 	has := map[string]bool{}
 	made := map[int]bool{}
@@ -72,17 +78,17 @@ func memoryShapes(shapes map[string]int, res *programResult) {
 	}
 	loopBlock := make([]bool, len(ir.Blocks))
 	for b := range ir.Blocks {
-		loopBlock[b] = reaches(b, b, func(x int) []int { return ir.Blocks[x].Succs })
+		loopBlock[b] = programReaches(b, b, func(x int) []int { return ir.Blocks[x].Succs })
 	}
-	var stores, loads []irPlace
-	var storeOps []irOp
+	var stores, loads []programPlace
+	var storeOps []exportedOp
 	for _, op := range ir.Ops {
 		switch op.Op {
 		case "store":
-			stores = append(stores, ir.placeOf(op.Addr))
+			stores = append(stores, programPlaceOf(ir, op.Addr))
 			storeOps = append(storeOps, op)
 		case "load":
-			loads = append(loads, ir.placeOf(op.Addr))
+			loads = append(loads, programPlaceOf(ir, op.Addr))
 		}
 	}
 	for i, s := range stores {
@@ -92,8 +98,8 @@ func memoryShapes(shapes map[string]int, res *programResult) {
 			continue
 		}
 		last := s.path[len(s.path)-1]
-		switch {
-		case last.kind == "field":
+		switch last.kind {
+		case "field":
 			has["store to a field"] = true
 			if last.n == 2 {
 				has["Logger stored in a field"] = true
@@ -118,7 +124,7 @@ func memoryShapes(shapes map[string]int, res *programResult) {
 		}
 		covers := map[string]bool{}
 		for _, s := range stores {
-			covers[leanPlaceCover(s, l)] = true
+			covers[leanProgramPlaceCover(s, l)] = true
 		}
 		switch {
 		case !covers["may"] && !covers["must"] && ir.Ops[l.root].Known && made[l.root]:

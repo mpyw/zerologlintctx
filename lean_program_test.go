@@ -1,5 +1,13 @@
 //go:build leanmodel
 
+// The tests here hold the analyzer to the Lean model in proof/ on generated
+// programs. They live in an external test package, so no private code of the
+// analyzer is in reach. lean_memory_shapes_test.go and
+// lean_closure_shapes_test.go count the shapes of each program for its floors,
+// and join this file's namespace.
+//
+//declscope:namespace program
+
 package zerologlintctx_test
 
 import (
@@ -17,18 +25,18 @@ import (
 	"github.com/mpyw/zerologlintctx/internal/leanmodel"
 )
 
-// recorder keeps what analysistest says went wrong, instead of failing the
-// test: a program that the analyzer is silent on, and that has no want
+// programRecorder keeps what analysistest says went wrong, instead of failing
+// the test: a program that the analyzer is silent on, and that has no want
 // comment, is expected here.
-type recorder struct{ messages []string }
+type programRecorder struct{ messages []string }
 
-func (r *recorder) Errorf(format string, args ...any) {
+func (r *programRecorder) Errorf(format string, args ...any) {
 	r.messages = append(r.messages, fmt.Sprintf(format, args...))
 }
 
 // problems are the messages that are not a finding of the analyzer, which
 // has no want comment here to match.
-func (r *recorder) problems() []string {
+func (r *programRecorder) problems() []string {
 	var out []string
 	for _, m := range r.messages {
 		if !strings.Contains(m, "unexpected diagnostic") {
@@ -38,30 +46,10 @@ func (r *recorder) problems() []string {
 	return out
 }
 
-// leanCatalog reads the port of zerolog from the Lean model, by name.
-func leanCatalog(t *testing.T) map[catalogKey]catalogEntry {
-	t.Helper()
-	answers := leanmodel.Ask(t, []map[string]any{{"fn": "catalog"}})
-	var entries []struct {
-		Pkg  string `json:"pkg"`
-		Recv string `json:"recv"`
-		Name string `json:"name"`
-		Kind string `json:"kind"`
-	}
-	if err := json.Unmarshal(answers[0], &entries); err != nil {
-		t.Fatal(err)
-	}
-	catalog := make(map[catalogKey]catalogEntry, len(entries))
-	for i, e := range entries {
-		catalog[catalogKey{e.Pkg, e.Recv, e.Name}] = catalogEntry{index: i, kind: e.Kind}
-	}
-	return catalog
-}
-
-// writePackages writes each source as a package of its own, under a GOPATH
-// tree that has the zerolog stubs of testdata, and returns the tree and the
-// names of the packages.
-func writePackages(t *testing.T, sources []string) (string, []string) {
+// writeProgramPackages writes each source as a package of its own, under a
+// GOPATH tree that has the zerolog stubs of testdata, and returns the tree and
+// the names of the packages.
+func writeProgramPackages(t *testing.T, sources []string) (string, []string) {
 	t.Helper()
 	dir := t.TempDir()
 	if err := os.CopyFS(filepath.Join(dir, "src"), os.DirFS(filepath.Join(analysistest.TestData(), "src"))); err != nil {
@@ -84,7 +72,7 @@ func writePackages(t *testing.T, sources []string) (string, []string) {
 // programResult is what one generated program came to.
 type programResult struct {
 	source   string
-	ir       *irProgram
+	ir       *exportedProgram
 	err      error
 	reported map[int]bool // the lines the analyzer reports
 	verdicts []string     // of the terminators, by the Lean model
@@ -93,7 +81,7 @@ type programResult struct {
 // runPrograms runs the exporter and the analyzer on each source.
 func runPrograms(t *testing.T, sources []string) []*programResult {
 	t.Helper()
-	dir, names := writePackages(t, sources)
+	dir, names := writeProgramPackages(t, sources)
 	results := make([]*programResult, len(sources))
 	index := make(map[string]int, len(names))
 	for i, name := range names {
@@ -101,20 +89,20 @@ func runPrograms(t *testing.T, sources []string) []*programResult {
 		index[name] = i
 	}
 
-	rec := &recorder{}
+	rec := &programRecorder{}
 	for _, r := range analysistest.Run(rec, dir, exportAnalyzer, names...) {
 		res := results[index[r.Action.Package.PkgPath]]
 		if r.Err != nil {
 			res.err = r.Err
 			continue
 		}
-		res.ir, _ = r.Result.(*irProgram)
+		res.ir, _ = r.Result.(*exportedProgram)
 	}
 	if p := rec.problems(); len(p) > 0 {
 		t.Fatalf("the exporter did not run: %s", strings.Join(p, "\n"))
 	}
 
-	rec = &recorder{}
+	rec = &programRecorder{}
 	for _, r := range analysistest.Run(rec, dir, zerologlintctx.Analyzer, names...) {
 		res := results[index[r.Action.Package.PkgPath]]
 		if r.Err != nil {
@@ -167,10 +155,10 @@ func askPrograms(t *testing.T, results []*programResult) {
 // the programs must have terminators that the analyzer is silent on and the
 // model is not, or the test no longer reaches that part of the analyzer.
 func TestProgramAgreesWithLean(t *testing.T) {
-	exportCatalog = leanCatalog(t)
+	setExportCatalog(t)
 	t.Run("without Ctx calls on events", func(t *testing.T) {
 		shapes := checkPrograms(t, 600, 7, genOptions{}, false)
-		requireFloors(t, shapes, map[string]int{
+		requireProgramFloors(t, shapes, map[string]int{
 			"programs": 600, "terminators": 2000,
 			"terminator yes": 400, "terminator neutral": 40, "terminator no": 1500,
 			"loop": 200, "phi": 250, "phi with a nil edge": 120, "phi with three edges": 120,
@@ -181,7 +169,7 @@ func TestProgramAgreesWithLean(t *testing.T) {
 	})
 	t.Run("through func literals", func(t *testing.T) {
 		shapes := checkPrograms(t, 1500, 17, genOptions{literals: true, oneTerminator: true}, false)
-		requireFloors(t, shapes, map[string]int{
+		requireProgramFloors(t, shapes, map[string]int{
 			"programs": 1500, "terminators": 1500,
 			"terminator yes": 300, "terminator neutral": 10, "terminator no": 800,
 			"loop": 500, "phi": 500, "func literal called": 1000, "func literal called twice": 600,
@@ -191,7 +179,7 @@ func TestProgramAgreesWithLean(t *testing.T) {
 	})
 	t.Run("through memory", func(t *testing.T) {
 		shapes := checkPrograms(t, 800, 23, genOptions{stores: true}, false)
-		requireFloors(t, shapes, map[string]int{
+		requireProgramFloors(t, shapes, map[string]int{
 			"programs": 800, "terminators": 2300,
 			"terminator yes": 600, "terminator neutral": 550, "terminator no": 1000,
 			"terminator read from memory":                       450,
@@ -221,7 +209,7 @@ func TestProgramAgreesWithLean(t *testing.T) {
 	})
 	t.Run("through closures", func(t *testing.T) {
 		shapes := checkPrograms(t, 800, 29, genOptions{closures: true}, false)
-		requireFloors(t, shapes, map[string]int{
+		requireProgramFloors(t, shapes, map[string]int{
 			"programs": 800, "terminators": 5000,
 			"closure called": 800, "closure called twice": 200, "two closures": 250,
 			"closure call in a loop": 110, "closure with a branch": 450, "closure with a loop": 250,
@@ -241,7 +229,7 @@ func TestProgramAgreesWithLean(t *testing.T) {
 	})
 	t.Run("with Ctx calls on events", func(t *testing.T) {
 		shapes := checkPrograms(t, 1000, 13, genOptions{ctxCalls: true}, true)
-		requireFloors(t, shapes, map[string]int{
+		requireProgramFloors(t, shapes, map[string]int{
 			"programs": 1000, "terminators": 2500,
 			"terminator yes": 500, "terminator no": 1500,
 			"loop": 300, "phi": 300, "phi with a nil edge": 150,
@@ -270,7 +258,7 @@ func checkPrograms(t *testing.T, programs int, seed uint64, opts genOptions, one
 			t.Errorf("the exporter refused a program: %v\n%s", res.err, res.source)
 			continue
 		}
-		countShapes(shapes, res)
+		countProgramShapes(shapes, res)
 		for i, v := range res.verdicts {
 			line := res.ir.TermLines[i]
 			silent := !res.reported[line]
@@ -280,7 +268,7 @@ func checkPrograms(t *testing.T, programs int, seed uint64, opts genOptions, one
 				shapes["silent where the trace of the chain is no"]++
 			default:
 				t.Errorf("line %d: the analyzer is silent: %v, but the Lean model says %s\n%s",
-					line, silent, v, numbered(res.source))
+					line, silent, v, numberedProgram(res.source))
 			}
 		}
 	}
@@ -288,9 +276,9 @@ func checkPrograms(t *testing.T, programs int, seed uint64, opts genOptions, one
 	return shapes
 }
 
-// requireFloors fails for each shape that fewer programs had than its floor:
-// a shape that is never generated is not tested.
-func requireFloors(t *testing.T, shapes, floors map[string]int) {
+// requireProgramFloors fails for each shape that fewer programs had than its
+// floor: a shape that is never generated is not tested.
+func requireProgramFloors(t *testing.T, shapes, floors map[string]int) {
 	t.Helper()
 	for name, min := range floors {
 		if shapes[name] < min {
@@ -299,8 +287,8 @@ func requireFloors(t *testing.T, shapes, floors map[string]int) {
 	}
 }
 
-// numbered prefixes each line of src with its number.
-func numbered(src string) string {
+// numberedProgram prefixes each line of src with its number.
+func numberedProgram(src string) string {
 	lines := strings.Split(src, "\n")
 	for i := range lines {
 		lines[i] = fmt.Sprintf("%3d  %s", i+1, lines[i])
@@ -308,17 +296,17 @@ func numbered(src string) string {
 	return strings.Join(lines, "\n")
 }
 
-// countShapes counts, for a floor, what a program has of each shape, once
-// per program for those of the program, and once per terminator for those.
-func countShapes(shapes map[string]int, res *programResult) {
+// countProgramShapes counts, for a floor, what a program has of each shape,
+// once per program for those of the program, and once per terminator for those.
+func countProgramShapes(shapes map[string]int, res *programResult) {
 	shapes["programs"]++
 	ir := res.ir
 	for _, v := range res.verdicts {
 		shapes["terminators"]++
 		shapes["terminator "+map[string]string{"yes": "yes", "neutral": "neutral", "no": "no"}[v]]++
 	}
-	memoryShapes(shapes, res)
-	closureShapes(shapes, res)
+	programMemoryShapes(shapes, res)
+	programClosureShapes(shapes, res)
 	has := map[string]bool{}
 	for _, op := range ir.Ops {
 		switch op.Op {
@@ -343,7 +331,7 @@ func countShapes(shapes map[string]int, res *programResult) {
 			}
 		}
 	}
-	if cyclic(len(ir.Blocks), func(b int) []int { return ir.Blocks[b].Succs }) {
+	if programCyclic(len(ir.Blocks), func(b int) []int { return ir.Blocks[b].Succs }) {
 		has["loop"] = true
 	}
 	deps := func(x int) []int {
@@ -359,11 +347,11 @@ func countShapes(shapes map[string]int, res *programResult) {
 			return nil
 		}
 	}
-	if cyclic(len(ir.Ops), deps) {
+	if programCyclic(len(ir.Ops), deps) {
 		has["phi that a loop feeds back"] = true
 	}
 	for x, op := range ir.Ops {
-		if op.Op != "litCall" || !reaches(x, x, deps) {
+		if op.Op != "litCall" || !programReaches(x, x, deps) {
 			continue
 		}
 		has["func literal call that a loop feeds back"] = true
@@ -386,8 +374,9 @@ func countShapes(shapes map[string]int, res *programResult) {
 	}
 }
 
-// reaches reports whether to can be got to from from, by one step or more.
-func reaches(from, to int, next func(int) []int) bool {
+// programReaches reports whether to can be got to from from, by one step or
+// more.
+func programReaches(from, to int, next func(int) []int) bool {
 	seen := map[int]bool{}
 	var visit func(int) bool
 	visit = func(x int) bool {
@@ -407,8 +396,8 @@ func reaches(from, to int, next func(int) []int) bool {
 	return visit(from)
 }
 
-// cyclic reports whether the graph of n nodes has a cycle.
-func cyclic(n int, next func(int) []int) bool {
+// programCyclic reports whether the graph of n nodes has a cycle.
+func programCyclic(n int, next func(int) []int) bool {
 	const visiting, done = 1, 2
 	state := make([]int, n)
 	var visit func(int) bool
@@ -430,12 +419,12 @@ func cyclic(n int, next func(int) []int) bool {
 	return false
 }
 
-// orCycleHeaderFirst and orCycleAfterLoop are one event, which has context on
-// every path, and which a func literal that returns it is called on twice: once
-// for another event that has none. The trace answers differently for the
-// terminator in the loop and for the one after it. See #408.
+// programOrCycleHeaderFirst and programOrCycleAfterLoop are one event, which
+// has context on every path, and which a func literal that returns it is called
+// on twice: once for another event that has none. The trace answers differently
+// for the terminator in the loop and for the one after it. See #408.
 const (
-	orCycleHeaderFirst = `package orcycle
+	programOrCycleHeaderFirst = `package orcycle
 
 import (
 	"context"
@@ -459,7 +448,7 @@ func f(ctx context.Context, w io.Writer, c0, c1, c2 bool, n int) {
 	}
 }
 `
-	orCycleAfterLoop = `package orcycle
+	programOrCycleAfterLoop = `package orcycle
 
 import (
 	"context"
@@ -485,13 +474,13 @@ func f(ctx context.Context, w io.Writer, c0, c1, c2 bool, n int) {
 `
 )
 
-// orderBoth and orderLoopOnly are the same loop with one terminator in it. The
-// analyzer is silent on it alone, as the model says. With another terminator
-// after the loop, which it traces first, it reports it: what it kept of the
-// loop's Phi when it traced the other one is a `no`, from the entry it had
-// there (#408).
+// programOrderBoth and programOrderLoopOnly are the same loop with one
+// terminator in it. The analyzer is silent on it alone, as the model says. With
+// another terminator after the loop, which it traces first, it reports it: what
+// it kept of the loop's Phi when it traced the other one is a `no`, from the
+// entry it had there (#408).
 const (
-	orderBoth = `package order
+	programOrderBoth = `package order
 
 import (
 	"context"
@@ -516,7 +505,7 @@ func f(ctx context.Context, w io.Writer, c0, c1, c2 bool, n int) {
 	e.Msg("m") // after
 }
 `
-	orderLoopOnly = `package order
+	programOrderLoopOnly = `package order
 
 import (
 	"context"
@@ -543,8 +532,8 @@ func f(ctx context.Context, w io.Writer, c0, c1, c2 bool, n int) {
 `
 )
 
-// lineOf is the line of src that has marker.
-func lineOf(t *testing.T, src, marker string) int {
+// programLineOf is the line of src that has marker.
+func programLineOf(t *testing.T, src, marker string) int {
 	t.Helper()
 	for i, l := range strings.Split(src, "\n") {
 		if strings.HasSuffix(l, marker) {
@@ -562,8 +551,8 @@ func lineOf(t *testing.T, src, marker string) int {
 // still differ from the analyzer here, or the gap is fixed and this row is
 // stale.
 func TestTraceOrderMattersToAnalyzer(t *testing.T) {
-	exportCatalog = leanCatalog(t)
-	results := runPrograms(t, []string{orderBoth, orderLoopOnly})
+	setExportCatalog(t)
+	results := runPrograms(t, []string{programOrderBoth, programOrderLoopOnly})
 	askPrograms(t, results)
 	for _, res := range results {
 		if res.err != nil {
@@ -580,7 +569,7 @@ func TestTraceOrderMattersToAnalyzer(t *testing.T) {
 		return ""
 	}
 	both, only := results[0], results[1]
-	loopBoth, loopOnly := lineOf(t, orderBoth, "// loop"), lineOf(t, orderLoopOnly, "// loop")
+	loopBoth, loopOnly := programLineOf(t, programOrderBoth, "// loop"), programLineOf(t, programOrderLoopOnly, "// loop")
 	if got := verdictAt(both, loopBoth); got != "yes" {
 		t.Errorf("the model says %s for the loop terminator, want yes", got)
 	}
@@ -588,10 +577,10 @@ func TestTraceOrderMattersToAnalyzer(t *testing.T) {
 		t.Errorf("the model says %s for the loop terminator alone, want yes", got)
 	}
 	if only.reported[loopOnly] {
-		t.Errorf("the analyzer reports the loop terminator alone, which the model says is yes\n%s", numbered(only.source))
+		t.Errorf("the analyzer reports the loop terminator alone, which the model says is yes\n%s", numberedProgram(only.source))
 	}
 	if !both.reported[loopBoth] {
-		t.Errorf("the analyzer is silent on the loop terminator that it traces second: the gap of #408 is gone, so delete this test and its row\n%s", numbered(both.source))
+		t.Errorf("the analyzer is silent on the loop terminator that it traces second: the gap of #408 is gone, so delete this test and its row\n%s", numberedProgram(both.source))
 	}
 }
 
@@ -602,8 +591,8 @@ func TestTraceOrderMattersToAnalyzer(t *testing.T) {
 // context on every path (Adequate.silent_sound is why the `yes` is true, and
 // Cycle.alt_cycle_entry_matters is the same graph in miniature).
 func TestOrCycleAgreesWithLean(t *testing.T) {
-	exportCatalog = leanCatalog(t)
-	results := runPrograms(t, []string{orCycleHeaderFirst, orCycleAfterLoop})
+	setExportCatalog(t)
+	results := runPrograms(t, []string{programOrCycleHeaderFirst, programOrCycleAfterLoop})
 	askPrograms(t, results)
 	for i, want := range []struct {
 		verdict  string
@@ -614,10 +603,10 @@ func TestOrCycleAgreesWithLean(t *testing.T) {
 			t.Fatalf("the exporter refused a program: %v\n%s", res.err, res.source)
 		}
 		if len(res.verdicts) != 1 || res.verdicts[0] != want.verdict {
-			t.Errorf("the Lean model says %v, want %s\n%s", res.verdicts, want.verdict, numbered(res.source))
+			t.Errorf("the Lean model says %v, want %s\n%s", res.verdicts, want.verdict, numberedProgram(res.source))
 		}
 		if got := res.reported[res.ir.TermLines[0]]; got != want.reported {
-			t.Errorf("the analyzer reports the terminator: %v, want %v\n%s", got, want.reported, numbered(res.source))
+			t.Errorf("the analyzer reports the terminator: %v, want %v\n%s", got, want.reported, numberedProgram(res.source))
 		}
 	}
 }

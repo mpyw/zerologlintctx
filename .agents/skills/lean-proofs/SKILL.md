@@ -15,7 +15,7 @@ The plan is the roadmap issue, mpyw/zerologlintctx#404. `proof/INVARIANTS.md` li
 | `./proof/verify.sh` | Builds, then checks that every file is imported and every theorem uses the standard axioms only. Rerun `./proof/theorems.sh` into `proof/Axioms.lean` below its header when a theorem is added |
 | `ZLC_LEAN_MODEL=$PWD/proof/.lake/build/bin/zlcmodel go test -tags leanmodel -count=1 ./...` | The differential tests. A missing binary fails them |
 | `./scripts/controls.sh` | Seeds one bug at a time, and requires a check to catch each |
-| `TestProgramAgreesWithLean` (root package) | Generates programs, reads their SSA into `Prog` (`lean_export_test.go`), and holds the analyzer to `Prog.verdictAt`. A shape that has no floor in `requireFloors` is not tested |
+| `TestProgramAgreesWithLean` (root package) | Generates programs, reads their SSA into `Prog` (`lean_export_test.go`), and holds the analyzer to `Prog.verdictAt`. A shape that has no floor in `requireProgramFloors` is not tested |
 
 ## Do not hide the risk in a hypothesis
 
@@ -84,9 +84,9 @@ A soundness theorem rests on two ports. Each port needs a differential test on g
 
 | Port | Compared with | Test |
 | --- | --- | --- |
-| The verdict merge | `verdict.go` | `TestVerdictMergeAgreesWithLean`, `internal/chain/lean_test.go` |
-| The trace without its memo | `traceMemo` | `TestTraceMemoAgreesWithLean` |
-| The trace state | `traceState` | `TestTraceStateAgreesWithLean` |
+| The verdict merge | `verdict.go` | `TestVerdictMergeAgreesWithLean`, `internal/chain/lean_verdict_test.go` |
+| The trace without its memo | `traceMemo` | `TestTraceMemoAgreesWithLean`, `internal/chain/lean_memo_test.go` |
+| The trace state | `traceState` | `TestTraceStateAgreesWithLean`, `internal/chain/lean_tracing_test.go` |
 | zerolog's effect on the context | `zerologapi.Classify`, on every function and method of zerolog | `TestLibraryModelAgreesWithLean`, `internal/zerologapi/lean_test.go` |
 | zerolog's effect on the context | zerolog, run on the same inputs | Not yet: the oracle of roadmap step 6. Until then, the port is tied to zerolog by reading, and by the `file:line` check |
 
