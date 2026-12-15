@@ -32,8 +32,9 @@ five call sites).
 `traceMemo` itself, which keeps a verdict found with a value taken as neutral
 for as long as that value's frame is on the stack, is not modelled here. This
 is the trace without the memo, which the memo must agree with.
-`TestTraceMemoAgreesWithLean` (`internal/chain/lean_test.go`) holds it to that
-on generated graphs, loops included, traced in two orders through one memo.
+`TestTraceMemoAgreesWithLean` (`internal/chain/lean_memo_test.go`) holds it
+to that on generated graphs, loops included, traced in two orders through one
+memo.
 `keepForever_wrong` shows that the memo needs the rule about frames.
 -/
 

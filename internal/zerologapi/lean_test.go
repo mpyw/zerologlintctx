@@ -1,5 +1,10 @@
 //go:build leanmodel
 
+// The test here holds zerologapi.go's Classify to the Lean port of zerolog,
+// so it joins the namespace of zerologapi_test.go, which tests the same.
+//
+//declscope:namespace zerologapi
+
 package zerologapi_test
 
 import (

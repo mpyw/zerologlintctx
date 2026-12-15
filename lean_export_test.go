@@ -1,18 +1,24 @@
 //go:build leanmodel
 
+//declscope:namespace export
+
 package zerologlintctx_test
 
 import (
+	"encoding/json"
 	"fmt"
 	"go/constant"
 	"go/token"
 	"go/types"
 	"reflect"
 	"strings"
+	"testing"
 
 	"golang.org/x/tools/go/analysis"
 	"golang.org/x/tools/go/analysis/passes/buildssa"
 	"golang.org/x/tools/go/ssa"
+
+	"github.com/mpyw/zerologlintctx/internal/leanmodel"
 )
 
 // The program the Lean model reads is proof/ZerologLintCtx/Prog.lean. This
@@ -21,8 +27,10 @@ import (
 // refuses, so that a program is never held to the model for a part of it that
 // the model does not have.
 
-// irOp is an instruction of the Lean model's Prog.
-type irOp struct {
+// exportedOp is an instruction of the Lean model's Prog.
+//
+//declscope:shared // the program tests and their memory shapes read the exported ops
+type exportedOp struct {
 	Op    string `json:"op"`
 	Entry int    `json:"entry"`
 	Recv  *int   `json:"recv"`
@@ -48,7 +56,7 @@ type irOp struct {
 	ClosureEntry int `json:"target"`
 }
 
-type irBlock struct {
+type exportedBlock struct {
 	Preds     []int `json:"preds"`
 	Phis      []int `json:"phis"`
 	Instrs    []int `json:"instrs"`
@@ -56,11 +64,13 @@ type irBlock struct {
 	InClosure bool  `json:"clo"`
 }
 
-// irProgram is a function as the Lean model reads it, with the receivers
+// exportedProgram is a function as the Lean model reads it, with the receivers
 // of its terminators and where each terminator is called.
-type irProgram struct {
-	Ops    []irOp    `json:"ops"`
-	Blocks []irBlock `json:"blocks"`
+//
+//declscope:shared // the program tests and their shapes read what the exporter gives
+type exportedProgram struct {
+	Ops    []exportedOp    `json:"ops"`
+	Blocks []exportedBlock `json:"blocks"`
 	// Made are the roots that make returns, which a read finds nothing for
 	// when no store reaches it.
 	Made      []int `json:"made"`
@@ -68,11 +78,12 @@ type irProgram struct {
 	TermLines []int `json:"-"`
 }
 
-// catalogKey names a function or method of zerolog as the Lean port does.
-type catalogKey struct{ pkg, recv, name string }
+// exportCatalogKey names a function or method of zerolog as the Lean port does.
+type exportCatalogKey struct{ pkg, recv, name string }
 
-// catalogEntry is what the Lean port says of an entry that the exporter needs.
-type catalogEntry struct {
+// exportCatalogEntry is what the Lean port says of an entry that the exporter
+// needs.
+type exportCatalogEntry struct {
 	index int
 	kind  string
 }
@@ -80,14 +91,14 @@ type catalogEntry struct {
 // exporter reads the SSA of one function, f of a generated package.
 type exporter struct {
 	fn      *ssa.Function
-	catalog map[catalogKey]catalogEntry
+	catalog map[exportCatalogKey]exportCatalogEntry
 	fset    *token.FileSet
 
 	// lits are the func literals that return their parameter, and the id of
 	// that parameter once a call of one has it.
 	lits map[*ssa.Function]*int
 
-	ops    []irOp
+	ops    []exportedOp
 	ids    map[ssa.Value]int
 	nils   []int // ids of the nil constants, which are defined at the top of the entry block
 	nilIDs map[*ssa.Const]int
@@ -103,15 +114,17 @@ type exporter struct {
 	offChain   map[ssa.Value]bool
 }
 
-var errUnsupported = fmt.Errorf("unsupported")
+var errExportUnsupported = fmt.Errorf("unsupported")
 
 // exportAnalyzer reads each function named f of a package, and has the
 // catalog set before it runs.
+//
+//declscope:shared // the program tests run it beside the analyzer
 var exportAnalyzer = &analysis.Analyzer{
 	Name:       "leanexport",
 	Doc:        "reads the SSA of a generated function into the Lean model's program",
 	Requires:   []*analysis.Analyzer{buildssa.Analyzer},
-	ResultType: reflect.TypeFor[*irProgram](),
+	ResultType: reflect.TypeFor[*exportedProgram](),
 	Run: func(pass *analysis.Pass) (any, error) {
 		ssaInfo := pass.ResultOf[buildssa.Analyzer].(*buildssa.SSA)
 		for _, fn := range ssaInfo.SrcFuncs {
@@ -130,18 +143,41 @@ var exportAnalyzer = &analysis.Analyzer{
 	},
 }
 
-// exportCatalog is the Lean port, by name. A test sets it before it runs the
-// exporter.
-var exportCatalog map[catalogKey]catalogEntry
+// exportCatalog is the Lean port, by name. A test sets it by setExportCatalog
+// before it runs the exporter.
+var exportCatalog map[exportCatalogKey]exportCatalogEntry
 
-func (e *exporter) export() (*irProgram, error) {
+// setExportCatalog sets exportCatalog to the port of zerolog that the Lean
+// model has.
+//
+//declscope:shared // each program test sets the catalog before it runs the exporter
+func setExportCatalog(t *testing.T) {
+	t.Helper()
+	answers := leanmodel.Ask(t, []map[string]any{{"fn": "catalog"}})
+	var entries []struct {
+		Pkg  string `json:"pkg"`
+		Recv string `json:"recv"`
+		Name string `json:"name"`
+		Kind string `json:"kind"`
+	}
+	if err := json.Unmarshal(answers[0], &entries); err != nil {
+		t.Fatal(err)
+	}
+	catalog := make(map[exportCatalogKey]exportCatalogEntry, len(entries))
+	for i, e := range entries {
+		catalog[exportCatalogKey{e.Pkg, e.Recv, e.Name}] = exportCatalogEntry{index: i, kind: e.Kind}
+	}
+	exportCatalog = catalog
+}
+
+func (e *exporter) export() (*exportedProgram, error) {
 	if err := e.scanLiterals(); err != nil {
 		return nil, err
 	}
 	for _, p := range e.fn.Params {
-		if isRootParam(p.Type()) {
+		if e.isRootParam(p.Type()) {
 			e.ids[p] = len(e.ops)
-			e.ops = append(e.ops, irOp{Op: "root", Edges: []int{}})
+			e.ops = append(e.ops, exportedOp{Op: "root", Edges: []int{}})
 		}
 	}
 	if err := e.assignAll(e.fn); err != nil {
@@ -155,11 +191,11 @@ func (e *exporter) export() (*irProgram, error) {
 			return nil, err
 		}
 	}
-	prog := &irProgram{Terms: []int{}, Made: []int{}}
+	prog := &exportedProgram{Terms: []int{}, Made: []int{}}
 	for _, fn := range e.funcs {
 		first := e.firstBlock[fn]
 		for _, b := range fn.Blocks {
-			blk := irBlock{Preds: []int{}, Phis: []int{}, Instrs: []int{}, Succs: []int{}, InClosure: fn != e.fn}
+			blk := exportedBlock{Preds: []int{}, Phis: []int{}, Instrs: []int{}, Succs: []int{}, InClosure: fn != e.fn}
 			for _, p := range b.Preds {
 				blk.Preds = append(blk.Preds, first+p.Index)
 			}
@@ -205,7 +241,7 @@ func (e *exporter) bindFreeVars() error {
 			case e.offChain[bound]:
 				e.offChain[fv] = true
 			default:
-				return fmt.Errorf("%w: variable %s that %s captures", errUnsupported, bound.Name(), g.Name())
+				return fmt.Errorf("%w: variable %s that %s captures", errExportUnsupported, bound.Name(), g.Name())
 			}
 		}
 	}
@@ -222,7 +258,7 @@ func (e *exporter) closureCalled(call *ssa.Call) (*ssa.Function, bool) {
 	return g, isClosure
 }
 
-func (e *exporter) emit(prog *irProgram, blk *irBlock, in ssa.Instruction) error {
+func (e *exporter) emit(prog *exportedProgram, blk *exportedBlock, in ssa.Instruction) error {
 	switch in := in.(type) {
 	case *ssa.Call:
 		if _, ok := e.closureCalled(in); ok {
@@ -261,7 +297,7 @@ func (e *exporter) emit(prog *irProgram, blk *irBlock, in ssa.Instruction) error
 		}
 		if ce.kind == "terminator" {
 			if recv == nil {
-				return fmt.Errorf("%w: terminator without a receiver", errUnsupported)
+				return fmt.Errorf("%w: terminator without a receiver", errExportUnsupported)
 			}
 			prog.Terms = append(prog.Terms, *recv)
 			prog.TermLines = append(prog.TermLines, e.fset.Position(in.Common().Pos()).Line)
@@ -274,7 +310,7 @@ func (e *exporter) emit(prog *irProgram, blk *irBlock, in ssa.Instruction) error
 	case *ssa.MakeClosure:
 		blk.Instrs = append(blk.Instrs, e.ids[in])
 	case *ssa.Phi:
-		if !isChainType(in.Type()) {
+		if !e.isChainType(in.Type()) {
 			return nil
 		}
 		id := e.ids[in]
@@ -288,14 +324,14 @@ func (e *exporter) emit(prog *irProgram, blk *irBlock, in ssa.Instruction) error
 		blk.Phis = append(blk.Phis, id)
 	case *ssa.Alloc:
 		if blk.InClosure && !e.offChain[in] {
-			return fmt.Errorf("%w: variable made in a closure", errUnsupported)
+			return fmt.Errorf("%w: variable made in a closure", errExportUnsupported)
 		}
 		if !e.offChain[in] {
 			blk.Instrs = append(blk.Instrs, e.ids[in])
 		}
 	case *ssa.MakeSlice:
 		if blk.InClosure {
-			return fmt.Errorf("%w: slice made in a closure", errUnsupported)
+			return fmt.Errorf("%w: slice made in a closure", errExportUnsupported)
 		}
 		blk.Instrs = append(blk.Instrs, e.ids[in])
 		prog.Made = append(prog.Made, e.ids[in])
@@ -321,7 +357,7 @@ func (e *exporter) emit(prog *irProgram, blk *irBlock, in ssa.Instruction) error
 			return nil
 		}
 		if blk.InClosure {
-			return fmt.Errorf("%w: store in a closure", errUnsupported)
+			return fmt.Errorf("%w: store in a closure", errExportUnsupported)
 		}
 		addr, err := e.address(in.Addr)
 		if err != nil {
@@ -349,10 +385,10 @@ func (e *exporter) emit(prog *irProgram, blk *irBlock, in ssa.Instruction) error
 	case *ssa.BinOp:
 		// The counter of a loop over an int.
 		if b, ok := in.X.Type().Underlying().(*types.Basic); !ok || b.Info()&types.IsInteger == 0 {
-			return fmt.Errorf("%w: instruction %s", errUnsupported, in)
+			return fmt.Errorf("%w: instruction %s", errExportUnsupported, in)
 		}
 	default:
-		return fmt.Errorf("%w: instruction %s", errUnsupported, in)
+		return fmt.Errorf("%w: instruction %s", errExportUnsupported, in)
 	}
 	return nil
 }
@@ -360,25 +396,25 @@ func (e *exporter) emit(prog *irProgram, blk *irBlock, in ssa.Instruction) error
 func (e *exporter) assign(in ssa.Instruction) error {
 	add := func(v ssa.Value, op string) {
 		e.ids[v] = len(e.ops)
-		e.ops = append(e.ops, irOp{Op: op, Edges: []int{}})
+		e.ops = append(e.ops, exportedOp{Op: op, Edges: []int{}})
 	}
 	switch in := in.(type) {
 	case *ssa.MakeClosure:
 		e.ids[in] = len(e.ops)
-		e.ops = append(e.ops, irOp{Op: "mkClosure", ClosureEntry: e.firstBlock[in.Fn.(*ssa.Function)], Edges: []int{}})
+		e.ops = append(e.ops, exportedOp{Op: "mkClosure", ClosureEntry: e.firstBlock[in.Fn.(*ssa.Function)], Edges: []int{}})
 	case *ssa.Call:
 		if g, ok := e.closureCalled(in); ok {
 			e.ids[in] = len(e.ops)
-			e.ops = append(e.ops, irOp{Op: "callFn", ClosureEntry: e.firstBlock[g], Edges: []int{}})
+			e.ops = append(e.ops, exportedOp{Op: "callFn", ClosureEntry: e.firstBlock[g], Edges: []int{}})
 			return nil
 		}
 		if lit := e.literalOf(in); lit != nil {
 			if *e.lits[lit] < 0 {
 				*e.lits[lit] = len(e.ops)
-				e.ops = append(e.ops, irOp{Op: "litParam", Edges: []int{}})
+				e.ops = append(e.ops, exportedOp{Op: "litParam", Edges: []int{}})
 			}
 			e.ids[in] = len(e.ops)
-			e.ops = append(e.ops, irOp{Op: "litCall", Param: *e.lits[lit], Edges: []int{}})
+			e.ops = append(e.ops, exportedOp{Op: "litCall", Param: *e.lits[lit], Edges: []int{}})
 			return nil
 		}
 		ce, ok, err := e.catalogOf(in)
@@ -388,28 +424,28 @@ func (e *exporter) assign(in ssa.Instruction) error {
 		if !ok {
 			return nil
 		}
-		if in.Call.StaticCallee().Signature.Recv() != nil && len(in.Call.Args) > 0 && isAddress(in.Call.Args[0]) {
+		if in.Call.StaticCallee().Signature.Recv() != nil && len(in.Call.Args) > 0 && e.isAddress(in.Call.Args[0]) {
 			e.recvLoads[in] = len(e.ops)
-			e.ops = append(e.ops, irOp{Op: "load", Edges: []int{}})
+			e.ops = append(e.ops, exportedOp{Op: "load", Edges: []int{}})
 		}
 		if ce.kind != "terminator" {
 			e.ids[in] = len(e.ops)
-			e.ops = append(e.ops, irOp{Op: "call", Entry: ce.index, Edges: []int{}})
+			e.ops = append(e.ops, exportedOp{Op: "call", Entry: ce.index, Edges: []int{}})
 		}
 	case *ssa.Phi:
-		if isChainType(in.Type()) {
+		if e.isChainType(in.Type()) {
 			add(in, "phi")
 		}
 	case *ssa.Alloc:
-		if !holdsChain(in.Type().(*types.Pointer).Elem()) {
+		if !e.holdsChain(in.Type().(*types.Pointer).Elem()) {
 			e.offChain[in] = true
 			return nil
 		}
 		add(in, "root")
 		e.ops[e.ids[in]].Known = true
 	case *ssa.MakeSlice:
-		if !holdsChain(in.Type().Underlying().(*types.Slice).Elem()) {
-			return fmt.Errorf("%w: slice %s", errUnsupported, in.Name())
+		if !e.holdsChain(in.Type().Underlying().(*types.Slice).Elem()) {
+			return fmt.Errorf("%w: slice %s", errExportUnsupported, in.Name())
 		}
 		add(in, "root")
 		e.ops[e.ids[in]].Known = true
@@ -421,28 +457,28 @@ func (e *exporter) assign(in ssa.Instruction) error {
 		if e.offChain[in.Addr] {
 			return nil
 		}
-		if !isChainType(in.Val.Type()) {
-			return fmt.Errorf("%w: store of %s", errUnsupported, in.Val.Type())
+		if !e.isChainType(in.Val.Type()) {
+			return fmt.Errorf("%w: store of %s", errExportUnsupported, in.Val.Type())
 		}
 		e.stores[in] = len(e.ops)
-		e.ops = append(e.ops, irOp{Op: "store", Edges: []int{}})
+		e.ops = append(e.ops, exportedOp{Op: "store", Edges: []int{}})
 	case *ssa.UnOp:
 		if e.offChain[in.X] {
 			return nil
 		}
-		if in.Op != token.MUL || !isChainType(in.Type()) {
-			return fmt.Errorf("%w: unary %s", errUnsupported, in)
+		if in.Op != token.MUL || !e.isChainType(in.Type()) {
+			return fmt.Errorf("%w: unary %s", errExportUnsupported, in)
 		}
 		add(in, "load")
 	}
 	return nil
 }
 
-func isCapturingClosure(g *ssa.Function) bool {
+func (e *exporter) isCapturingClosure(g *ssa.Function) bool {
 	return len(g.Params) == 0 && g.Signature.Results().Len() == 0 && len(g.FreeVars) > 0 && len(g.AnonFuncs) == 0
 }
 
-func returnsItsParameter(g *ssa.Function) bool {
+func (e *exporter) returnsItsParameter(g *ssa.Function) bool {
 	if len(g.Params) != 1 || len(g.FreeVars) != 0 || len(g.Blocks) != 1 || len(g.Blocks[0].Instrs) != 1 {
 		return false
 	}
@@ -457,15 +493,15 @@ func (e *exporter) scanLiterals() error {
 	e.firstBlock = map[*ssa.Function]int{e.fn: 0}
 	next := len(e.fn.Blocks)
 	for _, g := range e.fn.AnonFuncs {
-		if isCapturingClosure(g) {
+		if e.isCapturingClosure(g) {
 			e.closures[g] = nil
 			e.funcs = append(e.funcs, g)
 			e.firstBlock[g] = next
 			next += len(g.Blocks)
 			continue
 		}
-		if !returnsItsParameter(g) {
-			return fmt.Errorf("%w: func literal %s is neither one that returns its parameter nor a closure", errUnsupported, g.Name())
+		if !e.returnsItsParameter(g) {
+			return fmt.Errorf("%w: func literal %s is neither one that returns its parameter nor a closure", errExportUnsupported, g.Name())
 		}
 		id := -1
 		e.lits[g] = &id
@@ -475,19 +511,19 @@ func (e *exporter) scanLiterals() error {
 			if mc, isMake := in.(*ssa.MakeClosure); isMake {
 				g := mc.Fn.(*ssa.Function)
 				if made, isClosure := e.closures[g]; !isClosure || made != nil {
-					return fmt.Errorf("%w: closure of %s", errUnsupported, g.Name())
+					return fmt.Errorf("%w: closure of %s", errExportUnsupported, g.Name())
 				}
 				e.closures[g] = mc
 				calls := 0
 				for _, ref := range *mc.Referrers() {
 					call, isCall := ref.(*ssa.Call)
 					if !isCall || call.Call.Value != ssa.Value(mc) {
-						return fmt.Errorf("%w: closure %s is used but for a call", errUnsupported, mc.Fn.Name())
+						return fmt.Errorf("%w: closure %s is used but for a call", errExportUnsupported, mc.Fn.Name())
 					}
 					calls++
 				}
 				if calls == 0 {
-					return fmt.Errorf("%w: closure %s is never called", errUnsupported, mc.Fn.Name())
+					return fmt.Errorf("%w: closure %s is never called", errExportUnsupported, mc.Fn.Name())
 				}
 				continue
 			}
@@ -498,14 +534,14 @@ func (e *exporter) scanLiterals() error {
 				}
 				call, isCall := in.(*ssa.Call)
 				if !isCall || call.Call.Value != ssa.Value(g) {
-					return fmt.Errorf("%w: func literal %s is used but for a call", errUnsupported, g.Name())
+					return fmt.Errorf("%w: func literal %s is used but for a call", errExportUnsupported, g.Name())
 				}
 			}
 		}
 	}
 	for _, g := range e.funcs[1:] {
 		if e.closures[g] == nil {
-			return fmt.Errorf("%w: closure %s is not made where it is written", errUnsupported, g.Name())
+			return fmt.Errorf("%w: closure %s is not made where it is written", errExportUnsupported, g.Name())
 		}
 	}
 	return nil
@@ -522,14 +558,14 @@ func (e *exporter) literalOf(call *ssa.Call) *ssa.Function {
 
 // catalogOf finds the Lean port's entry for a call of zerolog. ok is false
 // for a call of anything else, which is allowed for a few functions only.
-func (e *exporter) catalogOf(call *ssa.Call) (catalogEntry, bool, error) {
+func (e *exporter) catalogOf(call *ssa.Call) (exportCatalogEntry, bool, error) {
 	callee := call.Call.StaticCallee()
 	if callee == nil {
-		return catalogEntry{}, false, fmt.Errorf("%w: dynamic call %s", errUnsupported, call)
+		return exportCatalogEntry{}, false, fmt.Errorf("%w: dynamic call %s", errExportUnsupported, call)
 	}
 	obj, ok := callee.Object().(*types.Func)
 	if !ok || obj.Pkg() == nil {
-		return catalogEntry{}, false, nil
+		return exportCatalogEntry{}, false, nil
 	}
 	var pkg string
 	switch obj.Pkg().Path() {
@@ -538,7 +574,7 @@ func (e *exporter) catalogOf(call *ssa.Call) (catalogEntry, bool, error) {
 	case "github.com/rs/zerolog/log":
 		pkg = "log"
 	default:
-		return catalogEntry{}, false, nil
+		return exportCatalogEntry{}, false, nil
 	}
 	recv := "none"
 	if r := obj.Type().(*types.Signature).Recv(); r != nil {
@@ -548,13 +584,13 @@ func (e *exporter) catalogOf(call *ssa.Call) (catalogEntry, bool, error) {
 		}
 		n, ok := t.(*types.Named)
 		if !ok {
-			return catalogEntry{}, false, fmt.Errorf("%w: receiver of %s", errUnsupported, obj.FullName())
+			return exportCatalogEntry{}, false, fmt.Errorf("%w: receiver of %s", errExportUnsupported, obj.FullName())
 		}
 		recv = strings.ToLower(n.Obj().Name())
 	}
-	ce, ok := e.catalog[catalogKey{pkg, recv, obj.Name()}]
+	ce, ok := e.catalog[exportCatalogKey{pkg, recv, obj.Name()}]
 	if !ok {
-		return catalogEntry{}, false, fmt.Errorf("%w: %s is not in the Lean port", errUnsupported, obj.FullName())
+		return exportCatalogEntry{}, false, fmt.Errorf("%w: %s is not in the Lean port", errExportUnsupported, obj.FullName())
 	}
 	return ce, true, nil
 }
@@ -566,7 +602,7 @@ func (e *exporter) allowedForeignCall(call *ssa.Call) error {
 	case "context.Background", "context.TODO":
 		return nil
 	}
-	return fmt.Errorf("%w: call of %s", errUnsupported, call.Call.StaticCallee())
+	return fmt.Errorf("%w: call of %s", errExportUnsupported, call.Call.StaticCallee())
 }
 
 // lastArgIsFreshContext reports whether a call is given context.Background()
@@ -596,7 +632,7 @@ func (e *exporter) receiverOf(call *ssa.Call) (*int, error) {
 		return nil, nil
 	}
 	if len(call.Call.Args) == 0 {
-		return nil, fmt.Errorf("%w: method call without a receiver", errUnsupported)
+		return nil, fmt.Errorf("%w: method call without a receiver", errExportUnsupported)
 	}
 	if load, ok := e.recvLoads[call]; ok {
 		return &load, nil
@@ -613,12 +649,12 @@ func (e *exporter) resolve(v ssa.Value) (int, error) {
 	case *ssa.Call, *ssa.Phi, *ssa.UnOp:
 		id, ok := e.ids[v]
 		if !ok {
-			return 0, fmt.Errorf("%w: %s is not in the model", errUnsupported, v.Name())
+			return 0, fmt.Errorf("%w: %s is not in the model", errExportUnsupported, v.Name())
 		}
 		return id, nil
 	case *ssa.Const:
 		if !v.IsNil() {
-			return 0, fmt.Errorf("%w: constant %s", errUnsupported, v)
+			return 0, fmt.Errorf("%w: constant %s", errExportUnsupported, v)
 		}
 		if id, ok := e.nilIDs[v]; ok {
 			return id, nil
@@ -626,10 +662,10 @@ func (e *exporter) resolve(v ssa.Value) (int, error) {
 		id := len(e.ops)
 		e.nilIDs[v] = id
 		e.nils = append(e.nils, id)
-		e.ops = append(e.ops, irOp{Op: "nil", Edges: []int{}})
+		e.ops = append(e.ops, exportedOp{Op: "nil", Edges: []int{}})
 		return id, nil
 	}
-	return 0, fmt.Errorf("%w: value %s (%T)", errUnsupported, v.Name(), v)
+	return 0, fmt.Errorf("%w: value %s (%T)", errExportUnsupported, v.Name(), v)
 }
 
 func (e *exporter) address(v ssa.Value) (int, error) {
@@ -639,10 +675,10 @@ func (e *exporter) address(v ssa.Value) (int, error) {
 			return id, nil
 		}
 	}
-	return 0, fmt.Errorf("%w: address %s", errUnsupported, v.Name())
+	return 0, fmt.Errorf("%w: address %s", errExportUnsupported, v.Name())
 }
 
-func isAddress(v ssa.Value) bool {
+func (e *exporter) isAddress(v ssa.Value) bool {
 	switch v.(type) {
 	case *ssa.Alloc, *ssa.FieldAddr, *ssa.IndexAddr, *ssa.FreeVar:
 		return true
@@ -650,7 +686,7 @@ func isAddress(v ssa.Value) bool {
 	return false
 }
 
-func (e *exporter) setIndex(op *irOp, index ssa.Value) error {
+func (e *exporter) setIndex(op *exportedOp, index ssa.Value) error {
 	switch idx := index.(type) {
 	case *ssa.Const:
 		if idx.Value == nil || idx.Value.Kind() != constant.Int {
@@ -667,16 +703,16 @@ func (e *exporter) setIndex(op *irOp, index ssa.Value) error {
 		op.Ix, op.N = "once", n
 		return nil
 	case *ssa.Phi:
-		if !inLoop(idx.Block()) {
+		if !e.inLoop(idx.Block()) {
 			break
 		}
 		op.Ix = "many"
 		return nil
 	}
-	return fmt.Errorf("%w: index %s", errUnsupported, index.Name())
+	return fmt.Errorf("%w: index %s", errExportUnsupported, index.Name())
 }
 
-func inLoop(b *ssa.BasicBlock) bool {
+func (e *exporter) inLoop(b *ssa.BasicBlock) bool {
 	seen := map[*ssa.BasicBlock]bool{}
 	var visit func(*ssa.BasicBlock) bool
 	visit = func(x *ssa.BasicBlock) bool {
@@ -696,33 +732,33 @@ func inLoop(b *ssa.BasicBlock) bool {
 	return visit(b)
 }
 
-func holdsChain(t types.Type) bool {
-	if isChainType(t) {
+func (e *exporter) holdsChain(t types.Type) bool {
+	if e.isChainType(t) {
 		return true
 	}
 	switch u := t.Underlying().(type) {
 	case *types.Struct:
 		for f := range u.Fields() {
-			if holdsChain(f.Type()) {
+			if e.holdsChain(f.Type()) {
 				return true
 			}
 		}
 	case *types.Array:
-		return holdsChain(u.Elem())
+		return e.holdsChain(u.Elem())
 	case *types.Slice:
-		return holdsChain(u.Elem())
+		return e.holdsChain(u.Elem())
 	}
 	return false
 }
 
-func isRootParam(t types.Type) bool {
+func (e *exporter) isRootParam(t types.Type) bool {
 	p, ok := t.(*types.Pointer)
-	return ok && !isChainType(t) && holdsChain(p.Elem())
+	return ok && !e.isChainType(t) && e.holdsChain(p.Elem())
 }
 
 // isChainType reports whether t is a type of the chain: *Event, Logger,
 // *Logger or Context of zerolog.
-func isChainType(t types.Type) bool {
+func (e *exporter) isChainType(t types.Type) bool {
 	if p, ok := t.(*types.Pointer); ok {
 		t = p.Elem()
 	}
