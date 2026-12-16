@@ -89,7 +89,8 @@ jobs:
 
   # The proofs and the checks that tie them to the Go code run as parallel
   # jobs, since each needs only the Lean model, which builds in under a
-  # minute. The controls edit files in place, so they need a checkout of
+  # minute. The controls seed bugs in Go files through -overlay, several
+  # at once, but edit the Lean files in place, so they need a checkout of
   # their own, which a job is.
   proof:
     name: ${{ matrix.name }}
