@@ -17,8 +17,8 @@ The trace of `Tracer.lean` reads the chain of the receiver, which has no
 `Ctx` call here. The analyzer then looks for the calls that run on the event
 in place (`eventCtxSetInPlace`, `internal/chain/event.go:265`). This file is
 that walk, as the analyzer does it, for a program of nil events, calls and
-Phis: no memory, no closures, no func literals. `TestProgramAgreesWithLean`
-("Ctx in place") holds the analyzer to `Prog.silentAt` both ways.
+Phis: no memory, no closures, no func literals. `TestCtxInPlaceAgreesWithLean`
+holds the analyzer to `Prog.silentAt` both ways.
 
 An event is known by its origin, the call that makes it (`eventOrigin`). For
 each origin that the receiver can be, the walk goes back from the terminator

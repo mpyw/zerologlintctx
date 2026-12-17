@@ -32,8 +32,9 @@ var programInPlaceOrigins = []string{
 }
 
 // programInPlaceGen writes the Go source of a function whose events are made once,
-// outside loops, held by more than one variable, and given a context in place
-// by Ctx calls whose result is not used, in branches and loops. It draws each
+// outside loops, held by more than one variable, some of which start nil, and
+// given a context in place by Ctx calls whose result is not used, in branches
+// and loops. It draws each
 // choice from t, so that rapid shrinks a failing function to a small one: the
 // first of each choice is the simplest.
 type programInPlaceGen struct {
@@ -72,7 +73,7 @@ func (g *programInPlaceGen) block(depth int, inLoop bool) {
 // programInPlaceStatements are the kinds of statement, some more than once to draw
 // them more often. Those that nest come last, so that rapid shrinks to a flat
 // function.
-var programInPlaceStatements = []int{0, 0, 1, 1, 2, 3, 4, 5, 6, 6, 7, 7, 8}
+var programInPlaceStatements = []int{0, 0, 1, 1, 2, 3, 4, 5, 6, 6, 9, 7, 7, 8}
 
 func (g *programInPlaceGen) statement(depth int, inLoop bool) {
 	kinds := programInPlaceStatements
@@ -98,6 +99,15 @@ func (g *programInPlaceGen) statement(depth int, inLoop bool) {
 			return
 		}
 		g.line("%s = %s", g.event(), g.origin())
+	case 9:
+		// An event that gets its context in a branch, and another
+		// variable that holds it only there, and nil or another event
+		// on the other path: the walk must drop that edge.
+		g.line("if %s {", g.cond())
+		v := g.event()
+		g.line("\t%s.Ctx(ctx)", v)
+		g.line("\t%s = %s", g.event(), v)
+		g.line("}")
 	case 7:
 		g.line("if %s {", g.cond())
 		g.indent++
@@ -134,7 +144,11 @@ func inPlaceProgram(name string) *rapid.Generator[string] {
 			g.vars = append(g.vars, fmt.Sprintf("o%d", i))
 		}
 		for i := range rapid.IntRange(1, 3).Draw(t, "aliases") {
-			g.line("e%d := o%d", i, rapid.IntRange(0, origins-1).Draw(t, "alias of"))
+			if rapid.Bool().Draw(t, "nil alias") {
+				g.line("var e%d *zerolog.Event", i)
+			} else {
+				g.line("e%d := o%d", i, rapid.IntRange(0, origins-1).Draw(t, "alias of"))
+			}
 			g.vars = append(g.vars, fmt.Sprintf("e%d", i))
 		}
 		for _, v := range g.vars {
@@ -258,7 +272,9 @@ func TestCtxInPlaceAgreesWithLean(t *testing.T) {
 	if shapes["programs"] < 100 {
 		t.Fatalf("%d programs, want at least 100", shapes["programs"])
 	}
-	// About half of what 100 cases of rapid give. A path that gets to the
+	// About half of what 100 cases of rapid give. A guard that drops an edge
+	// changes the answer only for a walk that is silent with it, so the nil
+	// edge, which nothing else drops, has a floor of its own there. A path that gets to the
 	// entry of the function does not carry the event, so the walk ends good
 	// there (atEntry), but a path back from a terminator takes the edge of
 	// the event at each Phi it passes, so it gets to where the event is made
@@ -273,6 +289,7 @@ func TestCtxInPlaceAgreesWithLean(t *testing.T) {
 		"walk met origin in a chain with context":     0.02,
 		"walk met fresh call in a chain with context": 0.07,
 		"walk met nil edge":                           0.01,
+		"walk met nil edge, silent":                   0.005,
 		"walk met edge of another event":              0.015,
 		"walk met edge with context of its own":       0.01,
 	} {

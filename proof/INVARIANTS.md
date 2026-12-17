@@ -71,7 +71,9 @@ loop. A Logger that a variable holds is read the same way: a load, just before
 the call that has a pointer receiver. With `Event.Ctx` calls it holds one way
 only: the trace being `yes` must silence the analyzer, which also looks for a
 `Ctx` call that changes the event in place, and may find context that the
-trace does not.
+trace does not. Where the model of that search reads the program, the group
+holds it both ways, and `TestCtxInPlaceAgreesWithLean` does on programs made
+for it (the next section).
 
 ### What a read of memory sees
 
@@ -184,68 +186,82 @@ of the tracer. `alt_cycle_entry_matters` shows what it costs when it fails.
   from the returns after the `defer` (`walkDeferred`), and for the rest it
   counts every store after the closure is made (`walkEscape`). Each waits for
   a model of its own.
-* `Ctx` calls that change an event in place (`event.go`, `eventCtxSetInPlace`).
-  They need events that have an identity, a heap where one event is held by
-  two variables, which `Prog` does not have. What the next slice has to carry:
-  * A value of `Prog` is a snapshot of what the chain gave. It is right for an
-    event only while no `Ctx` call given a fresh context runs on it in place:
-    `e1 := e0.Ctx(ctx); e1.Ctx(context.Background()); e2 := e1.Str()` gives
-    `e2` the snapshot with context, and the event has none. That is why
-    `eventCtxSetInPlace` skips its walk only when the chain has context and
-    the function has no fresh `Ctx` call. `silent_sound` is about the trace,
-    which is one condition of the analyzer's answer, not the whole of it.
-    Without an `Event.Ctx` call in the function the answer is the trace, so the
-    claim above is the whole answer for every program that the exporter gives
-    now: none of them has one but the "with Ctx calls on events" group, which
-    is held one way only.
-  * The model has two parts. The first is the walk, as the analyzer does it, for
-    a program of `nilConst`, `call`, `phi` and a new `Op.term` (the point of a
-    terminator, which `Prog` has only as the id of its receiver). The Go test
-    holds the analyzer to it both ways. The walk is per source: `sourcesOf` and
-    `expand` (a Phi has the sources of its edges but nil, a method that returns
-    its event has those of its receiver), `ctxCallOn` (`counts`, `freshOn`,
-    `freshOnCarried`), `edgeCarries` and `isOther` (a Phi edge that is nil,
-    another event, or has context of its own ends the path), `ctxRunsBefore`
-    when the chain has no context and `freshCtxLastBefore` when it has, and the
-    entry check. The second part is the claim: a run with a heap, and a theorem
-    that a silent answer is right, under the hypotheses below.
-  * The run is `p.step` with a ghost: the origin of each value and the context
-    state of each origin (`St` and a ghost, stepped together, so that
-    `silent_sound` applies to the `St` half). The invariant, by induction on the
-    run, is that when the walk from the terminator is good at a point for a
-    value of origin `a`, the state of `a` at that point has context. An event
-    made once (an origin on no cycle of the blocks) needs no more identity than
-    its instruction. An origin in a loop needs the runs of `eventRuns`, which
-    is left out.
-  * The claim needs hypotheses, and each is a program on which the analyzer is
-    silent and a run has no context, which a theorem must show. Run on the
-    analyzer at 0b6aba7:
-    * One source for each counting call, and a receiver that is never nil
-      (#416). `var e *Event; if c { e = o }; e.Ctx(ctx); o.Msg("x")` is silent,
-      and `Event.Ctx` on nil writes nothing (zerolog `event.go:499`). The same
-      call in a loop, `for range n { e.Msg("x"); e.Ctx(ctx); e = o }`, is
-      silent. A call on a Phi of two events counts for both of them, so
-      `if c1 { e = a } else { e = b }; e.Ctx(ctx); if c2 { r = a } else { r = b };
-      r.Msg("x")` is silent, and a fresh call on such a Phi is skipped
-      (`freshOn` wants one source).
-    * No fresh `Ctx` call before a Phi edge that has context in its own chain
-      (#414).
-  * What the exporter and the generator must do: `Ctx` calls with their result
-    unused are `call` ops already, and `Terms` holds receivers, so `Op.term`
-    changes `Prog.lean`, the exporter's `emit` and `Main.lean`. The exporter has
-    no event parameter (`resolve` refuses a `Parameter`), so the entry check
-    (a source the function does not make) has no program until it has. A
-    program with an origin in a loop, or with memory, closures or func literals
-    next to a `Ctx` call, is refused. The generator needs a mode of its own:
-    the origins made once outside loops, `Ctx` calls with their result unused,
-    aliases made by chain calls, and branches and loops around them, with a
-    floor for each guard of the walk.
+* `Ctx` calls in place, past what the section below covers: an origin in a
+  loop, the entry check, memory, closures and func literals next to a `Ctx`
+  call. See "Not modeled yet" there.
 * Dead-edge pruning (`LiveEdgeValues`) and the frame-scoped memo, which the
   model reads as the trace of `Cycle.lean`, without a memo.
 * The guards of what is not modeled here, and of dead-edge pruning (roadmap
   step 5). Each waits for its model.
-* The chain statement. It needs a `Ctx` call in place, and the hypothesis that
-  each call before it returned. Roadmap step 4 is not done until it is.
+* The chain statement. It needs the hypothesis that each call before it
+  returned. Roadmap step 4 is not done until it is.
+
+## A silent answer for `Ctx` in place (`InPlace.lean`, `InPlaceGhost.lean`, `InPlaceInv.lean`, `InPlaceSound.lean`, `InPlaceCosts.lean`, `internal/chain/event.go`)
+
+`Event.Ctx` sets the context of the event it runs on, and returns that event
+(zerolog `event.go:499-504`). A call whose result is not used gives the event
+context too. When the chain of a terminator's receiver has none, the analyzer
+looks for such calls (`eventCtxSetInPlace`, `event.go:265`).
+
+`InPlace.lean` is that walk, as the analyzer does it, for a program of nil
+events, calls and Phis (`Prog.silentAt`). A terminator is a `call` op of its
+catalog entry. The run is `Prog.step` with a ghost beside it (`GReach`): the
+event each value is, the state of each event, which `Ctx` calls change in
+place, and whether a `Ctx` call given a fresh context has run on it. A
+terminator logs the state of its event, not the snapshot its value holds
+(`Ghost.logged`).
+
+| Claim | Theorem | Go check |
+| --- | --- | --- |
+| The ghost agrees with the program: the event a value is is one of its sources, or the value may be nil. While no fresh `Ctx` call has run on an event, a snapshot with context means the event has it | `GInv`, kept by `GReach.ginv` | |
+| At a point that the walk gets to with a value whose event is the origin `a`, `a` has context, or the chain has it and no fresh `Ctx` call has run on `a` | `FwdInv`, kept by `GReach.fwd` | |
+| **A silent answer for `Ctx` in place is right**: when `Prog.silentAt` holds for a terminator, every run that gets to it logs an event with context, or a nil event | `inPlace_sound` | `TestCtxInPlaceAgreesWithLean`, both ways |
+| The hypotheses do not leave out every program that needs the walk | `inPlace_sound_applies` | |
+
+`inPlace_sound` asks for a program with no loop, each value defined once
+(`Prog.wfPlace`), and three hypotheses on each event the receiver can be
+(`Prog.inPlaceHyp`). For each, `InPlaceCosts.lean` has a program that meets
+the rest, on which the analyzer is silent, and a run that logs an event with
+no context.
+
+| Hypothesis | Without it | Theorem | Issue |
+| --- | --- | --- | --- |
+| A `Ctx` call that can run on the event runs on it alone, and never on nil (`hypCtxAlone`) | `var e *Event; if c { e = o }; e.Ctx(ctx); o.Msg("x")` is silent, and a call on a Phi of two events counts for both | `inPlace_ctxAlone_needed_nil`, `inPlace_ctxAlone_needed_two` | #416 |
+| A fresh `Ctx` call that can run on the event runs on it alone (`hypFreshAlone`) | `o.Ctx(ctx); e.Ctx(context.Background()); o.Msg("x")`, with `e` a Phi of `o` and another event, is silent | `inPlace_freshAlone_needed` | #416 |
+| A Phi edge that can be the event and has context of its own has no fresh `Ctx` call on the event (`hypFreshEdge`) | The walk ends the path at the edge, before the fresh call | `inPlace_freshEdge_needed` | #414 |
+| No loop (`Prog.wfPlace`) | A Phi edge from the iteration before drops a path that the receiver does not take | `inPlace_loop_needed` | #423 |
+
+Each guard of the walk has a control. No guard needs a Lean counterexample:
+the differential test reaches each one.
+
+| Guard | Control |
+| --- | --- |
+| Without context in the chain, a path that gets to where the event is made fails the walk (`event.go:670`) | "a path that gets to where the event is made needs no Ctx call" |
+| A fresh `Ctx` call on the event ends the walk (`event.go:663`) | "a Ctx call given a fresh context in place is passed over" |
+| With context in the chain, the walk is skipped only when the function has no fresh `Ctx` call (`event.go:267`) | "a chain that has context keeps it past a fresh Ctx call in place" |
+| A nil Phi edge does not carry the event (`event.go:1034`) | "a nil edge of a Phi carries the event" |
+| An edge of another event does not carry it (`event.go:1066`) | "an edge of another event carries the event" |
+| An edge with context of its own does not carry it (`event.go:1066`) | "an edge with context of its own carries the event" |
+| A `Ctx` call on more than one event counts only when each is one the receiver can be (`event.go:586`) | "a Ctx call in place counts for every event it can run on" |
+
+`TestCtxInPlaceAgreesWithLean` generates functions with `pgregory.net/rapid`:
+events made once, outside loops, held by aliases and chain calls, some
+variables nil at first, and `Ctx` calls with their result unused, in branches
+and loops. The exporter refuses a function with a `Ctx` call next to anything
+the model does not have (`outsideInPlace`), and the test fails on one. Each
+guard has a floor: a share of the terminators whose walk meets it
+(`Prog.inPlaceMet`). A guard that drops an edge changes the answer only for a
+walk that is silent with it, so the nil edge has a floor there too.
+
+### Not modeled yet
+
+* An origin in a loop. It needs the runs of `eventRuns`, and the exporter
+  refuses it.
+* The entry check, a source the function does not make. The exporter has no
+  event parameter (`resolve` refuses a `Parameter`).
+* Memory, closures and func literals next to a `Ctx` call. The exporter
+  refuses them.
+* The chain statement, and the closure forms that #413 left out.
 
 ## The trace state (`ZerologLintCtx/State.lean`, `internal/chain/tracing.go`)
 

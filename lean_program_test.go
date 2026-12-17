@@ -154,6 +154,8 @@ func askPrograms(t *testing.T, results []*programResult) {
 // nothing. So the trace being yes must still make the analyzer silent, and
 // the programs must have terminators that the analyzer is silent on and the
 // model is not, or the test no longer reaches that part of the analyzer.
+// Where the model of that search reads the program (Prog.silentAt), the
+// analyzer is held to it both ways.
 func TestProgramAgreesWithLean(t *testing.T) {
 	setExportCatalog(t)
 	t.Run("without Ctx calls on events", func(t *testing.T) {
@@ -235,6 +237,7 @@ func TestProgramAgreesWithLean(t *testing.T) {
 			"loop": 300, "phi": 300, "phi with a nil edge": 150,
 			"Event.Ctx": 350, "Event.Ctx with a fresh context": 200,
 			"silent where the trace of the chain is no": 8,
+			"terminator held both ways by the walk":     400,
 		})
 	})
 }
@@ -272,8 +275,46 @@ func checkPrograms(t *testing.T, programs int, seed uint64, opts genOptions, one
 			}
 		}
 	}
+	if oneWay {
+		checkProgramsWalk(t, results, shapes)
+	}
 	t.Logf("shapes: %v", shapes)
 	return shapes
+}
+
+// checkProgramsWalk holds the analyzer to the Lean model of its walk for Ctx
+// in place (Prog.silentAt), both ways, on each program that the model reads:
+// one with no memory, closure or func literal next to a Ctx call, and no event
+// made in a loop.
+func checkProgramsWalk(t *testing.T, results []*programResult, shapes map[string]int) {
+	t.Helper()
+	var requests []map[string]any
+	var asked []*programResult
+	for _, res := range results {
+		if res.ir == nil || res.ir.OutsideInPlace != "" {
+			continue
+		}
+		asked = append(asked, res)
+		requests = append(requests, map[string]any{
+			"fn": "inPlace", "ops": res.ir.Ops, "blocks": res.ir.Blocks, "made": res.ir.Made,
+			"terms": res.ir.TermCalls,
+		})
+	}
+	answers := leanmodel.Ask(t, requests)
+	for i, res := range asked {
+		var got []programInPlaceAnswer
+		if err := json.Unmarshal(answers[i], &got); err != nil {
+			t.Fatal(err)
+		}
+		for k, a := range got {
+			line := res.ir.TermLines[k]
+			if silent := !res.reported[line]; silent != a.Silent {
+				t.Errorf("line %d: the analyzer is silent: %v, but the Lean model of Ctx in place says silent: %v\n%s",
+					line, silent, a.Silent, numberedProgram(res.source))
+			}
+			shapes["terminator held both ways by the walk"]++
+		}
+	}
 }
 
 // requireProgramFloors fails for each shape that fewer programs had than its
