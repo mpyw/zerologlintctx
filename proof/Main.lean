@@ -163,6 +163,56 @@ def progOf (j : Json) : Except String Prog := do
   unless p.wf do throw "the program is not well formed"
   return p
 
+/-- What the walks for the terminator `t` met, by name: each way a path ends
+or is dropped, on the paths the walks take. The test requires each name on
+enough terminators, so that a guard of the walk no program reaches is not
+left untested. -/
+def ZerologLintCtx.Prog.inPlaceMet (p : Prog) (t : Nat) : List String :=
+  match p.termRecv t, p.pointOf t with
+  | some r, some (bt, it) =>
+    let inChain := p.verdictAt r == .yes
+    let calls := p.ctxCalls
+    if calls.isEmpty || (inChain && !calls.any fun x => (p.ctxCallOf x).any (·.2)) then []
+    else
+      let hasCtx := p.hasCtxTable
+      let met := (p.sources r).flatMap fun a =>
+        let w : WalkFor := ⟨r, a, inChain, hasCtx⟩
+        let items := (bt, it, r) :: (p.walkSet w bt it).map fun bc => (bc.1, p.blockLen bc.1, bc.2)
+        items.flatMap fun (b, k, c) =>
+          match p.blocks[b]? with
+          | none => []
+          | some blk =>
+            let ends := (List.range k).filterMap fun m =>
+              match blk.instrs[m]? with
+              | none => none
+              | some x =>
+                if (List.range k).all fun m' => decide (m' ≤ m) || (blk.instrs[m']?).all fun y => p.visit w c y == .on then
+                  match p.ctxCallOn w x c with
+                  | .set => some "set"
+                  | .fresh =>
+                    if p.sources ((p.ctxCallOf x).map (·.1) |>.getD x) == [a] then some "fresh"
+                    else some "fresh on the carried Phi"
+                  | .none => if x = a then some (if inChain then "origin in a chain with context" else "origin") else none
+                else none
+            let edges := if p.scanDown w c blk.instrs k != .on then [] else
+              if blk.preds.isEmpty then ["entry"] else
+              (List.range blk.preds.length).flatMap fun j =>
+                blk.phis.filterMap fun φ =>
+                  if !(p.evReach c).contains φ then none else
+                  match p.ops[φ]? with
+                  | some (.phi edges) =>
+                    match edges[j]? with
+                    | some e =>
+                      if p.isNil e then some "nil edge"
+                      else if p.isOther w e then
+                        if hasCtx e then some "edge with context of its own" else some "edge of another event"
+                      else none
+                    | none => none
+                  | _ => none
+            ends ++ edges
+      (if inChain then ["fresh call in a chain with context"] else []) ++ met.eraseDups
+  | _, _ => []
+
 def call (j : Json) : Except String Json := do
   let fn ← j.getObjValAs? String "fn"
   match fn with
@@ -190,6 +240,13 @@ def call (j : Json) : Except String Json := do
     let p ← progOf j
     let terms ← j.getObjValAs? (List Nat) "terms"
     return toJson (terms.map fun x => verdictName (p.verdictAt x))
+  | "inPlace" =>
+    -- the analyzer's answer for each terminator, by the id of its call, and
+    -- what its walks met, for the floors of the test
+    let p ← progOf j
+    let terms ← j.getObjValAs? (List Nat) "terms"
+    return toJson (terms.map fun t => Json.mkObj
+      [("silent", toJson (p.silentAt t)), ("met", toJson (p.inPlaceMet t))])
   | "catalog" => return Json.arr (catalog.map entryJson).toArray
   | other => throw s!"unknown fn {other}"
 

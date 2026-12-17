@@ -1,0 +1,332 @@
+import ZerologLintCtx.Tracer
+
+/-!
+# A `Ctx` call that changes an event in place: the walk of the analyzer
+
+`Event.Ctx` sets the context of the event it runs on, and returns that same
+event (zerolog `event.go:499-504`). A call whose result is not used still
+gives the event a context:
+
+```go
+e := logger.Info()
+e.Ctx(ctx)              // sets the context of e
+e.Str("k", "v").Msg("x")
+```
+
+The trace of `Tracer.lean` reads the chain of the receiver, which has no
+`Ctx` call here. The analyzer then looks for the calls that run on the event
+in place (`eventCtxSetInPlace`, `internal/chain/event.go:265`). This file is
+that walk, as the analyzer does it, for a program of nil events, calls and
+Phis: no memory, no closures, no func literals. `TestCtxInPlaceAgreesWithLean`
+holds the analyzer to `Prog.silentAt` both ways.
+
+An event is known by its origin, the call that makes it (`eventOrigin`). For
+each origin that the receiver can be, the walk goes back from the terminator
+over every path that carries it:
+
+* Without context in the chain, every path must pass a `Ctx` call that counts
+  for the origin before the origin is made (`ctxRunsBefore`, `event.go:650`).
+* With context in the chain, no path may end at a `Ctx` call given a fresh
+  context (`freshCtxLastBefore`, `event.go:710`).
+
+A path that takes a Phi edge that is nil, or that is another event, or that has
+context of its own, does not carry the origin (`edgeCarries`, `isOther`).
+
+`InPlaceSound.lean` proves what a silent answer is worth, and under which
+hypotheses.
+-/
+
+namespace ZerologLintCtx
+
+open Verdict
+
+/-! ## The events a value can be -/
+
+/-- The receiver of `x`, when `x` is a call of a method of `Event` that
+`Classify` says returns the event it runs on (`returnsSameEvent`,
+`callee.go:59`). `stepOf` and `eventOrigin` follow such a call back to its
+receiver (`event.go:43`, `:1494`). -/
+def Prog.sameRecv (p : Prog) (x : Nat) : Option Nat :=
+  match p.ops[x]? with
+  | some (.call ei (some r) _) =>
+    match catalog[ei]? with
+    | some e => if e.expected.recv = .event ∧ e.expected.sameAsRecv = true then some r else none
+    | none => none
+  | _ => none
+
+/-- `x` is the nil event. -/
+def Prog.isNil (p : Prog) (x : Nat) : Bool := p.ops[x]? == some .nilConst
+
+/-- One step back from `v`, as `stepOf` takes it (`event.go:1494`): the
+receiver of a method that returns it, or each edge of a Phi but nil. -/
+def Prog.evNext (p : Prog) (v : Nat) : List Nat :=
+  match p.sameRecv v with
+  | some r => [r]
+  | none =>
+    match p.ops[v]? with
+    | some (.phi edges) => edges.filter fun x => !p.isNil x
+    | _ => []
+
+/-- `v` is an event of its own, which `stepOf` gives as a source: not nil,
+not a Phi, and not a method that returns its receiver. -/
+def Prog.isOrigin (p : Prog) (v : Nat) : Bool :=
+  (p.sameRecv v).isNone &&
+    match p.ops[v]? with
+    | some .nilConst => false
+    | some (.phi _) => false
+    | _ => true
+
+/-- `l` with each of `xs` that it has not got added at its end. -/
+def addNew (l xs : List Nat) : List Nat :=
+  xs.foldl (fun acc x => if x ∈ acc then acc else acc ++ [x]) l
+
+/-- `f` rounds of adding to `l` the steps `next` takes from what it holds,
+until a round adds nothing. -/
+def closeIter (next : Nat → List Nat) : Nat → List Nat → List Nat
+  | 0, l => l
+  | f + 1, l =>
+    let l' := addNew l (l.flatMap next)
+    if l'.length = l.length then l else closeIter next f l'
+
+/-- The values that `v` is the same event as, back to its sources, `v`
+included: `expand` (`event.go:1363`) fills `values` with them. A path back is
+as long as the program at most, so that many rounds find them all, which
+`Prog.evClosed` checks. -/
+def Prog.evReach (p : Prog) (v : Nat) : List Nat := closeIter p.evNext (p.ops.length + 1) [v]
+
+/-- The events `v` can be (`sourcesOf`, `event.go:1315`). -/
+def Prog.sources (p : Prog) (v : Nat) : List Nat := (p.evReach v).filter p.isOrigin
+
+/-- `v`, back through the methods that return their receiver
+(`eventOrigin`, `event.go:43`). -/
+def Prog.originOf (p : Prog) : Nat → Nat → Nat
+  | 0, v => v
+  | f + 1, v =>
+    match p.sameRecv v with
+    | some r => p.originOf f r
+    | none => v
+
+/-- The Phi of events that `v` is, back through the methods that return their
+receiver (`phiOf`, `event.go:476`): with no memory, `eventOrigin` of `v`, when
+it is a Phi. -/
+def Prog.phiOf (p : Prog) (v : Nat) : Option Nat :=
+  let o := p.originOf p.ops.length v
+  match p.ops[o]? with
+  | some (.phi _) => some o
+  | _ => none
+
+/-! ## The calls of `Event.Ctx` -/
+
+/-- The receiver of `x`, and whether its context is fresh, when `x` is a call
+of `Event.Ctx`: a method of `Event` that `Classify` says sets the context
+(`ctxCallOf`, `event.go:1097`). -/
+def Prog.ctxCallOf (p : Prog) (x : Nat) : Option (Nat × Bool) :=
+  match p.ops[x]? with
+  | some (.call ei (some r) fresh) =>
+    match catalog[ei]? with
+    | some e => if e.expected.kind = .source ∧ e.expected.recv = .event then some (r, fresh) else none
+    | none => none
+  | _ => none
+
+/-- The calls of `Event.Ctx` of the program (`ctxCallsIn`, `event.go:1074`). -/
+def Prog.ctxCalls (p : Prog) : List Nat :=
+  (List.range p.ops.length).filter fun x => (p.ctxCallOf x).isSome
+
+/-- What a walk is for: the receiver `r` of the terminator, the origin `a`,
+and `inChain`, that the chain of the receiver has context of its own, which
+makes it the walk of `freshCtxLastBefore`. `hasCtx` tells whether a value has
+context in its own chain (`traceValue`, `tracing.go:570`). -/
+structure WalkFor where
+  r : Nat
+  a : Nat
+  inChain : Bool
+  hasCtx : Nat → Bool
+
+/-- What a `Ctx` call does to the origin of a walk (`eventCtxFound`). -/
+inductive CtxOn where
+  | none
+  | set
+  | fresh
+  deriving DecidableEq, Repr
+
+/-- `counts` (`event.go:582`): a `Ctx` call on `rv` counts for `a` when `rv`
+can be `a`, and is `a` alone or no event the receiver cannot be. -/
+def Prog.counts (p : Prog) (r rv a : Nat) : Bool :=
+  let s := p.sources rv
+  a ∈ s && (s.length == 1 || s.all (· ∈ p.sources r))
+
+/-- `ctxCallOn` (`event.go:424`), for a walk that carries `c` at `x`: a `Ctx`
+call given a fresh context replaces the context of `a` when it runs on `a`
+alone (`freshOn`) or on the Phi that the path carries (`freshOnCarried`). One
+given the context in scope sets it when it counts. -/
+def Prog.ctxCallOn (p : Prog) (w : WalkFor) (x c : Nat) : CtxOn :=
+  match p.ctxCallOf x with
+  | some (rv, true) =>
+    if p.sources rv == [w.a] || ((p.phiOf c).isSome && p.phiOf c == p.phiOf rv) then .fresh else .none
+  | some (rv, false) => if p.counts w.r rv w.a then .set else .none
+  | none => .none
+
+/-! ## The walk back -/
+
+/-- What a path does at an instruction (`ssaflow.WalkStep`). -/
+inductive WStep where
+  | on
+  | stop
+  | abort
+  deriving DecidableEq, Repr
+
+/-- What the path that carries `c` does at the instruction `x`. A `Ctx` call
+that sets the context ends it. One given a fresh context ends the walk, which
+is then not good. Where the origin is made, the walk is not good without
+context in the chain (`ctxRunsBefore`), and the path ends with it
+(`freshCtxLastBefore`). -/
+def Prog.visit (p : Prog) (w : WalkFor) (c x : Nat) : WStep :=
+  match p.ctxCallOn w x c with
+  | .set => .stop
+  | .fresh => .abort
+  | .none => if x = w.a then (if w.inChain then .stop else .abort) else .on
+
+/-- The path that carries `c` at the point before the `k`th instruction of
+`instrs`, going back: it visits the instructions before the point, latest
+first, until one does not go on. `on` when it gets to the top. -/
+def Prog.scanDown (p : Prog) (w : WalkFor) (c : Nat) (instrs : List Nat) : Nat → WStep
+  | 0 => .on
+  | k + 1 =>
+    match instrs[k]? with
+    | some x =>
+      match p.visit w c x with
+      | .on => p.scanDown w c instrs k
+      | s => s
+    | none => p.scanDown w c instrs k
+
+/-- `isOther` (`event.go:1058`): the edge `v` is another event than `a`, or has
+context of its own. A walk with context in the chain takes an edge that can
+only be `a`, or is a Phi that can be `a`, as `a`, with its context replaced. -/
+def Prog.isOther (p : Prog) (w : WalkFor) (v : Nat) : Bool :=
+  let s := p.sources v
+  if w.inChain && w.a ∈ s && ((p.phiOf v).isSome || s.length == 1) then false
+  else (!s.isEmpty && w.a ∉ s) || w.hasCtx v
+
+/-- `edgeCarries` (`event.go:1023`): a path that carries `c` at the top of `b`
+goes on into its `j`th predecessor when no Phi of `b` that `c` is the same
+event as takes there nil, or another event, or one with context of its own. -/
+def Prog.edgeCarries (p : Prog) (w : WalkFor) (b : Block) (j c : Nat) : Bool :=
+  b.phis.all fun φ =>
+    !(p.evReach c).contains φ ||
+      match p.ops[φ]? with
+      | some (.phi edges) =>
+        match edges[j]? with
+        | some e => !p.isNil e && !p.isOther w e
+        | none => true
+      | _ => true
+
+/-- `carriedInto` (`event.go:919`): the path goes on carrying the edge of the
+Phi that `c` is, when it is a Phi of `b`, and `c` otherwise. -/
+def Prog.carriedInto (p : Prog) (b : Block) (j c : Nat) : Nat :=
+  match p.phiOf c with
+  | some φ =>
+    if b.phis.contains φ then
+      match p.ops[φ]? with
+      | some (.phi edges) => edges.getD j c
+      | _ => c
+    else c
+  | none => c
+
+/-- Where the path that carries `c` at the point before the `k`th instruction
+of block `b` goes: `none` when the walk ends there not good, and otherwise the
+blocks it goes on into at their end, each with what it carries there. A path
+that gets to the entry ends good: the origin is made in the function, and the
+path does not carry it (`atEntry`). -/
+def Prog.itemOut (p : Prog) (w : WalkFor) (b k c : Nat) : Option (List (Nat × Nat)) :=
+  match p.blocks[b]? with
+  | none => some []
+  | some blk =>
+    match p.scanDown w c blk.instrs k with
+    | .abort => none
+    | .stop => some []
+    | .on =>
+      some ((List.range blk.preds.length).filterMap fun j =>
+        if p.edgeCarries w blk j c then (blk.preds[j]?).map fun q => (q, p.carriedInto blk j c)
+        else none)
+
+/-- The length of block `b`, where a path enters it from a block after it. -/
+def Prog.blockLen (p : Prog) (b : Nat) : Nat := ((p.blocks[b]?).map (·.instrs.length)).getD 0
+
+/-- Where the paths from the blocks of `S` go. -/
+def Prog.walkNext (p : Prog) (w : WalkFor) (S : List (Nat × Nat)) : List (Nat × Nat) :=
+  S.flatMap fun bc => ((p.itemOut w bc.1 (p.blockLen bc.1) bc.2).getD [])
+
+/-- `f` rounds of the walk from the blocks of `S`. -/
+def Prog.walkIter (p : Prog) (w : WalkFor) : Nat → List (Nat × Nat) → List (Nat × Nat)
+  | 0, S => S
+  | f + 1, S =>
+    let S' := S ++ (p.walkNext w S).filter (· ∉ S)
+    if S'.length = S.length then S else p.walkIter w f S'
+
+/-- The rounds the walk needs at most: each round that is not the last adds a
+pair of a block and a value that a path carries. -/
+def Prog.walkFuel (p : Prog) : Nat := p.blocks.length * (p.ops.length + 1) + 1
+
+/-- The blocks the walk from the point before the `k`th instruction of block
+`b` enters, each with what the path carries. -/
+def Prog.walkSet (p : Prog) (w : WalkFor) (b k : Nat) : List (Nat × Nat) :=
+  p.walkIter w p.walkFuel ((p.itemOut w b k w.r).getD [])
+
+/-- The walk from the point before the `k`th instruction of block `b` is good
+(`ssaflow.WalkBackIn` returns true): no path ends it, from that point or from
+a block it enters, and every block that a path goes on into is one it has
+walked. -/
+def Prog.walkGood (p : Prog) (w : WalkFor) (b k : Nat) : Bool :=
+  match p.itemOut w b k w.r with
+  | none => false
+  | some S0 =>
+    let S := p.walkSet w b k
+    S0.all (· ∈ S) &&
+      S.all fun bc =>
+        match p.itemOut w bc.1 (p.blockLen bc.1) bc.2 with
+        | none => false
+        | some o => o.all (· ∈ S)
+
+/-! ## The answer -/
+
+/-- The receiver of the terminator `t`, a call of a method of `Event`. -/
+def Prog.termRecv (p : Prog) (t : Nat) : Option Nat :=
+  match p.ops[t]? with
+  | some (.call _ (some r) _) => some r
+  | _ => none
+
+/-- `closeIter` found all that `next` reaches from each value of the program:
+the round after the last adds nothing. -/
+def Prog.closedUnder (p : Prog) (next : Nat → List Nat) : Bool :=
+  (List.range p.ops.length).all fun v =>
+    let l := closeIter next (p.ops.length + 1) [v]
+    l.all fun x => (next x).all fun y => l.contains y
+
+/-- `evReach` found all of what each value is the same event as. -/
+def Prog.evClosed (p : Prog) : Bool := p.closedUnder p.evNext
+
+/-- What `hasCtx` is for the analyzer: the trace of the value is `yes`. -/
+def Prog.hasCtxTable (p : Prog) : Nat → Bool :=
+  let tbl := (List.range p.ops.length).map fun v => p.verdictAt v == yes
+  fun v => tbl.getD v false
+
+/-- **The analyzer's answer for the terminator `t`**: silent when the event
+that its receiver runs on has context (`receiverHasCtx`, `tracing.go:568`, and
+`eventCtxSetInPlace`, `event.go:265`). With no `Ctx` call on an event in the
+function, or with context in the chain and no fresh one, the answer is the
+trace. Otherwise each origin the receiver can be must pass its walk. -/
+def Prog.silentAt (p : Prog) (t : Nat) : Bool :=
+  match p.termRecv t, p.pointOf t with
+  | some r, some (bt, it) =>
+    let inChain := p.verdictAt r == yes
+    let calls := p.ctxCalls
+    if calls.isEmpty || (inChain && !calls.any fun x => (p.ctxCallOf x).any (·.2)) then inChain
+    else
+      let s := p.sources r
+      if s.isEmpty then inChain
+      else
+        let hasCtx := p.hasCtxTable
+        p.evClosed && s.all fun a => p.walkGood ⟨r, a, inChain, hasCtx⟩ bt it
+  | _, _ => false
+
+end ZerologLintCtx

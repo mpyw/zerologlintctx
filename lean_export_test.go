@@ -76,6 +76,13 @@ type exportedProgram struct {
 	Made      []int `json:"made"`
 	Terms     []int `json:"terms"`
 	TermLines []int `json:"-"`
+	// TermCalls are the ids of the calls of the terminators, which are
+	// calls of the catalog in their blocks, and give no value.
+	TermCalls []int `json:"-"`
+	// OutsideInPlace says why the program is not one that the Lean model of
+	// Ctx in place reads (proof/ZerologLintCtx/InPlace.lean), when it has a
+	// call of Event.Ctx and is not. Empty when it is.
+	OutsideInPlace string `json:"-"`
 }
 
 // exportCatalogKey names a function or method of zerolog as the Lean port does.
@@ -86,6 +93,10 @@ type exportCatalogKey struct{ pkg, recv, name string }
 type exportCatalogEntry struct {
 	index int
 	kind  string
+	// recv and result are the types the analyzer is told of, and same that
+	// the result is the receiver.
+	recv, result string
+	same         bool
 }
 
 // exporter reads the SSA of one function, f of a generated package.
@@ -155,17 +166,21 @@ func setExportCatalog(t *testing.T) {
 	t.Helper()
 	answers := leanmodel.Ask(t, []map[string]any{{"fn": "catalog"}})
 	var entries []struct {
-		Pkg  string `json:"pkg"`
-		Recv string `json:"recv"`
-		Name string `json:"name"`
-		Kind string `json:"kind"`
+		Pkg    string `json:"pkg"`
+		Recv   string `json:"recv"`
+		Name   string `json:"name"`
+		Kind   string `json:"kind"`
+		Result string `json:"result"`
+		Same   bool   `json:"same"`
 	}
 	if err := json.Unmarshal(answers[0], &entries); err != nil {
 		t.Fatal(err)
 	}
 	catalog := make(map[exportCatalogKey]exportCatalogEntry, len(entries))
 	for i, e := range entries {
-		catalog[exportCatalogKey{e.Pkg, e.Recv, e.Name}] = exportCatalogEntry{index: i, kind: e.Kind}
+		catalog[exportCatalogKey{e.Pkg, e.Recv, e.Name}] = exportCatalogEntry{
+			index: i, kind: e.Kind, recv: e.Recv, result: e.Result, same: e.Same,
+		}
 	}
 	exportCatalog = catalog
 }
@@ -191,7 +206,7 @@ func (e *exporter) export() (*exportedProgram, error) {
 			return nil, err
 		}
 	}
-	prog := &exportedProgram{Terms: []int{}, Made: []int{}}
+	prog := &exportedProgram{Terms: []int{}, Made: []int{}, TermCalls: []int{}}
 	for _, fn := range e.funcs {
 		first := e.firstBlock[fn]
 		for _, b := range fn.Blocks {
@@ -216,7 +231,56 @@ func (e *exporter) export() (*exportedProgram, error) {
 		prog.Blocks[0].Instrs = append(append([]int{}, e.nils...), prog.Blocks[0].Instrs...)
 	}
 	prog.Ops = e.ops
+	prog.OutsideInPlace = e.outsideInPlace()
 	return prog, nil
+}
+
+// outsideInPlace says why the function is not one that the Lean model of Ctx
+// in place reads, when it calls Event.Ctx: that model has nil events, calls
+// and Phis, and an event made in a loop would need the runs of its origin
+// (eventRuns), which it has not got. Empty when the function is in it, or
+// has no call of Event.Ctx, whose answer is the trace of the chain.
+func (e *exporter) outsideInPlace() string {
+	ctxCall := false
+	for _, b := range e.fn.Blocks {
+		for _, in := range b.Instrs {
+			call, ok := in.(*ssa.Call)
+			if !ok {
+				continue
+			}
+			if ce, ok, _ := e.catalogOf(call); ok && ce.kind == "source" && ce.recv == "event" {
+				ctxCall = true
+			}
+		}
+	}
+	if !ctxCall {
+		return ""
+	}
+	if len(e.funcs) > 1 || len(e.lits) > 0 {
+		return "a func literal or a closure"
+	}
+	for _, op := range e.ops {
+		switch op.Op {
+		case "nil", "call", "phi":
+		default:
+			return "an instruction " + op.Op
+		}
+	}
+	for _, b := range e.fn.Blocks {
+		if !e.inLoop(b) {
+			continue
+		}
+		for _, in := range b.Instrs {
+			call, ok := in.(*ssa.Call)
+			if !ok {
+				continue
+			}
+			if ce, ok, _ := e.catalogOf(call); ok && ce.result == "event" && (ce.recv != "event" || !ce.same) {
+				return "an event made in a loop"
+			}
+		}
+	}
+	return ""
 }
 
 func (e *exporter) assignAll(fn *ssa.Function) error {
@@ -295,15 +359,15 @@ func (e *exporter) emit(prog *exportedProgram, blk *exportedBlock, in ssa.Instru
 			e.ops[load].Addr = addr
 			blk.Instrs = append(blk.Instrs, load)
 		}
+		id := e.ids[in]
 		if ce.kind == "terminator" {
 			if recv == nil {
 				return fmt.Errorf("%w: terminator without a receiver", errExportUnsupported)
 			}
 			prog.Terms = append(prog.Terms, *recv)
 			prog.TermLines = append(prog.TermLines, e.fset.Position(in.Common().Pos()).Line)
-			return nil
+			prog.TermCalls = append(prog.TermCalls, id)
 		}
-		id := e.ids[in]
 		e.ops[id].Recv = recv
 		e.ops[id].Fresh = e.lastArgIsFreshContext(in)
 		blk.Instrs = append(blk.Instrs, id)
@@ -428,10 +492,8 @@ func (e *exporter) assign(in ssa.Instruction) error {
 			e.recvLoads[in] = len(e.ops)
 			e.ops = append(e.ops, exportedOp{Op: "load", Edges: []int{}})
 		}
-		if ce.kind != "terminator" {
-			e.ids[in] = len(e.ops)
-			e.ops = append(e.ops, exportedOp{Op: "call", Entry: ce.index, Edges: []int{}})
-		}
+		e.ids[in] = len(e.ops)
+		e.ops = append(e.ops, exportedOp{Op: "call", Entry: ce.index, Edges: []int{}})
 	case *ssa.Phi:
 		if e.isChainType(in.Type()) {
 			add(in, "phi")

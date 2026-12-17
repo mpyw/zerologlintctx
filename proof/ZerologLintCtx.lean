@@ -11,3 +11,8 @@ import ZerologLintCtx.Adequate
 import ZerologLintCtx.Memory
 import ZerologLintCtx.Silent
 import ZerologLintCtx.Guards
+import ZerologLintCtx.InPlace
+import ZerologLintCtx.InPlaceGhost
+import ZerologLintCtx.InPlaceInv
+import ZerologLintCtx.InPlaceSound
+import ZerologLintCtx.InPlaceCosts

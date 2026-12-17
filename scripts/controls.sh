@@ -321,6 +321,32 @@ control "a closure that is called twice reads what reaches the last call only" i
     's/(\t\tfor _, call := range )calls( \{\n\t\t\tw\.walkBefore\(call, st\))/$1calls[len(calls)-1:]$2/' \
     go test -tags leanmodel -count=1 -run 'TestProgramAgreesWithLean/through_closures' .
 
+# The walk for a Ctx call in place: event.go against InPlace.lean, both ways.
+# The test stops at its first failing case, and shrinks it for a second at
+# most, and writes no fail file into the checkout.
+inplace=(go test -tags leanmodel -count=1 -run TestCtxInPlaceAgreesWithLean -rapid.shrinktime=1s -rapid.nofailfile .)
+control "a path that gets to where the event is made needs no Ctx call" internal/chain/event.go \
+    's/return ssaflow\.WalkAbort \/\/ src is made on this path/return ssaflow.WalkStop \/\/ src is made on this path/' \
+    "${inplace[@]}"
+control "a Ctx call given a fresh context in place is passed over" internal/chain/event.go \
+    's/return ssaflow\.WalkAbort \/\/ The last Ctx on this path is given a fresh context/return ssaflow.WalkOn \/\/ The last Ctx on this path is given a fresh context/' \
+    "${inplace[@]}"
+control "a chain that has context keeps it past a fresh Ctx call in place" internal/chain/event.go \
+    's/if len\(calls\.at\) == 0 \|\| inChain && !calls\.fresh \{/if len(calls.at) == 0 || inChain {/' \
+    "${inplace[@]}"
+control "a nil edge of a Phi carries the event" internal/chain/event.go \
+    's/ssaflow\.IsNilConst\(edge\) \|\| q\.isOther\(edge, src, fresh\)/q.isOther(edge, src, fresh)/' \
+    "${inplace[@]}"
+control "an edge of another event carries the event" internal/chain/event.go \
+    's/return \(len\(sources\.list\) > 0 && !sources\.has\(src\)\) \|\| q\.hasCtx\(v\)/return q.hasCtx(v)/' \
+    "${inplace[@]}"
+control "an edge with context of its own carries the event" internal/chain/event.go \
+    's/return \(len\(sources\.list\) > 0 && !sources\.has\(src\)\) \|\| q\.hasCtx\(v\)/return len(sources.list) > 0 \&\& !sources.has(src)/' \
+    "${inplace[@]}"
+control "a Ctx call in place counts for every event it can run on" internal/chain/event.go \
+    's/if len\(cc\.sources\.list\) == 1 \{\n\t\treturn true/if true {\n\t\treturn true/' \
+    "${inplace[@]}"
+
 # The library table: zerologapi.go against Zerolog.lean, on zerolog itself.
 control "Logger.Output keeps every source" internal/zerologapi/zerologapi.go \
     's/Kind: KindChain, Recv: TypeLogger, Result: TypeLogger, Keeps: SourceStored,/Kind: KindChain, Recv: TypeLogger, Result: TypeLogger, Keeps: AllSources,/' \
