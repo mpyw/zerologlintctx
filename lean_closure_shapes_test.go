@@ -1,5 +1,11 @@
 //go:build leanmodel
 
+// The closure shapes of a program, counted for the floors of
+// TestProgramAgreesWithLean, so the file joins lean_program_test.go's
+// namespace.
+//
+//declscope:namespace program
+
 package zerologlintctx_test
 
 import (
@@ -8,33 +14,33 @@ import (
 )
 
 var (
-	closureStart = regexp.MustCompile(`^\t(g\d+) := func\(\) \{$`)
-	closureCall  = regexp.MustCompile(`^\t+(g\d+)\(\)$`)
-	capturedRead = regexp.MustCompile(`^\t\t_ = (e\d+)$`)
-	eventWrite   = regexp.MustCompile(`^\t+(e\d+) = `)
-	loggerRead   = regexp.MustCompile(`\bl\d+\.(Info|Warn|Debug)\(\)`)
+	programClosureStart = regexp.MustCompile(`^\t(g\d+) := func\(\) \{$`)
+	programClosureCall  = regexp.MustCompile(`^\t+(g\d+)\(\)$`)
+	programCapturedRead = regexp.MustCompile(`^\t\t_ = (e\d+)$`)
+	programEventWrite   = regexp.MustCompile(`^\t+(e\d+) = `)
+	programLoggerRead   = regexp.MustCompile(`\bl\d+\.(Info|Warn|Debug)\(\)`)
 )
 
-type closureBody struct {
+type programClosureBody struct {
 	name               string
 	firstLine, endLine int
 	captured           map[string]bool
 }
 
-func closuresOf(lines []string) []closureBody {
-	var out []closureBody
+func programClosuresOf(lines []string) []programClosureBody {
+	var out []programClosureBody
 	for i, l := range lines {
-		m := closureStart.FindStringSubmatch(l)
+		m := programClosureStart.FindStringSubmatch(l)
 		if m == nil {
 			continue
 		}
-		c := closureBody{name: m[1], firstLine: i + 1, captured: map[string]bool{}}
+		c := programClosureBody{name: m[1], firstLine: i + 1, captured: map[string]bool{}}
 		for j := i + 1; j < len(lines); j++ {
 			if lines[j] == "\t}" {
 				c.endLine = j
 				break
 			}
-			if r := capturedRead.FindStringSubmatch(lines[j]); r != nil {
+			if r := programCapturedRead.FindStringSubmatch(lines[j]); r != nil {
 				c.captured[r[1]] = true
 			}
 		}
@@ -43,7 +49,7 @@ func closuresOf(lines []string) []closureBody {
 	return out
 }
 
-func closureShapes(shapes map[string]int, res *programResult) {
+func programClosureShapes(shapes map[string]int, res *programResult) {
 	ir := res.ir
 	has := map[string]bool{}
 	targets := map[int]int{}
@@ -69,7 +75,7 @@ func closureShapes(shapes map[string]int, res *programResult) {
 		}
 	}
 	onCycle := func(b int) bool {
-		return reaches(b, b, func(x int) []int { return ir.Blocks[x].Succs })
+		return programReaches(b, b, func(x int) []int { return ir.Blocks[x].Succs })
 	}
 	for b, blk := range ir.Blocks {
 		for _, x := range blk.Instrs {
@@ -93,8 +99,8 @@ func closureShapes(shapes map[string]int, res *programResult) {
 	}
 
 	lines := strings.Split(res.source, "\n")
-	bodies := closuresOf(lines)
-	inBody := func(line int) *closureBody {
+	bodies := programClosuresOf(lines)
+	inBody := func(line int) *programClosureBody {
 		for i := range bodies {
 			if line >= bodies[i].firstLine && line < bodies[i].endLine {
 				return &bodies[i]
@@ -104,18 +110,18 @@ func closureShapes(shapes map[string]int, res *programResult) {
 	}
 	callsOf := map[string][]int{}
 	for i, l := range lines {
-		if m := closureCall.FindStringSubmatch(l); m != nil {
+		if m := programClosureCall.FindStringSubmatch(l); m != nil {
 			callsOf[m[1]] = append(callsOf[m[1]], i)
 		}
 	}
 	for _, c := range bodies {
 		for i := c.firstLine; i < c.endLine; i++ {
-			if loggerRead.MatchString(lines[i]) {
+			if programLoggerRead.MatchString(lines[i]) {
 				has["closure reads a captured logger"] = true
 			}
 		}
 		for i := c.endLine + 1; i < len(lines); i++ {
-			m := eventWrite.FindStringSubmatch(lines[i])
+			m := programEventWrite.FindStringSubmatch(lines[i])
 			if m == nil || !c.captured[m[1]] || inBody(i) != nil {
 				continue
 			}

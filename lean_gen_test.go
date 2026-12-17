@@ -1,5 +1,7 @@
 //go:build leanmodel
 
+//declscope:namespace gen
+
 package zerologlintctx_test
 
 import (
@@ -20,6 +22,8 @@ import (
 // call on an event always gives its result back to the event it was called on,
 // so that the analyzer's search for an event updated in place (see
 // eventIndex.eventCtxSetInPlace) finds what the trace of the chain finds.
+//
+//declscope:shared // the program tests generate what they hold to the model by it
 func genProgram(name string, rng *rand.Rand, opts genOptions) string {
 	if opts.closures && (opts.ctxCalls || opts.literals || opts.oneTerminator || opts.stores) {
 		panic("closures are not combined with the other options")
@@ -77,6 +81,8 @@ func genProgram(name string, rng *rand.Rand, opts genOptions) string {
 }
 
 // genOptions says which parts of the model a program may use.
+//
+//declscope:shared // the program tests pick what to generate by it
 type genOptions struct {
 	// ctxCalls lets an event take a Ctx call. An event is then never
 	// another's: Event.Ctx changes the event it is called on, so that a call
@@ -127,8 +133,8 @@ func (g *progGen) line(format string, args ...any) {
 	g.out.WriteByte('\n')
 }
 
-// terminatorMarker begins each terminator line as it is written.
-const terminatorMarker = "//TERMINATOR "
+// genTerminatorMarker begins each terminator line as it is written.
+const genTerminatorMarker = "//TERMINATOR "
 
 // keepOneTerminator turns every terminator but one, chosen at random, into a
 // use of its event, so that the control flow stays as it was written. When
@@ -137,7 +143,7 @@ func (g *progGen) keepOneTerminator(body string) string {
 	lines := strings.Split(body, "\n")
 	var at []int
 	for i, l := range lines {
-		if strings.Contains(l, terminatorMarker) {
+		if strings.Contains(l, genTerminatorMarker) {
 			at = append(at, i)
 		}
 	}
@@ -147,7 +153,7 @@ func (g *progGen) keepOneTerminator(body string) string {
 	keep := at[g.rng.IntN(len(at))]
 	for _, i := range at {
 		l := lines[i]
-		code := l[:strings.Index(l, terminatorMarker)]
+		code := l[:strings.Index(l, genTerminatorMarker)]
 		event := strings.TrimSpace(code)[:strings.LastIndex(strings.TrimSpace(code), ".")]
 		if i == keep {
 			lines[i] = code
@@ -311,7 +317,7 @@ func (g *progGen) statement(depth int, inLoop bool) {
 		if g.rng.IntN(3) == 0 {
 			read = g.place()
 		}
-		g.line("%s.%s %s", read, g.pick("Msg(\"m\")", "Send()"), terminatorMarker)
+		g.line("%s.%s %s", read, g.pick("Msg(\"m\")", "Send()"), genTerminatorMarker)
 		return
 	}
 	switch k := g.rng.IntN(20); {
@@ -428,7 +434,7 @@ func (g *progGen) scope(depth int) {
 }
 
 func (g *progGen) terminator() {
-	g.line("%s.%s %s", g.event(), g.pick("Msg(\"m\")", "Send()"), terminatorMarker)
+	g.line("%s.%s %s", g.event(), g.pick("Msg(\"m\")", "Send()"), genTerminatorMarker)
 }
 
 // pickEvent is an event to chain on to: the event it is for, or another.

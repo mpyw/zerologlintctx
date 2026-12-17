@@ -11,54 +11,215 @@ set -uo pipefail
 cd "$(dirname "$0")/.."
 
 export ZLC_LEAN_MODEL="$PWD/proof/.lake/build/bin/zlcmodel"
-failed=0
-total=0
+
+# ZLC_CONTROLS_FILTER, a bash regex, runs only the controls whose name, file,
+# bug or command it matches, such as store\.go|Zerolog\.lean.
+filter=${ZLC_CONTROLS_FILTER:-}
+# ZLC_CONTROLS_JOBS is how many controls on Go files run at once. The default
+# is the number of CPUs.
+jobs_max=${ZLC_CONTROLS_JOBS:-$(getconf _NPROCESSORS_ONLN 2>/dev/null || echo 2)}
+if ! [[ $jobs_max =~ ^[1-9][0-9]*$ ]]; then
+    echo "ZLC_CONTROLS_JOBS is $jobs_max, not a positive number" >&2
+    exit 2
+fi
+
+# Colors on a terminal and in GitHub Actions, unless NO_COLOR is set.
+c_green= c_red= c_yellow= c_dim= c_off=
+if [ -z "${NO_COLOR:-}" ] && { [ -t 1 ] || [ "${GITHUB_ACTIONS:-}" = true ]; }; then
+    c_green=$'\033[32m' c_red=$'\033[1;31m' c_yellow=$'\033[33m' c_dim=$'\033[2m' c_off=$'\033[0m'
+fi
+
+# Each control writes its outcome to $work/<place>, then the seconds it took to
+# $work/<place>.secs. A line is printed as each finishes, and the outcomes in
+# the order of this file once all have.
+work=$(mktemp -d)
+place=0 ran=0 counting=false finished=0 start=$SECONDS
+running=()
 
 # control [--lean] <name> <file> <perl substitution> <command that must fail>
+#
+# A bug in a Go file is never written to the checkout. The edited copy reaches
+# the go command through -overlay, set in GOFLAGS so that the go commands the
+# tests start build it too. So controls on Go files run in parallel. Their
+# tests write only under t.TempDir() and run zlcmodel without writing it, so
+# no two of them share a file.
+#
+# A bug in any other file is written in place, so it runs alone: the running
+# controls finish first, and later ones wait for it.
 #
 # With --lean, the bug is in the Lean model. zlcmodel is built with it,
 # and the bug must still build, so that the command catches it, not lake
 # build. Then zlcmodel is built again from the restored file, so that
 # later controls run the real model.
+#
+# A bug in a Go file must still compile, tests included, so that the command
+# catches it, not the compiler.
 control() {
+    place=$((place + 1))
+    if [ -n "$filter" ] && ! [[ "$*" =~ $filter ]]; then
+        return
+    fi
+    ran=$((ran + 1))
+    if $counting; then
+        return
+    fi
     local lean=false
     if [ "$1" = --lean ]; then
         lean=true
         shift
     fi
-    local name="$1" file="$2" subst="$3"
-    shift 3
-    total=$((total + 1))
+    if ! $lean && [[ $2 == *.go ]]; then
+        while [ "$(jobs -rp | wc -l)" -ge "$jobs_max" ]; do
+            print_finished
+            sleep 0.2
+        done
+        timed overlay_control "$@" &
+        running+=("$place")
+    else
+        if [ ${#running[@]} -gt 0 ]; then
+            progress "${c_dim}$(printf "%-12s" waiting)${c_off}" "for $(jobs -rp | wc -l | tr -d " ") running controls, to run $1 alone"
+            while [ ${#running[@]} -gt 0 ]; do
+                print_finished
+                sleep 0.2
+            done
+        fi
+        wait
+        running+=("$place")
+        timed in_place_control "$lean" "$@"
+        print_finished
+    fi
+}
+
+# timed <function> <args> runs a control, writing its outcome and the seconds
+# it took.
+timed() {
+    local t0=$SECONDS
+    "$@" >"$work/$place" 2>&1
+    echo $((SECONDS - t0)) >"$work/$place.secs"
+}
+
+# print_finished prints a line for each running control that has finished.
+print_finished() {
+    local p line still=()
+    for p in ${running[@]+"${running[@]}"}; do
+        if [ ! -f "$work/$p.secs" ]; then
+            still+=("$p")
+            continue
+        fi
+        finished=$((finished + 1))
+        if [ ! -s "$work/$p" ]; then
+            echo "BROKEN control $p: it wrote no outcome" >"$work/$p"
+        fi
+        while IFS= read -r line; do
+            progress "$(colored "${line%% *}")" "${line#* }  ${c_dim}$(cat "$work/$p.secs")s${c_off}"
+        done <"$work/$p"
+    done
+    running=(${still[@]+"${still[@]}"})
+}
+
+# progress <kind> <text> prints a line with the count of finished controls and
+# the time since the start.
+progress() {
+    local secs=$((SECONDS - start))
+    printf '%s%*d/%d  %d:%02d%s  %-12s  %s\n' "$c_dim" "${#total}" "$finished" "$total" \
+        $((secs / 60)) $((secs % 60)) "$c_off" "$1" "$2"
+}
+
+colored() {
+    case $1 in
+    caught) printf '%s%-12s%s' "$c_green" "$1" "$c_off" ;;
+    MISSED) printf '%s%-12s%s' "$c_red" "$1" "$c_off" ;;
+    *) printf '%s%-12s%s' "$c_yellow" "$1" "$c_off" ;;
+    esac
+}
+
+# seed <name> <file> <perl substitution> <copy> writes the file with the bug to
+# copy. It prints why the control proves nothing when the bug does not apply.
+seed() {
+    local name="$1" file="$2" subst="$3" copy="$4"
     if [ ! -f "$file" ]; then
         echo "BROKEN $name: no file $file"
-        failed=1
-        return
+        return 1
     fi
-    local backup
-    backup=$(mktemp)
-    cp "$file" "$backup"
-    perl -0pi -e "$subst" "$file"
-    if cmp -s "$file" "$backup"; then
+    cp "$file" "$copy"
+    perl -0pi -e "$subst" "$copy"
+    if cmp -s "$file" "$copy"; then
         echo "INCONCLUSIVE $name: the bug no longer applies to $file"
-        failed=1
-    elif $lean && ! rebuild_lean; then
-        echo "BROKEN $name: the Lean model doesn't build with the bug, so lake build catches it, not the check"
-        failed=1
-    elif "$@" >/dev/null 2>&1; then
+        return 1
+    fi
+}
+
+# check <name> <log> <command> runs the command that must fail. A test that
+# times out also fails, but proves nothing about the bug.
+check() {
+    local name="$1" log="$2"
+    shift 2
+    if "$@" >"$log" 2>&1; then
         echo "MISSED $name: the check passed with the bug seeded"
-        failed=1
+    elif grep -q 'test timed out after' "$log"; then
+        echo "INCONCLUSIVE $name: the check timed out, so it proves nothing"
     else
         echo "caught $name"
     fi
-    cp "$backup" "$file"
-    rm -f "$backup"
+}
+
+overlay_control() {
+    local name="$1" file="$2" subst="$3"
+    shift 3
+    local dir copy
+    dir=$(mktemp -d "$work/overlay.XXXXXX")
+    copy="$dir/$(basename "$file")"
+    seed "$name" "$file" "$subst" "$copy" || return
+    printf '{"Replace":{"%s":"%s"}}\n' "$PWD/$file" "$copy" >"$dir/overlay.json"
+    export GOFLAGS="${GOFLAGS:+$GOFLAGS }-overlay=$dir/overlay.json"
+    if ! go test -tags leanmodel -count=1 -run "^\$" "./$(dirname "$file")" >/dev/null 2>&1; then
+        echo "BROKEN $name: the bug doesn't compile, so the compiler catches it, not the check"
+    else
+        check "$name" "$dir/log" "$@"
+    fi
+}
+
+in_place_control() {
+    local lean="$1" name="$2" file="$3" subst="$4"
+    shift 4
+    local seeded
+    seeded=$(mktemp "$work/seeded.XXXXXX")
+    seed "$name" "$file" "$subst" "$seeded" || return
+    pending_file=$file pending_backup=$(mktemp "$work/backup.XXXXXX")
+    cp "$file" "$pending_backup"
+    cp "$seeded" "$file"
+    if $lean && ! rebuild_lean; then
+        echo "BROKEN $name: the Lean model doesn't build with the bug, so lake build catches it, not the check"
+    else
+        check "$name" "$seeded.log" "$@"
+    fi
+    restore_pending
     if $lean && ! rebuild_lean; then
         echo "BROKEN $name: the Lean model doesn't build once $file is restored"
-        failed=1
     fi
 }
 
 rebuild_lean() { (cd proof && lake build zlcmodel >/dev/null 2>&1); }
+
+# restore_pending puts back the file a control edits in place. The trap runs it
+# when the script stops, so an interrupted run leaves no bug seeded.
+pending_file= pending_backup=
+restore_pending() {
+    if [ -n "$pending_file" ]; then
+        cp "$pending_backup" "$pending_file"
+        pending_file= pending_backup=
+    fi
+}
+cleanup() {
+    restore_pending
+    if [ -n "$work" ] && [ -d "$work" ]; then
+        rm -r -- "$work"
+    fi
+}
+trap cleanup EXIT
+trap 'kill $(jobs -p) 2>/dev/null; wait; cleanup; exit 130' INT TERM
+
+controls() {
 
 # The verdict merge: verdict.go against Verdict.all, some and or.
 control "all goes on past a no" internal/chain/verdict.go \
@@ -208,9 +369,39 @@ control "a proof is left as sorry" proof/ZerologLintCtx/Verdict.lean \
 control "a proof file is not imported" proof/ZerologLintCtx.lean \
     's/import ZerologLintCtx\.Zerolog\n//' \
     ./proof/verify.sh
+}
+
+# Count the controls this run takes, so that each line can say how far it is.
+counting=true
+controls
+total=$ran
+if [ "$total" -eq 0 ]; then
+    echo "no control matches ZLC_CONTROLS_FILTER=$filter" >&2
+    exit 2
+fi
+place=0 ran=0 counting=false
+controls
+while [ ${#running[@]} -gt 0 ]; do
+    print_finished
+    sleep 0.2
+done
+wait
 rebuild_lean
 
-if [ "$failed" -eq 0 ]; then
-    echo "all $total controls caught"
+echo
+echo "== $total controls, in file order"
+missed=0
+for ((p = 1; p <= place; p++)); do
+    [ -f "$work/$p" ] || continue
+    while IFS= read -r line; do
+        printf '%s  %s\n' "$(colored "${line%% *}")" "${line#* }"
+    done <"$work/$p"
+    if grep -qv '^caught ' "$work/$p"; then
+        missed=$((missed + 1))
+    fi
+done
+if [ "$missed" -ne 0 ]; then
+    echo "$missed of $total controls not caught"
+    exit 1
 fi
-exit $failed
+echo "all $total controls caught"
