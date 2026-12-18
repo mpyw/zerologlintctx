@@ -836,10 +836,10 @@ func goodEventDeferredCtxOnSameIteration(ctx context.Context, log zerolog.Logger
 	}
 }
 
-// LIMITATION: last holds the event of this iteration on one path, and of the
-// previous one on the other. A Ctx call on a value that can hold either
-// counts.
-func limitationEventCtxOnLatestOrPreviousIteration(ctx context.Context, log zerolog.Logger, cond bool) {
+// last holds the event of this iteration on one path, and of the previous one
+// on the other. A Ctx call on a value that can hold either counts for neither
+// (#416).
+func badEventCtxOnLatestOrPreviousIteration(ctx context.Context, log zerolog.Logger, cond bool) {
 	var last *zerolog.Event
 	for range 2 {
 		e := log.Info()
@@ -848,17 +848,281 @@ func limitationEventCtxOnLatestOrPreviousIteration(ctx context.Context, log zero
 		}
 		if last != nil {
 			last.Ctx(ctx)
-			e.Msg("ctx on this or the previous event") // LIMITATION: not reported
+			e.Msg("ctx on this or the previous event") // want `zerolog call chain missing .Ctx\(ctx\)`
 		}
+	}
+}
+
+// ===== Ctx IN PLACE ON A VALUE THAT CAN BE ANOTHER EVENT OR NIL =====
+
+// A Ctx call counts for an event only when it runs on that event on every run
+// that gets to it: on the event alone, never nil, or on the Phi the receiver
+// is (#416).
+
+func badEventCtxOnPhiWithNil(ctx context.Context, log zerolog.Logger, c bool) {
+	o := log.Info()
+	var e *zerolog.Event
+	if c {
+		e = o
+	}
+	e.Ctx(ctx)                                 // nil when c is false
+	o.Msg("ctx on a Phi of the event and nil") // want `zerolog call chain missing .Ctx\(ctx\)`
+}
+
+func badEventCtxOnNilFirstIteration(ctx context.Context, log zerolog.Logger, n int) {
+	o := log.Info()
+	var e *zerolog.Event
+	for range n {
+		e.Msg("ctx on nil on the first iteration") // want `zerolog call chain missing .Ctx\(ctx\)`
+		e.Ctx(ctx)
+		e = o
+	}
+}
+
+func badEventCtxOnPhiOfTwoEvents(ctx context.Context, log zerolog.Logger, c1, c2 bool) {
+	a, b := log.Info(), log.Warn()
+	var e, r *zerolog.Event
+	if c1 {
+		e = a
+	} else {
+		e = b
+	}
+	e.Ctx(ctx)
+	if c2 {
+		r = a
+	} else {
+		r = b
+	}
+	r.Msg("ctx on a Phi of two events, another Phi of them logged") // want `zerolog call chain missing .Ctx\(ctx\)`
+}
+
+func badEventCtxBackgroundOnPhiOfTwoEvents(ctx context.Context, log zerolog.Logger, c1 bool) {
+	a, b := log.Info().Ctx(ctx), log.Warn().Ctx(ctx)
+	var e *zerolog.Event
+	if c1 {
+		e = a
+	} else {
+		e = b
+	}
+	e.Ctx(context.Background())                // replaces the context of a when c1 is true
+	a.Msg("Background on a Phi of two events") // want `zerolog call chain missing .Ctx\(ctx\)`
+}
+
+func goodEventCtxOnPhiLogged(ctx context.Context, log zerolog.Logger, c bool) {
+	var e *zerolog.Event
+	if c {
+		e = log.Info()
+	} else {
+		e = log.Warn()
+	}
+	e.Ctx(ctx)
+	e.Msg("ctx on the Phi that is logged") // OK - the same event on every run
+}
+
+func goodEventCtxOnPhiWithNilLogged(ctx context.Context, log zerolog.Logger, c bool) {
+	var e *zerolog.Event
+	if c {
+		e = log.Info()
+	}
+	e.Ctx(ctx)
+	e.Msg("ctx on the Phi with nil that is logged") // OK - nil logs nothing
+}
+
+func goodEventCtxOnChainOfPhiLogged(ctx context.Context, log zerolog.Logger, c bool) {
+	e := log.Info()
+	if c {
+		e = log.Warn()
+	}
+	e.Str("k", "v").Ctx(ctx)                          // Str returns e, whichever event it is
+	e.Msg("ctx on a chain of the Phi that is logged") // OK
+}
+
+func goodEventCtxOnPhiChainedLogged(ctx context.Context, log zerolog.Logger, c bool) {
+	var e *zerolog.Event
+	if c {
+		e = log.Info()
+	} else {
+		e = log.Warn()
+	}
+	e = e.Str("k", "v")
+	e.Ctx(ctx)
+	e.Msg("ctx on the chained Phi that is logged") // OK
+}
+
+func badEventCtxBackgroundOnPhiOfTwoEventsDeferred(ctx context.Context, log zerolog.Logger, c bool) {
+	a := log.Info().Ctx(ctx)
+	b := log.Warn().Ctx(ctx)
+	defer a.Msg("Background on a Phi of two events after the defer") // want `zerolog call chain missing .Ctx\(ctx\)`
+	e := a
+	if c {
+		e = b
+	}
+	e.Ctx(context.Background())        // replaces the context of a when c is false
+	e.Msg("the Phi, after Background") // want `zerolog call chain missing .Ctx\(ctx\)`
+}
+
+func badEventCtxBackgroundOnPhiWithDeferredEdge(ctx context.Context, log zerolog.Logger, c bool) {
+	a := log.Info().Ctx(ctx)
+	defer a.Msg("Background on a Phi with the deferred event as an edge") // want `zerolog call chain missing .Ctx\(ctx\)`
+	e := log.Warn().Ctx(ctx)
+	if c {
+		e = a
+	}
+	e.Ctx(context.Background()) // replaces the context of a when c is true
+}
+
+// LIMITATION(#447) (false positive): The walks are path-insensitive, so a nil
+// check does not narrow the receiver. The Ctx call is taken to run on nil,
+// though no run gets to it with nil.
+
+func limitationEventCtxOnPhiWithNilUnderNilCheck(ctx context.Context, log zerolog.Logger, c bool) {
+	o := log.Info()
+	var e *zerolog.Event
+	if c {
+		e = o
+	}
+	if e != nil {
+		e.Ctx(ctx)
+		o.Msg("ctx on a Phi with nil, under a nil check") // want `zerolog call chain missing .Ctx\(ctx\)`
+	}
+}
+
+func limitationEventCtxOnPhiWithNilAfterNilReturn(ctx context.Context, log zerolog.Logger, c bool) {
+	o := log.Info()
+	var e *zerolog.Event
+	if c {
+		e = o
+	}
+	if e == nil {
+		return
+	}
+	e.Ctx(ctx)
+	o.Msg("ctx on a Phi with nil, after a return on nil") // want `zerolog call chain missing .Ctx\(ctx\)`
+}
+
+// An edge of a Phi with context in its own chain needs no Ctx call, unless a
+// fresh one can run on the event before it (#414).
+
+func badEventFreshCtxBeforePhiEdgeWithCtx(ctx context.Context, log zerolog.Logger, c bool) {
+	e0 := log.Info()
+	e1 := e0.Ctx(ctx) // e1 is e0, with context in its own chain
+	var r *zerolog.Event
+	if c {
+		e1.Ctx(context.Background()) // replaces the context of the event
+		r = e1
+	} else {
+		e0.Ctx(ctx)
+		r = e0
+	}
+	r.Msg("fresh ctx before an edge with ctx of its own") // want `zerolog call chain missing .Ctx\(ctx\)`
+}
+
+func goodEventFreshCtxBeforePhiEdgeWithCtxSetAgain(ctx context.Context, log zerolog.Logger, c bool) {
+	e0 := log.Info()
+	e1 := e0.Ctx(ctx)
+	var r *zerolog.Event
+	if c {
+		e1.Ctx(context.Background())
+		e1.Ctx(ctx)
+		r = e1
+	} else {
+		e0.Ctx(ctx)
+		r = e0
+	}
+	r.Msg("ctx after the fresh one, before an edge with ctx") // OK
+}
+
+func badEventFreshCtxBeforePhiEdgeWithLoggerCtx(ctx context.Context, log zerolog.Logger, c bool) {
+	lc := log.With().Ctx(ctx).Logger()
+	e := lc.Info() // context from the Logger, in its own chain
+	w := log.Warn()
+	var r *zerolog.Event
+	if c {
+		e.Ctx(context.Background()) // replaces it
+		r = e
+	} else {
+		w.Ctx(ctx)
+		r = w
+	}
+	r.Msg("fresh ctx before an edge with ctx from the Logger") // want `zerolog call chain missing .Ctx\(ctx\)`
+}
+
+// LIMITATION(#446) (false positive): Any fresh Ctx call that can run on the
+// event makes an edge with context of its own carry it, even one that cannot
+// run before the terminator: in a branch that returns, or after it.
+
+func limitationEventFreshCtxThatReturnsBeforePhiEdgeWithCtx(ctx context.Context, log zerolog.Logger, c, d bool) {
+	lc := log.With().Ctx(ctx).Logger()
+	e := lc.Info()
+	if d {
+		e.Ctx(context.Background()).Msg("detached") // want `zerolog call chain missing .Ctx\(ctx\)`
+		return
+	}
+	r := e
+	if c {
+		w := log.Warn()
+		w.Ctx(ctx)
+		r = w
+	}
+	r.Msg("the fresh call returns before") // want `zerolog call chain missing .Ctx\(ctx\)`
+}
+
+func limitationEventFreshCtxAfterPhiEdgeWithCtx(ctx context.Context, log zerolog.Logger, c, d bool) {
+	lc := log.With().Ctx(ctx).Logger()
+	e := lc.Info()
+	r := e
+	if c {
+		w := log.Warn()
+		w.Ctx(ctx)
+		r = w
+	}
+	if d {
+		r.Msg("the fresh call comes after") // want `zerolog call chain missing .Ctx\(ctx\)`
+		return
+	}
+	e.Ctx(context.Background()).Msg("detached") // want `zerolog call chain missing .Ctx\(ctx\)`
+}
+
+func limitationEventFreshCtxThatContinuesBeforePhiEdgeWithCtx(ctx context.Context, log zerolog.Logger, xs []int) {
+	lc := log.With().Ctx(ctx).Logger()
+	for _, x := range xs {
+		e := lc.Info()
+		if x < 0 {
+			e.Ctx(context.Background()).Msg("detached") // want `zerolog call chain missing .Ctx\(ctx\)`
+			continue
+		}
+		r := e
+		if x > 10 {
+			w := log.Warn()
+			w.Ctx(ctx)
+			r = w
+		}
+		r.Int("x", x).Msg("the fresh call continues before") // want `zerolog call chain missing .Ctx\(ctx\)`
+	}
+}
+
+// In a loop, a Phi of a later block gets its value on this run after the
+// receiver does, so its edges say nothing of the receiver (#423).
+
+func badEventCtxPhiOfLaterBlockInLoop(ctx context.Context, log zerolog.Logger, c0, c1 bool) {
+	o := log.Info()
+	e := o
+	for c0 {
+		var g *zerolog.Event
+		if c1 {
+			o.Ctx(ctx)
+			g = e
+		}
+		e.Msg("the first run logs o with no context when c1 is false") // want `zerolog call chain missing .Ctx\(ctx\)`
+		e = g
 	}
 }
 
 // ===== EVENTS STORED BACK =====
 
-// LIMITATION (false negative): e can be a or b at the Ctx call, and a or b at
-// the terminator, so the call counts for both. On the path where e is b at
-// the call and a is stored back, a has no Ctx call.
-func limitationEventCtxBeforeEventStoredBack(ctx context.Context, log zerolog.Logger, cond, back bool) {
+// e can be a or b at the Ctx call, and a or b at the terminator. On the path
+// where e is b at the call and a is stored back, a has no Ctx call (#416).
+func badEventCtxBeforeEventStoredBack(ctx context.Context, log zerolog.Logger, cond, back bool) {
 	a := log.Info()
 	b := log.Warn()
 	e := a
@@ -869,7 +1133,25 @@ func limitationEventCtxBeforeEventStoredBack(ctx context.Context, log zerolog.Lo
 	if back {
 		e = a
 	}
-	e.Msg("a stored back after Ctx on b") // LIMITATION: should report but doesn't
+	e.Msg("a stored back after Ctx on b") // want `zerolog call chain missing .Ctx\(ctx\)`
+}
+
+// LIMITATION (false negative): h.e can hold a or b at the Ctx call, and a or
+// b at the terminator. A Ctx call on a read from memory counts for each event
+// the terminator's receiver can be, so on the path where h.e holds b at the
+// call and a is stored back, a is taken to have context.
+func limitationEventCtxOnReadBeforeEventStoredBack(ctx context.Context, log zerolog.Logger, cond, back bool) {
+	a := log.Info()
+	b := log.Warn()
+	h := &inPlaceHolder{a}
+	if cond {
+		h.e = b
+	}
+	h.e.Ctx(ctx)
+	if back {
+		h.e = a
+	}
+	h.e.Msg("a stored back after Ctx on b, read from memory") // LIMITATION: should report but doesn't
 }
 
 // LIMITATION (false negative): The caller's event at p.e has a Ctx call. q

@@ -395,13 +395,37 @@ control "a nil edge of a Phi carries the event" internal/chain/event.go \
     's/ssaflow\.IsNilConst\(edge\) \|\| q\.isOther\(edge, src, fresh\)/!ssaflow.IsNilConst(edge) \&\& q.isOther(edge, src, fresh)/' \
     "${inplace[@]}"
 control "an edge of another event carries the event" internal/chain/event.go \
-    's/return \(len\(sources\.list\) > 0 && !sources\.has\(src\)\) \|\| q\.hasCtx\(v\)/return q.hasCtx(v)/' \
+    's/return \(len\(sources\.list\) > 0 && !sources\.has\(src\)\) \|\| q\.hasCtx\(v\) && !q\.freshCallCanRunOn\(src\)/return q.hasCtx(v) \&\& !q.freshCallCanRunOn(src)/' \
     "${inplace[@]}"
 control "an edge with context of its own carries the event" internal/chain/event.go \
-    's/return \(len\(sources\.list\) > 0 && !sources\.has\(src\)\) \|\| q\.hasCtx\(v\)/return len(sources.list) > 0 \&\& !sources.has(src)/' \
+    's/return \(len\(sources\.list\) > 0 && !sources\.has\(src\)\) \|\| q\.hasCtx\(v\) && !q\.freshCallCanRunOn\(src\)/return len(sources.list) > 0 \&\& !sources.has(src)/' \
     "${inplace[@]}"
 control "a Ctx call in place counts for every event it can run on" internal/chain/event.go \
-    's/if len\(cc\.sources\.list\) == 1 \{\n\t\treturn true/if true {\n\t\treturn true/' \
+    's/case len\(cc\.sources\.list\) == 1 && !cc\.mayNil:/case true:/' \
+    "${inplace[@]}"
+# #416, #414 and #423: what the walk asks of each Ctx call and each Phi edge.
+control "a Ctx call in place counts on a value that may be nil" internal/chain/event.go \
+    's/case len\(cc\.sources\.list\) == 1 && !cc\.mayNil:/case len(cc.sources.list) == 1:/' \
+    "${inplace[@]}"
+control "a Ctx call in place on a Phi counts for each event the receiver can be" internal/chain/event.go \
+    's/\tcase q\.byMemory\(cc\):\n\t\treturn q\.within\(cc\)/\tcase true:\n\t\treturn q.within(cc)/' \
+    "${inplace[@]}"
+control "a Ctx call in place on the Phi the path carries does not count" internal/chain/event.go \
+    's/\tcase q\.onCarriedPhi\(cc, carried\):\n\t\treturn true\n//' \
+    "${inplace[@]}"
+# The generated programs seldom call Ctx on a chain of a Phi, so the fixtures
+# catch this one, not TestCtxInPlaceAgreesWithLean.
+control "a Ctx call in place on a chain of the Phi the path carries does not count" internal/chain/event.go \
+    's/eventOrigin\(cc\.recv\.next\[0\], q\.ix\.closures\) == phi/cc.recv.next[0] == phi/' \
+    go test -count=1 -run 'TestZerolog/inplace' .
+control "a fresh Ctx call in place counts only on the event alone" internal/chain/event.go \
+    's/\(len\(cc\.sources\.list\) == 1 \|\| carried != nil && !q\.byMemory\(cc\)\)/len(cc.sources.list) == 1/' \
+    "${inplace[@]}"
+control "an edge with context of its own ends a path before a fresh Ctx call" internal/chain/event.go \
+    's/ \|\| q\.hasCtx\(v\) && !q\.freshCallCanRunOn\(src\)/ || q.hasCtx(v)/' \
+    "${inplace[@]}"
+control "a Phi edge counts for every Phi the path can lead back to" internal/chain/event.go \
+    's/values := q\.phisOf\(carried\)/values := q.carriedBy(carried).current/' \
     "${inplace[@]}"
 # A deferred terminator: event.go against Chain.lean (deferredAtReturns_needed).
 control "a deferred terminator is checked where it is deferred" internal/chain/event.go \

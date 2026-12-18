@@ -1,12 +1,12 @@
 import ZerologLintCtx.InPlaceInv
 
 /-!
-# A silent answer for `Ctx` in place is right, under named hypotheses
+# A silent answer for `Ctx` in place is right
 
 `InPlaceGhost.lean` has the run with the events beside it (`GReach`), and the
-hypotheses (`Prog.inPlaceHyp`). This file proves `inPlace_sound`: when the
-analyzer's walk is silent for a terminator, every run that gets to it logs an
-event that has context, or a nil event.
+programs the theorem is for (`Prog.wfPlace`). This file proves
+`inPlace_sound`: when the analyzer's walk is silent for a terminator, every
+run that gets to it logs an event that has context, or a nil event.
 
 Two invariants hold on every run.
 
@@ -15,8 +15,9 @@ Two invariants hold on every run.
 * `FwdInv`: at each point that the walk gets to with a value that is the
   origin `a`, the event `a` has context, or the chain has it and no fresh `Ctx`
   call has run on `a`. The walk goes back, and this goes forward: a step that
-  the walk passes over does not change `a`, one where it stops sets the
-  context of `a`, or makes `a`, and one where it ends not good does not occur.
+  the walk passes over does not take the context of `a` away, one where it
+  stops sets the context of `a`, or makes `a`, and one where it ends not good
+  does not occur.
 -/
 
 namespace ZerologLintCtx
@@ -107,12 +108,11 @@ def Prog.FwdInv (p : Prog) (w : WalkFor) (bt it : Nat) (S : List (Nat × Nat)) (
   ∀ c, p.Cov w bt it S s.blk s.idx c → p.den g c = some w.a →
     (g.heap w.a).ok Sources.all ∨ (w.inChain = true ∧ g.clean w.a = true)
 
-/-- What the theorem asks of the walk: the analyzer's `hasCtx`, an origin, and
-the hypotheses. -/
+/-- What the theorem asks of the walk: the analyzer's `hasCtx`, and an
+origin. -/
 structure Prog.WalkHyp (p : Prog) (w : WalkFor) : Prop where
   hasCtx : ∀ v, w.hasCtx v = true → p.verdictAt v = yes
   origin : p.isOrigin w.a = true
-  hyp : p.inPlaceHyp w.a = true
 
 theorem Prog.mem_ctxRecvs {x y : Nat} {fresh : Bool} (h : p.ctxCallOf x = some (y, fresh)) :
     y ∈ p.ctxRecvs fresh := by
@@ -120,37 +120,6 @@ theorem Prog.mem_ctxRecvs {x y : Nat} {fresh : Bool} (h : p.ctxCallOf x = some (
   unfold Prog.ctxRecvs
   refine List.mem_filterMap.2 ⟨x, List.mem_range.2 (p.lt_of_ops hop), ?_⟩
   simp [h]
-
-theorem Prog.WalkHyp.h1 {w : WalkFor} (hw : p.WalkHyp w) {x y : Nat} (h : p.ctxCallOf x = some (y, false))
-    (ha : w.a ∈ p.sources y) : p.sources y = [w.a] ∧ p.mayNil y = false := by
-  have := hw.hyp
-  unfold Prog.inPlaceHyp Prog.hypCtxAlone at this
-  simp only [Bool.and_eq_true] at this
-  have := List.all_eq_true.1 this.1.1 y (p.mem_ctxRecvs h)
-  simpa [List.contains_iff_mem, ha] using this
-
-theorem Prog.WalkHyp.h2 {w : WalkFor} (hw : p.WalkHyp w) {x y : Nat} (h : p.ctxCallOf x = some (y, true))
-    (ha : w.a ∈ p.sources y) : p.sources y = [w.a] := by
-  have := hw.hyp
-  unfold Prog.inPlaceHyp Prog.hypFreshAlone at this
-  simp only [Bool.and_eq_true] at this
-  have := List.all_eq_true.1 this.1.2 y (p.mem_ctxRecvs h)
-  simpa [List.contains_iff_mem, ha] using this
-
-theorem Prog.WalkHyp.h3 {w : WalkFor} (hw : p.WalkHyp w) {φ e : Nat} {edges : List Nat}
-    (hop : p.ops[φ]? = some (.phi edges)) (he : e ∈ edges) (ha : w.a ∈ p.sources e) (hv : p.verdictAt e = yes)
-    {x y : Nat} (h : p.ctxCallOf x = some (y, true)) : w.a ∉ p.sources y := by
-  have := hw.hyp
-  unfold Prog.inPlaceHyp Prog.hypFreshEdge at this
-  simp only [Bool.and_eq_true, Bool.or_eq_true, Bool.not_eq_true'] at this
-  rcases this.2 with h3 | h3
-  · exfalso
-    have h4 := List.any_eq_false.1 h3 φ (List.mem_range.2 (p.lt_of_phi hop))
-    simp only [hop] at h4
-    apply h4
-    exact List.any_eq_true.2 ⟨e, he, by simp [ha, hv]⟩
-  · have := List.all_eq_true.1 h3 y (p.mem_ctxRecvs h)
-    simpa [List.contains_iff_mem] using this
 
 end walk
 
@@ -181,8 +150,12 @@ theorem Prog.visit_stop {w : WalkFor} {c x : Nat} (h : p.visit w c x = .stop) :
   · left; rfl
   · cases h
 
+/-- A `Ctx` call where the walk stops runs on the origin on every run: on it
+alone, never nil, or on the Phi that the path carries, or a value of its
+chain. -/
 theorem Prog.ctxCallOn_set {w : WalkFor} {x c : Nat} (h : p.ctxCallOn w x c = .set) :
-    ∃ rv, p.ctxCallOf x = some (rv, false) ∧ w.a ∈ p.sources rv := by
+    ∃ rv, p.ctxCallOf x = some (rv, false) ∧
+      ((p.sources rv = [w.a] ∧ p.mayNil rv = false) ∨ ∃ φ, p.phiOf c = some φ ∧ p.phiOf rv = some φ) := by
   unfold Prog.ctxCallOn at h
   split at h
   · split at h <;> cases h
@@ -191,21 +164,27 @@ theorem Prog.ctxCallOn_set {w : WalkFor} {x c : Nat} (h : p.ctxCallOn w x c = .s
     · rename_i hcnt
       refine ⟨rv, hcc, ?_⟩
       unfold Prog.counts at hcnt
-      simp only [Bool.and_eq_true, decide_eq_true_eq] at hcnt
-      exact hcnt.1
+      simp only [Bool.and_eq_true, Bool.or_eq_true, beq_iff_eq, Bool.not_eq_true'] at hcnt
+      rcases hcnt.2 with h1 | ⟨hs, he⟩
+      · exact Or.inl h1
+      · obtain ⟨φ, hφ⟩ := Option.isSome_iff_exists.1 hs
+        exact Or.inr ⟨φ, hφ, he.symm.trans hφ⟩
     · cases h
   · cases h
 
-/-- A `Ctx` call on the origin is one the walk does not pass over. -/
-theorem Prog.ctxCallOn_ne_none {w : WalkFor} (hw : p.WalkHyp w) {x y c : Nat} {fresh : Bool}
-    (hcc : p.ctxCallOf x = some (y, fresh)) (ha : w.a ∈ p.sources y) : p.ctxCallOn w x c ≠ .none := by
-  cases fresh with
-  | true =>
-    have := hw.h2 hcc ha
-    simp [Prog.ctxCallOn, hcc, this]
-  | false =>
-    have := (hw.h1 hcc ha).1
-    simp [Prog.ctxCallOn, hcc, Prog.counts, this]
+/-- A `Ctx` call given a fresh context that can run on the origin is one the
+walk does not pass over. -/
+theorem Prog.ctxCallOn_fresh {w : WalkFor} {x y c : Nat} (hcc : p.ctxCallOf x = some (y, true))
+    (ha : w.a ∈ p.sources y) : p.ctxCallOn w x c = .fresh := by
+  simp [Prog.ctxCallOn, hcc, ha]
+
+/-- No `Ctx` call given a fresh context can run on the origin. -/
+theorem Prog.not_freshCanRun {w : WalkFor} (h : p.freshCanRun w.a = false) {x y : Nat}
+    (hcc : p.ctxCallOf x = some (y, true)) : w.a ∉ p.sources y := by
+  intro ha
+  unfold Prog.freshCanRun at h
+  have := List.any_eq_false.1 h y (p.mem_ctxRecvs hcc)
+  simp [ha] at this
 
 theorem Prog.FwdInv.init (w : WalkFor) (tb ti : Nat) (S : List (Nat × Nat)) (iv orc : List Nat) :
     p.FwdInv w tb ti S (p.initSt iv orc) Ghost.init := by
@@ -214,7 +193,7 @@ theorem Prog.FwdInv.init (w : WalkFor) (tb ti : Nat) (S : List (Nat × Nat)) (iv
   simp [Ghost.init, Val.ok]
 
 theorem Prog.FwdInv.exec (hwf : p.wfPlace = true) {w : WalkFor} {tb ti : Nat} {S : List (Nat × Nat)}
-    (hw : p.WalkHyp w) (hc : p.Cert w tb ti S) {s : St} {g : Ghost} (hI : p.GInv s g)
+    (hc : p.Cert w tb ti S) {s : St} {g : Ghost} (hI : p.GInv s g)
     (hF : p.FwdInv w tb ti S s g) {blk : Block} {x : Nat} (hb : p.blocks[s.blk]? = some blk)
     (hx : blk.instrs[s.idx]? = some x) {log' : Log Val} (hlog : log' ∈ p.exec x s.log) :
     p.FwdInv w tb ti S { s with idx := s.idx + 1, log := log' } (p.ghostCall x log' g) := by
@@ -246,34 +225,60 @@ theorem Prog.FwdInv.exec (hwf : p.wfPlace = true) {w : WalkFor} {tb ti : Nat} {S
       · subst hj; rw [hx] at h3; cases h3; exact hv
       · exact hps j y (by omega) h2 h3
     obtain ⟨hnone, hxa⟩ := p.visit_on hv
-    have hno : ∀ ei y fresh e, p.ops[x]? = some (.call ei (some y) fresh) → catalog[ei]? = some e →
-        e.keepsEvent = true → e.effect = .setsSlot true → g.org y ≠ some w.a := by
-      intro ei y fresh e hop he hk hs hya
-      have hcc := p.ctxCallOf_of hop he
-        (catalog_sets_ctxCall e (mem_catalog he) (Entry.keepsEvent_spec hk).1 hs)
-      exact p.ctxCallOn_ne_none hw hcc (hI.orgSome y _ hya) hnone
-    obtain ⟨hh, hcl⟩ := p.ghostCall_heap (Ne.symm hxa) log' g hno
-    rw [hh, hcl]
-    exact hF c hcov hden'
+    -- A `Ctx` call given the context in scope that the walk passes over may
+    -- run on the origin: it sets its context.
+    by_cases hset : ∃ ei y e, p.ops[x]? = some (.call ei (some y) false) ∧ catalog[ei]? = some e ∧
+        e.keepsEvent = true ∧ e.effect = .setsSlot true ∧ g.org y = some w.a
+    · obtain ⟨ei, y, e, hop, he, hk, hs, hya⟩ := hset
+      left
+      have hg : (p.ghostCall x log' g).heap w.a = (e.results false (g.heap w.a)).getD (g.heap w.a) := by
+        simp [Prog.ghostCall, hop, he, hk, hya, hs, upd]
+      rw [hg]
+      exact catalog_ctx_ok e (mem_catalog he) (Entry.keepsEvent_spec hk).1 hs _ (Val.mem_all _)
+    · have hno : ∀ ei y fresh e, p.ops[x]? = some (.call ei (some y) fresh) → catalog[ei]? = some e →
+          e.keepsEvent = true → e.effect = .setsSlot true → g.org y ≠ some w.a := by
+        intro ei y fresh e hop he hk hs hya
+        cases fresh with
+        | false => exact hset ⟨ei, y, e, hop, he, hk, hs, hya⟩
+        | true =>
+          have hcc := p.ctxCallOf_of hop he
+            (catalog_sets_ctxCall e (mem_catalog he) (Entry.keepsEvent_spec hk).1 hs)
+          have := p.ctxCallOn_fresh (c := c) hcc (hI.orgSome y _ hya)
+          rw [hnone] at this
+          cases this
+      obtain ⟨hh, hcl⟩ := p.ghostCall_heap (Ne.symm hxa) log' g hno
+      rw [hh, hcl]
+      exact hF c hcov hden'
   | stop =>
     rcases p.visit_stop hv with hset | ⟨_, hxa, hin⟩
-    · obtain ⟨rv, hcc, ha⟩ := p.ctxCallOn_set hset
-      obtain ⟨hsrc, hmn⟩ := hw.h1 hcc ha
+    · obtain ⟨rv, hcc, hcase⟩ := p.ctxCallOn_set hset
       obtain ⟨ei, e, hop, he, hrecv, hs⟩ := p.ctxCallOf_spec hcc
       obtain ⟨_, r, _, hr, _, _⟩ := p.exec_call hop hlog
       have hdr : Defined s.log rv := by simp [Defined, Prog.recvVal_some hr]
       have hk : e.keepsEvent = true := by simp [Entry.keepsEvent, hrecv, hs]
-      cases hya : g.org rv with
-      | none => rw [hI.orgNone rv hdr hya] at hmn; cases hmn
-      | some o =>
-        have := hI.orgSome rv o hya
-        rw [hsrc, List.mem_singleton] at this
-        subst this
-        left
-        have hg : (p.ghostCall x log' g).heap w.a = (e.results false (g.heap w.a)).getD (g.heap w.a) := by
-          simp [Prog.ghostCall, hop, he, hk, hya, hs, upd]
-        rw [hg]
-        exact catalog_ctx_ok e (mem_catalog he) hrecv hs _ (Val.mem_all _)
+      -- The receiver is the origin on this run.
+      have hya : g.org rv = some w.a := by
+        rcases hcase with ⟨hsrc, hmn⟩ | hphi
+        · cases hya : g.org rv with
+          | none => rw [hI.orgNone rv hdr hya] at hmn; cases hmn
+          | some o =>
+            have := hI.orgSome rv o hya
+            rw [hsrc, List.mem_singleton] at this
+            rw [this]
+        · obtain ⟨φ, hcφ, hrφ⟩ := hphi
+          have hφa : g.org φ = some w.a := by simpa [Prog.den, hcφ] using hden'
+          cases hya : g.org rv with
+          | none => rw [hI.phiNone rv φ hdr hya hrφ] at hφa; cases hφa
+          | some o =>
+            have := hI.agree rv o hya
+            simp only [Prog.den, hrφ] at this
+            rw [this] at hφa
+            exact hφa
+      left
+      have hg : (p.ghostCall x log' g).heap w.a = (e.results false (g.heap w.a)).getD (g.heap w.a) := by
+        simp [Prog.ghostCall, hop, he, hk, hya, hs, upd]
+      rw [hg]
+      exact catalog_ctx_ok e (mem_catalog he) hrecv hs _ (Val.mem_all _)
     · subst hxa
       rcases p.ghostCall_self hI hxu log' with h | h
       · exact Or.inr ⟨hin, h⟩
@@ -397,34 +402,16 @@ theorem Prog.FwdInv.enter (hwf : p.wfPlace = true) {w : WalkFor} {tb ti : Nat} {
           simp [Prog.carriedInto, hψ, hψp]
         rw [hci, hψ]
         exact hden
-  · -- The path does not take the edge: a Phi of the block that the value is
+  · -- The path does not take the edge: the Phi of the block that the value is
     -- takes nil there, or another event, or one with context of its own.
     unfold Prog.edgeCarries at hE
     simp only [Bool.not_eq_true, List.all_eq_false] at hE
     obtain ⟨φ, hφ, hbad⟩ := hE
-    simp only [Bool.or_eq_false_iff, Bool.not_eq_false', List.contains_iff_mem] at hbad
-    obtain ⟨hreach, hbad⟩ := hbad
+    simp only [Bool.or_eq_false_iff, bne_eq_false_iff_eq] at hbad
+    obtain ⟨hψ, hbad⟩ := hbad
     obtain ⟨edges, hop, _⟩ := (p.wfPlace_block hwf hbt).2.2.2.2.1 φ hφ
     rw [hop] at hbad
     simp only at hbad
-    -- The value is the Phi.
-    obtain ⟨u, hu, hst'⟩ := closeIter_steps _ hreach
-    rw [List.mem_singleton] at hu
-    subst hu
-    have hdφ : p.defBlk φ = b' := (p.wfPlace_block hwf hbt).2.2.2.1 φ (List.mem_append_left _ hφ)
-    have hψ : p.phiOf u = some φ := by
-      rcases p.steps_split hwf hst' with hch | ⟨edges', e', ho', he', _, hs'⟩
-      · exact p.phiOf_of_phi (hch.originOf_eq (p.sameRecv_phi hop) _ (p.originOf_terminal hwf u)) hop
-      · exfalso
-        have hψ' := p.phiOf_of_phi rfl ho'
-        unfold Prog.den at hden
-        rw [hψ'] at hden
-        simp only at hden
-        have h1 := p.before_le (hI'.before _ (hI'.orgDef _ _ hden))
-        have h2 := p.steps_defBlk hwf hs'
-        have h3 := p.defBlk_edge_lt hwf ho' he'
-        simp only at h1
-        omega
     unfold Prog.den at hden
     rw [hψ] at hden
     simp only at hden
@@ -432,7 +419,6 @@ theorem Prog.FwdInv.enter (hwf : p.wfPlace = true) {w : WalkFor} {tb ti : Nat} {
     rw [hget] at hbad
     simp only at hbad
     have hsa := hI.orgSome e w.a he
-    have hem : e ∈ edges := List.mem_of_getElem? hget
     have hbad' : p.isNil e = true ∨ p.isOther w e = true := by
       cases h1 : p.isNil e <;> cases h2 : p.isOther w e <;> simp_all
     rcases hbad' with hnil | hoth
@@ -442,7 +428,7 @@ theorem Prog.FwdInv.enter (hwf : p.wfPlace = true) {w : WalkFor} {tb ti : Nat} {
       · cases hoth
       · simp only [Bool.or_eq_true, Bool.and_eq_true, Bool.not_eq_true', decide_eq_true_eq,
           List.isEmpty_eq_false_iff] at hoth
-        have hhas : w.hasCtx e = true := by
+        obtain ⟨hhas, hnf⟩ : w.hasCtx e = true ∧ p.freshCanRun w.a = false := by
           rcases hoth with ⟨_, h⟩ | h
           · exact absurd hsa (by simpa using h)
           · exact h
@@ -452,7 +438,7 @@ theorem Prog.FwdInv.enter (hwf : p.wfPlace = true) {w : WalkFor} {tb ti : Nat} {
           | true => rfl
           | false =>
             obtain ⟨x, y, hxy, hay⟩ := hI.clean w.a hcl
-            exact absurd hay (hw.h3 hop hem hsa hv hxy)
+            exact absurd hay (p.not_freshCanRun hnf hxy)
         obtain ⟨uv, huv⟩ := Option.isSome_iff_exists.1 hd
         left
         exact hI.mono e w.a uv hclean he huv (silent_sound p (p.wfPlace_wf hwf) hv s hR uv huv)
@@ -469,7 +455,7 @@ theorem GReach.fwd {p : Prog} (hwf : p.wfPlace = true) {w : WalkFor} {tb ti : Na
     | some x =>
       obtain ⟨log', hlog, rfl⟩ := p.step_instr hwf hb hx ht
       rw [p.gstep_instr hb hx]
-      exact ih.exec hwf hw hc hI hb hx hlog
+      exact ih.exec hwf hc hI hb hx hlog
     | none =>
       obtain ⟨b', bt, hb', hbt, rfl⟩ := p.step_end hwf hb hx hI.ret ht
       rw [p.gstep_end hb hx hbt]
@@ -501,7 +487,7 @@ event before the point, wherever it was read from (`Ghost.logged`).
 The point need not be the place of a call on `r`. `inPlace_sound` takes it at
 the terminator, and `deferred_sound` at each return. -/
 theorem inPlace_sound_at (p : Prog) (hwf : p.wfPlace = true) {r b k : Nat}
-    (hyp : ∀ a ∈ p.sources r, p.inPlaceHyp a = true) (h : p.silentAtPoint r b k = true) :
+    (h : p.silentAtPoint r b k = true) :
     ∀ s g, GReach p s g → s.blk = b → s.idx = k → (g.logged r).ok Sources.all := by
   intro s g hR hb hk
   subst hb hk
@@ -543,8 +529,7 @@ theorem inPlace_sound_at (p : Prog) (hwf : p.wfPlace = true) {r b k : Nat}
         have hc := p.cert_of_walkGood (w := w) hg
         have hw : p.WalkHyp w :=
           { hasCtx := fun v hv => p.hasCtxTable_yes hv
-            origin := (List.mem_filter.1 has).2
-            hyp := hyp a has }
+            origin := (List.mem_filter.1 has).2 }
         have hF := hR.fwd hwf hw hc
         obtain ⟨blk, hb, _⟩ := hI.blk
         have hcov : p.Cov w s.blk s.idx (p.walkSet w s.blk s.idx) s.blk s.idx r :=
@@ -559,16 +544,15 @@ event that has context, or a nil event: the state of the event that the
 receiver `r` is, which `Ctx` calls change in place (`Ghost.logged`).
 
 The program is one of nil events, calls and Phis, with no loop
-(`Prog.wfPlace`), and the events the receiver can be meet the hypotheses of
-#416 and #414 (`Prog.inPlaceHyp`). `InPlaceCosts.lean` has, for each
-hypothesis and for the loops, a program where the analyzer is silent and a
-run logs an event with no context. -/
+(`Prog.wfPlace`). The walk asks of each `Ctx` call what the run needs, so
+nothing is asked of the events. `InPlaceCosts.lean` has the programs that
+#414, #416 and #423 found, which the analyzer now reports. -/
 theorem inPlace_sound (p : Prog) (hwf : p.wfPlace = true) {t r : Nat} (hr : p.termRecv t = some r)
-    (hyp : ∀ a ∈ p.sources r, p.inPlaceHyp a = true) (h : p.silentAt t = true) :
+    (h : p.silentAt t = true) :
     ∀ s g, GReach p s g → p.pointOf t = some (s.blk, s.idx) → (g.logged r).ok Sources.all := by
   intro s g hR hpt
   unfold Prog.silentAt at h
   rw [hr, hpt] at h
-  exact inPlace_sound_at p hwf hyp h s g hR rfl rfl
+  exact inPlace_sound_at p hwf h s g hR rfl rfl
 
 end ZerologLintCtx

@@ -16,9 +16,8 @@ logs the state of the event its receiver is, not the snapshot
 (`Ghost.logged`). The `St` half is a run of `Prog.step`, so `silent_sound`
 holds for it.
 
-The file also has the programs the theorem is for (`Prog.wfPlace`), its
-hypotheses (`Prog.inPlaceHyp`), and facts about closures, the catalog and the
-order of the blocks.
+The file also has the programs the theorem is for (`Prog.wfPlace`), and facts
+about closures, the catalog and the order of the blocks.
 -/
 
 namespace ZerologLintCtx
@@ -106,10 +105,6 @@ theorem Steps.mem_of_closed {next : Nat → List Nat} {L : List Nat}
   | refl => exact hx
   | tail _ hz ih => exact hc _ ih _ hz
 
-/-- The closure of `v` under `next`, as `Prog.closedUnder` checks it. -/
-def Prog.reach (p : Prog) (next : Nat → List Nat) (v : Nat) : List Nat :=
-  closeIter next (p.ops.length + 1) [v]
-
 theorem Prog.mem_reach_self (p : Prog) (next : Nat → List Nat) (v : Nat) : v ∈ p.reach next v :=
   mem_closeIter_of_mem _ (List.mem_singleton.2 rfl)
 
@@ -174,21 +169,6 @@ theorem catalog_ctx_ok :
 
 /-! ## The programs the theorem is for -/
 
-/-- One step back from `v` that may give nil: the receiver of a method that
-returns it, or each edge of a Phi, nil included. -/
-def Prog.nilNext (p : Prog) (v : Nat) : List Nat :=
-  match p.sameRecv v with
-  | some r => [r]
-  | none =>
-    match p.ops[v]? with
-    | some (.phi edges) => edges
-    | _ => []
-
-/-- `v` may be a nil event on some run: a nil event, or a call that returns
-nil, is one of the values it is back through methods and Phis. -/
-def Prog.mayNil (p : Prog) (v : Nat) : Bool :=
-  (p.reach p.nilNext v).any fun w => p.isNil w || p.givesNil w
-
 /-- The block that `x` is a Phi or an instruction of. -/
 def Prog.defBlk (p : Prog) (x : Nat) : Nat :=
   ((List.range p.blocks.length).find? fun b =>
@@ -234,41 +214,6 @@ def Prog.wfPlace (p : Prog) : Bool :=
       | _ => true)) &&
   (List.range p.ops.length).all (fun v => (p.sameRecv (p.originOf p.ops.length v)).isNone) &&
   p.closedUnder p.evNext && p.closedUnder p.nilNext
-
-/-- The `Ctx` calls of the program given a fresh context, by their receiver,
-or given the context in scope. -/
-def Prog.ctxRecvs (p : Prog) (fresh : Bool) : List Nat :=
-  (List.range p.ops.length).filterMap fun x =>
-    (p.ctxCallOf x).bind fun yf => if yf.2 = fresh then some yf.1 else none
-
-/-- #416: a `Ctx` call that can run on `a` runs on `a` alone, and never on nil.
-It counts for `a` (`counts`), but on a run where its receiver is nil, or is
-another event, it does nothing to `a`. -/
-def Prog.hypCtxAlone (p : Prog) (a : Nat) : Bool :=
-  (p.ctxRecvs false).all fun y => !(p.sources y).contains a || (p.sources y == [a] && !p.mayNil y)
-
-/-- #416: a `Ctx` call given a fresh context that can run on `a` runs on `a`
-alone. Otherwise the walk passes it over (`freshOn`), and it may replace the
-context of `a`. -/
-def Prog.hypFreshAlone (p : Prog) (a : Nat) : Bool :=
-  (p.ctxRecvs true).all fun y => !(p.sources y).contains a || p.sources y == [a]
-
-/-- #414: when a Phi edge that can be `a` has context in its own chain, no
-`Ctx` call given a fresh context can run on `a`. The walk ends a path at such
-an edge as one that needs no `Ctx` call (`isOther`), so it does not see a
-fresh one before it. -/
-def Prog.hypFreshEdge (p : Prog) (a : Nat) : Bool :=
-  !((List.range p.ops.length).any fun φ =>
-      match p.ops[φ]? with
-      | some (.phi edges) => edges.any fun e => (p.sources e).contains a && p.verdictAt e == yes
-      | _ => false) ||
-    (p.ctxRecvs true).all fun y => !(p.sources y).contains a
-
-/-- **The hypotheses of `inPlace_sound`**, for the origin `a`. For each, a
-program on which the analyzer is silent and a run logs the event with no
-context is in `InPlaceCosts.lean`. -/
-def Prog.inPlaceHyp (p : Prog) (a : Nat) : Bool :=
-  p.hypCtxAlone a && p.hypFreshAlone a && p.hypFreshEdge a
 
 /-! ## A run with events -/
 

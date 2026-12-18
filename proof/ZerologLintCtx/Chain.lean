@@ -60,16 +60,16 @@ call that ran on it before the return, `Ctx` calls in place included.
 The hypothesis is that the run gets to a return: each call before it
 returned. `deferred_returns_needed` shows a run that panics in a call, where
 the terminator logs an event with no context. The program and the events are
-as `inPlace_sound` has them (`Prog.wfPlace`, `Prog.inPlaceHyp`). -/
+as `inPlace_sound` has them (`Prog.wfPlace`). -/
 theorem deferred_sound (p : Prog) (hwf : p.wfPlace = true) {t r bt it : Nat}
     (hr : p.termRecv t = some r) (hpt : p.pointOf t = some (bt, it))
-    (hyp : ∀ a ∈ p.sources r, p.inPlaceHyp a = true) (h : p.silentDeferred t = true) :
+    (h : p.silentDeferred t = true) :
     ∀ s g, GReach p s g → s.blk ∈ p.returnsAfter bt → s.idx = p.blockLen s.blk →
       (g.logged r).ok Sources.all := by
   intro s g hR hb hk
   unfold Prog.silentDeferred at h
   rw [hr, hpt] at h
-  exact inPlace_sound_at p hwf hyp (List.all_eq_true.1 h s.blk hb) s g hR rfl hk
+  exact inPlace_sound_at p hwf (List.all_eq_true.1 h s.blk hb) s g hR rfl hk
 
 /-! ## What the hypothesis costs, and the guard -/
 
@@ -96,10 +96,9 @@ runs the terminator. -/
 theorem deferred_returns_needed :
     deferPanicProg.wfPlace = true ∧ deferPanicProg.termRecv 2 = some 1 ∧
       deferPanicProg.silentDeferred 2 = true ∧
-      (∀ a ∈ deferPanicProg.sources 1, deferPanicProg.inPlaceHyp a = true) ∧
       ∃ s g, GReach deferPanicProg s g ∧ deferPanicProg.pointOf 3 = some (s.blk, s.idx) ∧
         ¬ (g.logged 1).ok Sources.all :=
-  ⟨by decide +kernel, rfl, by decide +kernel, by decide +kernel,
+  ⟨by decide +kernel, rfl, by decide +kernel,
     Prog.bad_of_badGhostRun (picks := [0, 0, 0]) (by decide +kernel)⟩
 
 /-- The run that `picks` takes gets to the end of a block after `b` that
@@ -132,6 +131,6 @@ theorem deferredAtReturns_needed :
         s.idx = deferPanicProg.blockLen s.blk → (g.logged 1).ok Sources.all := by
   have hd : deferPanicProg.silentDeferred 2 = true := by decide +kernel
   exact ⟨by decide +kernel, hd, Prog.returns_of_returnRun (picks := [0, 0, 0, 0, 0]) (by decide +kernel),
-    deferred_sound deferPanicProg (by decide +kernel) (t := 2) (it := 2) rfl (by decide +kernel) (by decide +kernel) hd⟩
+    deferred_sound deferPanicProg (by decide +kernel) (t := 2) (it := 2) rfl (by decide +kernel) hd⟩
 
 end ZerologLintCtx

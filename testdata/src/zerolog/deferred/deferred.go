@@ -156,6 +156,26 @@ func badDeferredMsgFreshCtxOnPhiOfEventsMadeOnce(ctx context.Context, log zerolo
 	}
 }
 
+// The same, with the fresh Ctx call on a path that leaves the loop, so the
+// walk back from the defer does not pass it: only the walk forward, which
+// keeps the Phi of events made once, finds it.
+func badDeferredMsgFreshCtxOnPhiOfEventsMadeOnceThenBreak(ctx context.Context, log zerolog.Logger, n int, cond bool) {
+	a := log.Info().Ctx(ctx)
+	b := log.Warn().Ctx(ctx)
+	for attempt := 0; attempt < n; attempt++ {
+		e := a
+		if cond {
+			e = b
+		}
+		if attempt == 0 {
+			defer e.Msg("deferred, Phi of events made once, then break") // want `zerolog call chain missing .Ctx\(ctx\)`
+			continue
+		}
+		e.Ctx(context.Background())
+		break
+	}
+}
+
 // The loop Phi runs again with the Info event of the next iteration, which is
 // made in the loop, so it is not the deferred one.
 func goodDeferredMsgFreshCtxAfterLoopOnNextRun(ctx context.Context, log zerolog.Logger, n int) {

@@ -84,11 +84,11 @@ import ZerologLintCtx
 #print axioms ZerologLintCtx.Guards.unsound_of_badRunWith
 #print axioms ZerologLintCtx.handoff_shapes
 #print axioms ZerologLintCtx.hasLeaf_leaf
-#print axioms ZerologLintCtx.inPlace_ctxAlone_needed_nil
-#print axioms ZerologLintCtx.inPlace_ctxAlone_needed_two
-#print axioms ZerologLintCtx.inPlace_freshAlone_needed
-#print axioms ZerologLintCtx.inPlace_freshEdge_needed
-#print axioms ZerologLintCtx.inPlace_loop_needed
+#print axioms ZerologLintCtx.inPlace_ctxOnNil_reported
+#print axioms ZerologLintCtx.inPlace_ctxOnTwo_reported
+#print axioms ZerologLintCtx.inPlace_freshEdge_reported
+#print axioms ZerologLintCtx.inPlace_freshOnTwo_reported
+#print axioms ZerologLintCtx.inPlace_loop_reported
 #print axioms ZerologLintCtx.inPlace_sound
 #print axioms ZerologLintCtx.inPlace_sound_applies
 #print axioms ZerologLintCtx.inPlace_sound_at
@@ -168,7 +168,7 @@ import ZerologLintCtx
 #print axioms ZerologLintCtx.Prog.Chain.steps
 #print axioms ZerologLintCtx.Prog.ctxCallOf_of
 #print axioms ZerologLintCtx.Prog.ctxCallOf_spec
-#print axioms ZerologLintCtx.Prog.ctxCallOn_ne_none
+#print axioms ZerologLintCtx.Prog.ctxCallOn_fresh
 #print axioms ZerologLintCtx.Prog.ctxCallOn_set
 #print axioms ZerologLintCtx.Prog.defBlk_edge_lt
 #print axioms ZerologLintCtx.Prog.defBlk_of_has
@@ -244,6 +244,7 @@ import ZerologLintCtx
 #print axioms ZerologLintCtx.Prog.mem_storePlaces
 #print axioms ZerologLintCtx.Prog.mem_topOf
 #print axioms ZerologLintCtx.Prog.not_allFine_of_badRun
+#print axioms ZerologLintCtx.Prog.not_freshCanRun
 #print axioms ZerologLintCtx.Prog.originOf_of_none
 #print axioms ZerologLintCtx.Prog.originOf_same
 #print axioms ZerologLintCtx.Prog.originOf_self
@@ -259,8 +260,10 @@ import ZerologLintCtx
 #print axioms ZerologLintCtx.Prog.phi_nilNext
 #print axioms ZerologLintCtx.Prog.phiEdge_spec
 #print axioms ZerologLintCtx.Prog.phiOf_eq
+#print axioms ZerologLintCtx.Prog.phiOf_none_of
 #print axioms ZerologLintCtx.Prog.phiOf_of_phi
 #print axioms ZerologLintCtx.Prog.phiOf_phi
+#print axioms ZerologLintCtx.Prog.phiOf_same
 #print axioms ZerologLintCtx.Prog.phiVal_eq
 #print axioms ZerologLintCtx.Prog.placed_at
 #print axioms ZerologLintCtx.Prog.placeOf_root
@@ -295,9 +298,6 @@ import ZerologLintCtx
 #print axioms ZerologLintCtx.Prog.visit_stop
 #print axioms ZerologLintCtx.Prog.walkFrom_ge
 #print axioms ZerologLintCtx.Prog.walkFrom_succ
-#print axioms ZerologLintCtx.Prog.WalkHyp.h1
-#print axioms ZerologLintCtx.Prog.WalkHyp.h2
-#print axioms ZerologLintCtx.Prog.WalkHyp.h3
 #print axioms ZerologLintCtx.Prog.wf_afterClosed
 #print axioms ZerologLintCtx.Prog.wf_call
 #print axioms ZerologLintCtx.Prog.wf_clo

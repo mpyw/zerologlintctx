@@ -514,10 +514,33 @@ there between the two reads, so `gh.e.Ctx(ctx); gh.e.Msg("x")` is reported.
 
 Each source of the terminator's receiver must then have a `Ctx` call, given
 a context that is not fresh, on every path from the source to the
-terminator. A `Ctx` call counts for a source when it runs on a value that
-can be that source, and on no event the receiver cannot be. So a call on
-another read of the same variable, or on another variable the event was
-copied to, counts:
+terminator. A `Ctx` call counts for a source when it runs on that source on
+every run that gets to it (`eventQuery.counts`, #416):
+
+- Its receiver can be that source alone, and is never nil: no Phi on the way
+  back has a nil edge, and no read can see nil stored.
+- Or its receiver is the Phi of events that the path carries in place of the
+  terminator's receiver there, or a value of its chain, back through the
+  methods that return the event (`eventQuery.onCarriedPhi`). Whichever event
+  the Phi is, the call runs on it. `Event.Discard` returns nil, so a chain
+  through it is not one.
+
+A call on a value that can be another event, or nil, may write nothing to the
+source:
+
+```go
+var e *zerolog.Event
+if cond {
+    e = o
+}
+e.Ctx(ctx)              // nil when cond is false
+o.Msg("x")              // reported
+```
+
+When the call or the terminator's receiver is read from memory, the call
+counts when it runs on no event the receiver cannot be, as the "Events stored
+back" limitation says. So a call on another read of the same variable, or on
+another variable the event was copied to, counts:
 
 ```go
 h := holder{logger.Info()} // type holder struct{ *zerolog.Event }
@@ -531,14 +554,20 @@ the entry of the function fails when the function does not make the source,
 as for a parameter. A path that does not carry the source needs no call for
 it: it takes an edge of a Phi the receiver is read through that is nil,
 another event, or one with context of its own, or it stores such a value
-where the receiver is read from. A path that takes the edge of a Phi the
+where the receiver is read from. Context of its own counts only when no `Ctx`
+call given a fresh context can run on the source, since one before the edge
+replaces it (#414). That is any such call of the function, even one that
+cannot run before the terminator (#446). A path that takes the edge of a Phi the
 receiver is, back through the methods that return the event and through
 reads from memory that see only that Phi, stored there before the read on
 every path, as `(&box{e}).v` does, carries that edge before it, so only a
 store where the edge is read from ends it (`eventQuery.carriedInto`,
-`eventIndex.phiOf`). Only the Phis that edge is read through decide where it
-goes on, so a path back around a loop carries the event stored at the end of
-the iteration up to where it is made or given:
+`eventIndex.phiOf`). Only the Phi that the value the path carries is decides
+where it goes on, when that value is not read from memory (#423). In a loop,
+a Phi of a later block that it leads back to through the loop header gets
+its value on this run after it, so its edges say nothing of it. So a path
+back around a loop carries the event stored at the end of the iteration up to
+where it is made or given:
 
 ```go
 e := (&box{logger.Info()}).v.Ctx(ctx)
@@ -673,15 +702,17 @@ more than quadratic time before (#247), and checks that it grows no faster
 than the square of the number of terminators.
 
 A `Ctx` call given a fresh context replaces the context of the event, so the
-last `Ctx` call on a path decides. Such a call counts only when it runs on
-the source alone, and on the same run of it (see below), or on the Phi of
-events that the path carries in place of the receiver there. Either of the
-two may be read back from memory, as `(&box{e}).v` is. Whichever event
-that Phi is, the call replaces its context (`eventQuery.freshOnCarried`).
-A store of such a Phi after the call keeps the fresh context, as a store of
-the source alone does, since a path takes each edge of the Phi in turn.
-Any other call that may run on another event may leave the context as it
-was:
+last `Ctx` call on a path decides. Such a call counts when it can run on the
+source, on the same run of it (see below), since on some run it replaces the
+context of the source (#416). It counts too when it runs on the Phi of events
+that the path carries in place of the receiver there. Either of the two may
+be read back from memory, as `(&box{e}).v` is. Whichever event that Phi is,
+the call replaces its context (`eventQuery.onCarried`). A store of such a
+Phi after the call keeps the fresh context, as a store of the source alone
+does, since a path takes each edge of the Phi in turn. When the call or the
+receiver is read from memory, or the walk to the returns after a `defer` no
+longer carries the receiver, a call counts only when it runs on the source
+alone:
 
 | Chain of the receiver | Reported when |
 |-----------------------|---------------|
@@ -1639,6 +1670,8 @@ negative is a missed report.
 | An IIFE with an unreachable return | Every return of the func literal is checked, even one that cannot run | `iife` |
 | A pointer put in a field, with a call after it (#390) | A store through a pointer read back from a field may not be followed. That is so when a call, a `go` or `defer` statement, or a store through another pointer may run first. It counts from where the pointer is put in the field to where the field is read. For a second load of the pointer from memory, such as `m.f` read again, it also counts from the first load to the second. That includes the calls that make the value stored | `memory` |
 | A loop with a counter of one run (#391) | `for i := 0; i < 1; i++` always runs once, but its check is on a Phi of the counter, which is not folded. An in-place `e.Ctx(ctx)` in it is taken to be skipped. `for range 1` is folded (see [Branches on Constants](#branches-on-constants)) | `inplace` |
+| A fresh `Ctx` call that cannot reach the terminator (#446) | An edge of a Phi with context of its own carries the event when any fresh `Ctx` call of the function can run on it. That includes one in a branch that returns, or one after the terminator. The path then needs a `Ctx` call before the event is made | `inplace` |
+| A nil check on the receiver of `Ctx` (#447) | A `Ctx` call in place on a value that may be nil does not count. A nil check, `if e != nil` or `if e == nil { return }`, does not narrow the value, so a call under it does not count either | `inplace` |
 | Related branch conditions (#430) | The walks do not know the branch conditions, so they take paths that no run takes. Such a path is through two branches whose conditions exclude each other, such as `if !c` and `if c`, or `i == 0` and `i == 1` in one iteration. A fresh `Ctx` call on it is taken to run before the terminator, or after the `defer` | `freshctx`, `deferred` |
 
 ### False negatives
@@ -1649,7 +1682,7 @@ negative is a missed report.
 | A Logger used as `io.Writer` | A call through `io.Writer`, such as `fmt.Fprint(l, "x")`, is not checked | `directlog` |
 | An event used through an interface | A call of a method through an interface the event is assigned to, such as `w.Msg("x")` for `var w interface{ Msg(string) } = log.Info()`, is not checked | `variables` |
 | Events made in a loop | A value can hold the event of the latest run of a call on one path, and of an earlier run on another. A `Ctx` call on it counts for the latest run on both paths | `inplace` |
-| Events stored back | A `Ctx` call on a read that can see several events counts for each of them. It counts even where a path stores one of those events back over another after the call | `inplace` |
+| Events stored back | A `Ctx` call on a read from memory that can see several events counts for each of them that the terminator's receiver can be. It counts even where a path stores one of those events back over another after the call, or where the read sees nil. A fresh one on such a read counts only when it can see one event | `inplace` |
 | The caller's event copied over | A `Ctx` call on the caller's event at a place counts at later reads of the place. It counts even when another value of the caller's is copied over it in between | `inplace` |
 | Panics | A deferred call, or a deferred closure that reads a variable it captures, is checked at the returns after its `defer` statement. It is not checked at the points where a panic could run it | `deferred` |
 | Writes through another reference (#115) | A write through a pointer passed to a function is not seen. Nor is one through another slice of the same array, or another pointer parameter. Nor is a store to a variable that a Phi of pointers may point to, made after a store through the Phi, such as `*p = l; a = base` for `p` that is `&a` or `&b`. The value stored before it is taken as the one read | `memory`, `phi` |
