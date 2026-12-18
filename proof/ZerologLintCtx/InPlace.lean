@@ -310,23 +310,28 @@ def Prog.hasCtxTable (p : Prog) : Nat → Bool :=
   let tbl := (List.range p.ops.length).map fun v => p.verdictAt v == yes
   fun v => tbl.getD v false
 
-/-- **The analyzer's answer for the terminator `t`**: silent when the event
-that its receiver runs on has context (`receiverHasCtx`, `tracing.go:568`, and
-`eventCtxSetInPlace`, `event.go:265`). With no `Ctx` call on an event in the
-function, or with context in the chain and no fresh one, the answer is the
-trace. Otherwise each origin the receiver can be must pass its walk. -/
+/-- The analyzer's answer for an event read through `r`, at the point before
+the `it`th instruction of block `bt`: silent when the event has context there
+(`receiverHasCtx`, `tracing.go:568`, and `eventCtxSetInPlace`, `event.go:265`).
+With no `Ctx` call on an event in the function, or with context in the chain
+and no fresh one, the answer is the trace. Otherwise each origin `r` can be
+must pass its walk from the point. -/
+def Prog.silentAtPoint (p : Prog) (r bt it : Nat) : Bool :=
+  let inChain := p.verdictAt r == yes
+  let calls := p.ctxCalls
+  if calls.isEmpty || (inChain && !calls.any fun x => (p.ctxCallOf x).any (·.2)) then inChain
+  else
+    let s := p.sources r
+    if s.isEmpty then inChain
+    else
+      let hasCtx := p.hasCtxTable
+      p.evClosed && s.all fun a => p.walkGood ⟨r, a, inChain, hasCtx⟩ bt it
+
+/-- **The analyzer's answer for the terminator `t`**: `silentAtPoint` for its
+receiver, at its own point. -/
 def Prog.silentAt (p : Prog) (t : Nat) : Bool :=
   match p.termRecv t, p.pointOf t with
-  | some r, some (bt, it) =>
-    let inChain := p.verdictAt r == yes
-    let calls := p.ctxCalls
-    if calls.isEmpty || (inChain && !calls.any fun x => (p.ctxCallOf x).any (·.2)) then inChain
-    else
-      let s := p.sources r
-      if s.isEmpty then inChain
-      else
-        let hasCtx := p.hasCtxTable
-        p.evClosed && s.all fun a => p.walkGood ⟨r, a, inChain, hasCtx⟩ bt it
+  | some r, some (bt, it) => p.silentAtPoint r bt it
   | _, _ => false
 
 end ZerologLintCtx

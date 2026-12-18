@@ -21,6 +21,9 @@ import ZerologLintCtx
 #print axioms ZerologLintCtx.closeIter_steps
 #print axioms ZerologLintCtx.Cover.meet_eq_must
 #print axioms ZerologLintCtx.Cover.meet_ne_none
+#print axioms ZerologLintCtx.deferred_returns_needed
+#print axioms ZerologLintCtx.deferred_sound
+#print axioms ZerologLintCtx.deferredAtReturns_needed
 #print axioms ZerologLintCtx.defined_append
 #print axioms ZerologLintCtx.direct_logs_exact
 #print axioms ZerologLintCtx.disjoint_needed
@@ -53,6 +56,7 @@ import ZerologLintCtx
 #print axioms ZerologLintCtx.inPlace_loop_needed
 #print axioms ZerologLintCtx.inPlace_sound
 #print axioms ZerologLintCtx.inPlace_sound_applies
+#print axioms ZerologLintCtx.inPlace_sound_at
 #print axioms ZerologLintCtx.inProgress_no_wrong
 #print axioms ZerologLintCtx.inProgress_yes_wrong
 #print axioms ZerologLintCtx.instOf_cons_ne
@@ -201,6 +205,7 @@ import ZerologLintCtx
 #print axioms ZerologLintCtx.Prog.reach_closed
 #print axioms ZerologLintCtx.Prog.reach_sub
 #print axioms ZerologLintCtx.Prog.recvVal_some
+#print axioms ZerologLintCtx.Prog.returns_of_returnRun
 #print axioms ZerologLintCtx.Prog.runPicks_reach
 #print axioms ZerologLintCtx.Prog.sameRecv_call
 #print axioms ZerologLintCtx.Prog.sameRecv_evNext

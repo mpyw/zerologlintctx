@@ -193,8 +193,6 @@ of the tracer. `alt_cycle_entry_matters` shows what it costs when it fails.
   model reads as the trace of `Cycle.lean`, without a memo.
 * The guards of what is not modeled here, and of dead-edge pruning (roadmap
   step 5). Each waits for its model.
-* The chain statement. It needs the hypothesis that each call before it
-  returned. Roadmap step 4 is not done until it is.
 
 ## A silent answer for `Ctx` in place (`InPlace.lean`, `InPlaceGhost.lean`, `InPlaceInv.lean`, `InPlaceSound.lean`, `InPlaceCosts.lean`, `internal/chain/event.go`)
 
@@ -216,6 +214,7 @@ terminator logs the state of its event, not the snapshot its value holds
 | The ghost agrees with the program: the event a value is is one of its sources, or the value may be nil. While no fresh `Ctx` call has run on an event, a snapshot with context means the event has it | `GInv`, kept by `GReach.ginv` | |
 | At a point that the walk gets to with a value whose event is the origin `a`, `a` has context, or the chain has it and no fresh `Ctx` call has run on `a` | `FwdInv`, kept by `GReach.fwd` | |
 | **A silent answer for `Ctx` in place is right**: when `Prog.silentAt` holds for a terminator, every run that gets to it logs an event with context, or a nil event | `inPlace_sound` | `TestCtxInPlaceAgreesWithLean`, both ways |
+| The answer at any point is right for the event there, after every call that ran on it before the point | `inPlace_sound_at` | |
 | The hypotheses do not leave out every program that needs the walk | `inPlace_sound_applies` | |
 
 `inPlace_sound` asks for a program with no loop, each value defined once
@@ -261,7 +260,38 @@ walk that is silent with it, so the nil edge has a floor there too.
   event parameter (`resolve` refuses a `Parameter`).
 * Memory, closures and func literals next to a `Ctx` call. The exporter
   refuses them.
-* The chain statement, and the closure forms that #413 left out.
+* A deferred terminator in a loop, or with memory or closures next to it:
+  the exporter refuses a `defer`, so no differential test holds
+  `Prog.silentDeferred` to `ctxSetAfterDefer` yet (the next section).
+* The closure forms that #413 left out.
+
+## The chain statement: a deferred terminator (`Chain.lean`, `internal/chain/event.go`)
+
+`silent_sound` and `inPlace_sound` are per call: a terminator logs at its own
+point, and a call before it that does not return ends the run before it logs.
+They need no hypothesis about the calls before it.
+
+A deferred terminator logs at the end of the run, the event as the whole chain
+of calls on it left it. The analyzer checks it at each return after the
+`defer` (`ctxSetAfterDefer`, `event.go:737`). `Prog.silentDeferred` is the
+walk back from the end of each of those returns.
+
+| Claim | Theorem | Go check |
+| --- | --- | --- |
+| **The chain statement**: when `Prog.silentDeferred` holds, every run that gets to a return after the `defer` logs an event with context, or a nil event | `deferred_sound` | |
+| Checked where it is deferred, the terminator is a false alarm: every return has context | `deferredAtReturns_needed` | "a deferred terminator is checked where it is deferred" (`TestZerolog/deferred`) |
+
+`deferred_sound` asks what `inPlace_sound` asks, and that the run gets to a
+return: each call before it returned.
+
+| Hypothesis | Without it | Theorem | Go check |
+| --- | --- | --- | --- |
+| The run gets to a return | `defer e.Msg("x"); e.Object("k", obj); e.Ctx(ctx)` is silent, and a panic in the marshaler runs `Msg` with no context | `deferred_returns_needed` | The LIMITATION fixtures under `// ===== PANICS =====` in `testdata/src/zerolog/deferred` (the known limitation "Panics") |
+
+No differential test holds `Prog.silentDeferred` to `ctxSetAfterDefer`, which
+walks forward from the `defer`: the exporter of `lean_inplace_test.go`
+refuses a `defer`. The fixtures in `testdata/src/zerolog/deferred` hold the
+programs of the theorems.
 
 ## The trace state (`ZerologLintCtx/State.lean`, `internal/chain/tracing.go`)
 
