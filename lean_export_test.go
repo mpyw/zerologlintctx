@@ -194,6 +194,15 @@ func setExportCatalog(t *testing.T) {
 	exportCatalog = catalog
 }
 
+// exportCatalogIndex returns the index in the Lean port of a function or
+// method of zerolog, which the exporter gives as the entry of a call.
+//
+//declscope:shared // the program tests find the calls of one entry by it
+func exportCatalogIndex(pkg, recv, name string) (int, bool) {
+	e, ok := exportCatalog[exportCatalogKey{pkg, recv, name}]
+	return e.index, ok
+}
+
 func (e *exporter) export() (*exportedProgram, error) {
 	if err := e.scanLiterals(); err != nil {
 		return nil, err

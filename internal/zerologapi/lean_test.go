@@ -30,7 +30,7 @@ var (
 	// The names of Type, Kind and Sources in proof/Main.lean, in the order
 	// of their constants.
 	typeNames = []string{"none", "event", "logger", "context"}
-	kindNames = []string{"other", "source", "handoff", "chain", "terminator", "directLog", "inPlaceUpdate"}
+	kindNames = []string{"other", "source", "handoff", "chain", "terminator", "directLog", "inPlaceUpdate", "nil"}
 )
 
 // portedEntry is an entry of the Lean port, with what Classify must answer
@@ -74,15 +74,6 @@ var knownGaps = map[declKey]struct {
 		},
 		reason: "context.go:41 makes an event with c.l.ctx, a handoff; Classify follows none. " +
 			"The event is for Context.Dict, which writes it into the Logger's fields, so no terminator is called on it",
-	},
-	// zerologapi.go: "Every method of Event that returns an event returns e, except Event.CreateDict"
-	{"zerolog", "event", "Discard"}: {
-		got: zerologapi.Method{
-			Kind: zerologapi.KindChain, Recv: zerologapi.TypeEvent, Result: zerologapi.TypeEvent,
-			Keeps: zerologapi.AllSources, SameAsRecv: true,
-		},
-		reason: "event.go:103 returns nil, not e. Classify takes it for a method that returns e. " +
-			"The event is disabled, so the chain logs nothing, whatever it is taken for",
 	},
 }
 

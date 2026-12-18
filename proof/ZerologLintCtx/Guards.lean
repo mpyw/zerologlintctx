@@ -158,6 +158,22 @@ theorem nilNeutral_needed :
     ({ Guards.real with nilNeutral := false }).FalseAlarm nilWorld 4 ∧ nilWorld.verdictAt 4 = yes :=
   Guards.falseAlarm_of_silent (by decide +kernel) (by decide +kernel) (by decide +kernel)
 
+/-- ```go
+zerolog.New(w).Info().Ctx(ctx).Discard() // 0, 1, 2, 3
+```
+`Discard` returns nil, which logs nothing. -/
+def discardWorld : Prog where
+  ops := [opNew, opOn .logger "Info" 0, opOn .event "Ctx" 1, opOn .event "Discard" 2]
+  blocks := [blk [] [] [0, 1, 2, 3] []]
+
+/-- A nil event that a method is called on, or that is logged, is `yes`, as
+one on a Phi is `neutral`: it logs nothing, and `neutral` there would be
+reported, as a value with no source is. -/
+theorem nilDirect_needed :
+    ({ Guards.real with nilNeutral := false }).FalseAlarm discardWorld 3 ∧
+      discardWorld.verdictAt 3 = yes :=
+  Guards.falseAlarm_of_silent (by decide +kernel) (by decide +kernel) (by decide +kernel)
+
 /-! ## A Phi has context when every edge has -/
 
 /-- ```go

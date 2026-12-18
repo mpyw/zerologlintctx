@@ -47,9 +47,10 @@ func goodEventCtxInChain(ctx context.Context, log zerolog.Logger) {
 	e.Ctx(ctx).Str("key", "value").Msg("ctx in chain") // OK
 }
 
-func badNilEvent(ctx context.Context) {
+// A nil event logs nothing.
+func goodNilEvent(ctx context.Context) {
 	var e *zerolog.Event
-	e.Msg("nil event") // want `zerolog call chain missing .Ctx\(ctx\)`
+	e.Msg("nil event") // OK
 }
 
 // ===== REASSIGNMENT OF SAME VARIABLE =====

@@ -65,6 +65,8 @@ func (st traceState) setsCtx(m zerologapi.Method) bool {
 // one is a method of the other, which the first case follows.
 func (st traceState) receiverState(m zerologapi.Method) (traceState, bool) {
 	switch {
+	case m.Kind == zerologapi.KindNil:
+		// Nothing is made from the receiver: the result is nil
 	case m.Recv == st.typ:
 		if m.Kind == zerologapi.KindChain {
 			st.accepts &= m.Keeps
@@ -149,10 +151,12 @@ func (tr *tracer) loggerHasCtx(v ssa.Value, at ssa.Instruction) bool {
 //	│     │     │                                                      │
 //	│     │     ├─ Func literal? → trace return values                │
 //	│     │     │                                                      │
+//	│     │     ├─ Returns nil (Event.Discard)? → yes                 │
 //	│     │     ├─ Sets context? → yes                                │
 //	│     │     ├─ Handoff? → trace receiver in the state of its type │
 //	│     │     └─ Receiver of the traced type? → trace receiver      │
 //	│     │                                                            │
+//	│     ├─ A nil event? → yes (it logs nothing)                     │
 //	│     └─ Not a Call → traceCommon (Phi, UnOp, Alloc, etc.)        │
 //	└─────────────────────────────────────────────────────────────────┘
 func (tr *tracer) traceValue(v ssa.Value, st traceState) verdict {
@@ -165,6 +169,9 @@ func (tr *tracer) traceValue(v ssa.Value, st traceState) verdict {
 func (tr *tracer) traceUncached(v ssa.Value, st traceState) verdict {
 	call, ok := v.(*ssa.Call)
 	if !ok {
+		if ssaflow.IsNilConst(v) && st.typ == zerologapi.TypeEvent {
+			return yes // A nil event logs nothing
+		}
 		return tr.traceCommon(v, st)
 	}
 
@@ -182,6 +189,9 @@ func (tr *tracer) traceUncached(v ssa.Value, st traceState) verdict {
 		return tr.traceReceiver(recv, call, st)
 	}
 
+	if c.api.Kind == zerologapi.KindNil && st.typ == zerologapi.TypeEvent {
+		return yes // Event.Discard gives a nil event, which logs nothing
+	}
 	if st.setsCtx(c.api) {
 		// A fresh context.Background() or TODO() given in place of the one in
 		// scope replaces what the chain had
@@ -209,12 +219,27 @@ func (tr *tracer) givesFreshContext(cc *ssa.CallCommon) bool {
 }
 
 // traceSource traces v, one of the values something can be, such as an edge
-// of a Phi or a value stored. A nil event logs nothing, so it is neutral.
+// of a Phi or a value stored. A nil event logs nothing, so it is neutral there:
+// the nil constant, or the result of a call that returns nil, Event.Discard.
+// Read directly, as the receiver of a call, a nil event is yes (see
+// traceUncached): neutral would be reported, as a value with no source is.
 func (tr *tracer) traceSource(v ssa.Value, st traceState) verdict {
-	if ssaflow.IsNilConst(v) {
+	if ssaflow.IsNilConst(v) || tr.givesNil(v, st) {
 		return neutral
 	}
 	return tr.traceValue(v, st)
+}
+
+// givesNil reports whether v, traced in st, is a call of a method that
+// returns nil. Only an event can be nil so, and the callee is looked up only
+// for one: a Logger updated many times would pay for it on every edge.
+func (tr *tracer) givesNil(v ssa.Value, st traceState) bool {
+	call, ok := v.(*ssa.Call)
+	if !ok || st.typ != zerologapi.TypeEvent {
+		return false
+	}
+	c, declared := tr.calleeOf(&call.Call)
+	return declared && c.api.Kind == zerologapi.KindNil
 }
 
 // =============================================================================

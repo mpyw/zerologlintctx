@@ -111,6 +111,8 @@ import ZerologLintCtx
 #print axioms ZerologLintCtx.MemLog.of_ext
 #print axioms ZerologLintCtx.mustStop_needed
 #print axioms ZerologLintCtx.narrow_needed
+#print axioms ZerologLintCtx.nil_is_discard
+#print axioms ZerologLintCtx.nilDirect_needed
 #print axioms ZerologLintCtx.nilNeutral_needed
 #print axioms ZerologLintCtx.nilStore_needed
 #print axioms ZerologLintCtx.node_lt

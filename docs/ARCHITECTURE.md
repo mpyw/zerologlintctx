@@ -138,8 +138,9 @@ Most of it comes from the signature:
 | `KindHandoff` | A method that returns another zerolog type | `Logger.Info`, `Logger.With`, `Context.Logger` |
 | `KindOther` | Anything else: a function, or a method that returns another type | `zerolog.New`, `log.Info`, `Logger.GetLevel` |
 
-A method of Event that returns an event returns its receiver. The methods of
-Logger and Context have a value receiver, and return a copy.
+A method of Event that returns an event returns its receiver, but
+`CreateDict` and `Discard` (below). The methods of Logger and Context have a
+value receiver, and return a copy.
 
 `zerologapi.Model` tells `ssaflow` what zerolog does with memory (see
 [The Library Model](#the-library-model)).
@@ -153,6 +154,7 @@ tells. Each row cites zerolog v1.35.1, and `zerologapi_test.go` tests each:
 | `Context.Ctx(ctx)` | `KindSource`, `SourceContext` | Sets the context of the Logger the Context builds |
 | `zerolog.Ctx(ctx)`, `log.Ctx(ctx)` | `KindSource`, `SourceStored` | Returns the Logger stored in `ctx` |
 | `Event.CreateDict()` | `KindChain`, not `SameAsRecv` | Returns a new event for a dict, with the context of its receiver |
+| `Event.Discard()` | `KindNil` | Disables the event, and returns nil, not the event |
 | `Context.CreateDict()` | `KindOther` | Returns a dict event. Tracing does not follow it back (a limitation) |
 | `Logger.Output(w)` | `KindChain`, keeps `SourceStored` only | Builds a new Logger with `zerolog.New(w)`, and drops the context `Context.Ctx` set |
 | `Logger.Write(p)` | `KindDirectLog` | Logs with `l.Log() ... Msg`, as `Print` does. Its name does not start with `Print` |
@@ -223,9 +225,9 @@ A trace answers with a `verdict`, in `verdict.go`:
 
 | Verdict | Meaning |
 |---------|---------|
-| `yes` | The value has context |
+| `yes` | The value has context, or is a nil event that a method is called on or that is logged, which logs nothing |
 | `no` | The value has no context, or it is not known |
-| `neutral` | The value adds no source: a nil event, which logs nothing, or a value whose trace is in progress |
+| `neutral` | The value adds no source: a nil event as an edge of a Phi or a value stored, the zero value of a variable, or a value whose trace is in progress |
 
 A value that may be one of several sources, such as a Phi, the stores that
 reach a load, or the calls of a func literal, combines them with `all`:
@@ -238,7 +240,11 @@ reach a load, or the calls of a func literal, combines them with `all`:
 
 `some` is the other way round, for ways to find the same value, any of which
 will do: the value an IIFE returns and the argument it stands for. At the
-terminator, only `yes` counts.
+terminator, only `yes` counts. `neutral` is reported there: a value with no
+source may be one whose stores the trace does not see, such as a variable
+that a closure sets. So a nil event read directly, `var e *zerolog.Event;
+e.Msg("x")` or `l.Info().Ctx(ctx).Discard().Msg("x")`, is `yes`, not
+`neutral`.
 
 #### Cycles
 
@@ -400,6 +406,7 @@ At a call of a declared function, tracing asks `Classify`, then:
 | The call | What tracing does |
 |----------|-------------------|
 | A `KindSource` whose source counts | Found, unless the context is fresh (see below) |
+| A `KindNil` | A nil event: `neutral` as an edge of a Phi or a value stored, and found where a method is called on it or it is logged, as the constant `nil` is |
 | A method of the traced type | Goes on from the receiver, in the same state. A `KindChain` keeps only the sources its result keeps |
 | A `KindHandoff` that returns the traced type | Goes on from the receiver, as the receiver's type |
 | For an event, a `KindHandoff` that returns a Logger | The same. This is for a value of another type, as below |

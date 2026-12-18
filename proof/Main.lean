@@ -42,6 +42,7 @@ def kindOf : String → Except String Kind
   | "terminator" => .ok .terminator
   | "directLog" => .ok .directLog
   | "inPlaceUpdate" => .ok .inPlaceUpdate
+  | "nil" => .ok .nil
   | other => .error s!"unknown kind {other}"
 
 def kindName : Kind → String
@@ -52,6 +53,7 @@ def kindName : Kind → String
   | .terminator => "terminator"
   | .directLog => "directLog"
   | .inPlaceUpdate => "inPlaceUpdate"
+  | .nil => "nil"
 
 def pkgName : Pkg → String
   | .zerolog => "zerolog"

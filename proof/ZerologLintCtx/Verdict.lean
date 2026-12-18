@@ -67,7 +67,7 @@ protected def or (v next : Verdict) : Verdict :=
 
 /-- At a terminator only `yes` counts: the chain is reported otherwise,
 `neutral` included (`docs/ARCHITECTURE.md` "Verdicts", `checker.go:103-111`,
-`tracing.go:130-132`, `tracing.go:568-571`). -/
+`tracing.go:132-134`, `tracing.go:593-596`). -/
 def reported (v : Verdict) : Bool := v != yes
 
 /-- The two verdicts swapped, which turns `all` into `some`. -/

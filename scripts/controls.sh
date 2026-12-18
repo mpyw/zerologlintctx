@@ -271,8 +271,25 @@ control "an event is made from a Context, as it is from a Logger" internal/chain
 
 # The analyzer on generated programs: tracing.go against Prog.lean.
 control "a nil event on a Phi is a no" internal/chain/tracing.go \
-    's/if ssaflow\.IsNilConst\(v\) \{\n\t\treturn neutral/if ssaflow.IsNilConst(v) {\n\t\treturn no/' \
+    's/if ssaflow\.IsNilConst\(v\) \|\| tr\.givesNil\(v, st\) \{\n\t\treturn neutral/if ssaflow.IsNilConst(v) || tr.givesNil(v, st) {\n\t\treturn no/' \
     go test -tags leanmodel -count=1 -failfast -run TestProgramAgreesWithLean .
+# Event.Discard returns nil (#406).
+control "a call that returns nil is no nil event on a Phi" internal/chain/tracing.go \
+    's/if ssaflow\.IsNilConst\(v\) \|\| tr\.givesNil\(v, st\) \{/if ssaflow.IsNilConst(v) {/' \
+    go test -tags leanmodel -count=1 -failfast -run TestDiscardAgreesWithLean .
+control "the trace follows the receiver of a call that returns nil" internal/chain/tracing.go \
+    's/\tcase m\.Kind == zerologapi\.KindNil:\n\t\t\/\/ Nothing is made from the receiver: the result is nil\n//' \
+    go test -tags leanmodel -count=1 -run TestTraceStateAgreesWithLean ./internal/chain
+control --lean "the model takes a call that returns nil for no nil event" proof/ZerologLintCtx/Tracer.lean \
+    's/\(p\.ops\[x\]\? == some \.nilConst \|\| p\.givesNil x\)/(p.ops[x]? == some .nilConst)/' \
+    go test -tags leanmodel -count=1 -failfast -run TestDiscardAgreesWithLean .
+# A nil event read directly logs nothing, so it is yes (#406).
+control "a nil event that a method is called on is a no" internal/chain/tracing.go \
+    's/(IsNilConst\(v\) && st\.typ == zerologapi\.TypeEvent \{\n\t\t\treturn )yes/$1no/' \
+    go test -count=1 -run 'TestZerolog/variables' .
+control "a call that returns nil, read directly, is a no" internal/chain/tracing.go \
+    's/(c\.api\.Kind == zerologapi\.KindNil && st\.typ == zerologapi\.TypeEvent \{\n\t\treturn )yes/$1no/' \
+    go test -tags leanmodel -count=1 -failfast -run TestDiscardAgreesWithLean .
 control "a Phi merges with some" internal/chain/tracing.go \
     's/return all\(verdictsOf\(ssaflow\.LiveEdgeValues\(val\)/return some(verdictsOf(ssaflow.LiveEdgeValues(val)/' \
     go test -tags leanmodel -count=1 -failfast -run TestProgramAgreesWithLean .
@@ -426,10 +443,8 @@ control --lean "the port cites the wrong line" proof/ZerologLintCtx/Zerolog.lean
 control --lean "the port gives Logger.Level another result" proof/ZerologLintCtx/Zerolog.lean \
     's/lg "Level" "log\.go" 311 \.copiesSlot \.logger/lg "Level" "log.go" 311 .copiesSlot .context/' \
     go test -tags leanmodel -count=1 -run TestLibraryModelAgreesWithLean ./internal/zerologapi
-# A gap row that no longer differs is stale: Discard answered as the port
-# says, with its row still there.
-control "Discard is fixed, and its known gap stays" internal/zerologapi/zerologapi.go \
-    's/(\t\{TypeEvent, "CreateDict"\}: \{\n\t\tKind: KindChain, Recv: TypeEvent, Result: TypeEvent, Keeps: AllSources,\n\t\},\n)/$1\t{TypeEvent, "Discard"}: {Kind: KindChain, Recv: TypeEvent, Result: TypeEvent, Keeps: AllSources},\n/' \
+control "Discard returns its receiver" internal/zerologapi/zerologapi.go \
+    's/\t\{TypeEvent, "Discard"\}: \{Kind: KindNil, Recv: TypeEvent, Result: TypeEvent\},\n//' \
     go test -tags leanmodel -count=1 -run TestLibraryModelAgreesWithLean ./internal/zerologapi
 
 # The verify.sh controls build the proofs with their bug. Leave zlcmodel

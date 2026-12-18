@@ -123,7 +123,7 @@ def Prog.ctxCalls (p : Prog) : List Nat :=
 /-- What a walk is for: the receiver `r` of the terminator, the origin `a`,
 and `inChain`, that the chain of the receiver has context of its own, which
 makes it the walk of `freshCtxLastBefore`. `hasCtx` tells whether a value has
-context in its own chain (`traceValue`, `tracing.go:570`). -/
+context in its own chain (`traceValue`, `tracing.go:595`). -/
 structure WalkFor where
   r : Nat
   a : Nat
@@ -300,7 +300,7 @@ def Prog.hasCtxTable (p : Prog) : Nat → Bool :=
 
 /-- The analyzer's answer for an event read through `r`, at the point before
 the `it`th instruction of block `bt`: silent when the event has context there
-(`receiverHasCtx`, `tracing.go:568`, and `eventCtxSetInPlace`, `event.go:265`).
+(`receiverHasCtx`, `tracing.go:593`, and `eventCtxSetInPlace`, `event.go:265`).
 With no `Ctx` call on an event in the function, or with context in the chain
 and no fresh one, the answer is the trace. Otherwise each origin `r` can be
 must pass its walk from the point. -/

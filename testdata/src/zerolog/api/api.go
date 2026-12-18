@@ -224,6 +224,32 @@ func evilDiscardedEventWithCtx(ctx context.Context, logger zerolog.Logger) {
 	event.Msg("maybe discarded with ctx") // OK
 }
 
+func goodDiscardedOnOtherBranch(ctx context.Context, logger zerolog.Logger, c bool) {
+	var event *zerolog.Event
+	if c {
+		event = logger.Info().Discard()
+	} else {
+		event = logger.Info().Ctx(ctx)
+	}
+	event.Msg("discarded or with ctx") // OK - Discard returns nil, which logs nothing
+}
+
+func badDiscardedOnOtherBranch(ctx context.Context, logger zerolog.Logger, c bool) {
+	var event *zerolog.Event
+	if c {
+		event = logger.Info().Ctx(ctx).Discard()
+	} else {
+		event = logger.Info()
+	}
+	event.Msg("discarded or without ctx") // want `zerolog call chain missing .Ctx\(ctx\)`
+}
+
+// Discard returns nil, which logs nothing, with context or without.
+func goodDiscardedEvent(ctx context.Context, logger zerolog.Logger) {
+	logger.Info().Ctx(ctx).Discard().Msg("discarded")      // OK
+	logger.Info().Discard().Str("k", "v").Msg("discarded") // OK
+}
+
 // ===== INTERFACE FIELD io.Writer =====
 
 func evilWithWriter(ctx context.Context, w io.Writer) {

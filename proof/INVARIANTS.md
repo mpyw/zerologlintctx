@@ -15,7 +15,7 @@ theorem uses an axiom beyond Lean's standard ones. The Go checks run with
 | `yes` only when every source that is not neutral is `yes`, and one is | `all_eq_yes_iff` | same |
 | `no` as soon as one source is `no` | `all_eq_no_iff`, `all_eq_no_of_mem`, `all_append_eq_no` | same |
 | `some` is the mirror of `all` | `mergeSome_eq_swap`, `some_eq_swap_all` | same |
-| A terminator is reported unless the verdict is `yes`, so `neutral` is reported | `reported_iff` | `TestVerdictMergeAgreesWithLean` (`verdictOf`) |
+| A terminator is reported unless the verdict is `yes`, so `neutral` is reported. A value with no source may be one whose stores the trace does not see, so a nil event read directly is `yes` instead (`nilDirect_needed`) | `reported_iff` | `TestVerdictMergeAgreesWithLean` (`verdictOf`) |
 
 ## A trace in progress is neutral (`ZerologLintCtx/Cycle.lean`, `internal/chain/memo.go`)
 
@@ -228,21 +228,23 @@ catch it.
 | --- | --- | --- | --- |
 | A trace in progress is `neutral` (`memo.go:64`) | `no` reports every loop whose sources have context. `yes` accepts a cycle that no source feeds | `inProgress_no_wrong`, `inProgress_yes_wrong` | "a value in progress is a no" |
 | A verdict is kept only while its frame is on the stack (`memo.go:69`) | A Phi found `yes` while another was in progress is `yes` again once that one is done, though it is `no` | `keepForever_wrong` | "a verdict kept for a frame is used once the frame is gone" |
-| A nil event on a Phi is `neutral` (`tracing.go:214`) | `FalseAlarm` for `var e *Event; if c { e = ….Ctx(ctx) }` | `nilNeutral_needed` | "a nil event on a Phi is a no" |
-| Every edge of a Phi must have context (`tracing.go:241`) | `Unsound` for an event with context on one branch only | `phiAll_needed` | "a Phi merges with some" |
-| A fresh context is no context (`tracing.go:188`) | `Unsound` for `.Ctx(context.Background())` | `freshNoCtx_needed` | "a fresh context counts as a context" |
-| `Logger.Output` keeps only the stored sources (`tracing.go:70`) | `Unsound` for a Logger with `Context.Ctx`, past `Output` | `narrow_needed` | "a chain call keeps every source" |
+| A nil event on a Phi is `neutral` (`tracing.go:227`) | `FalseAlarm` for `var e *Event; if c { e = ….Ctx(ctx) }` | `nilNeutral_needed` | "a nil event on a Phi is a no" |
+| A call that returns nil, `Event.Discard`, is a nil event on a Phi (`tracing.go:227`, #406) | A false alarm for `if c { e = ….Discard() } else { e = ….Ctx(ctx) }`, which `TestDiscardAgreesWithLean` finds | (the guard above) | "a call that returns nil is no nil event on a Phi", "the model takes a call that returns nil for no nil event" |
+| A nil event that a method is called on, or that is logged, is `yes` (`tracing.go:172`, `tracing.go:192`, #406) | `FalseAlarm` for `….Ctx(ctx).Discard().Msg("x")`, which logs nothing | `nilDirect_needed` | "a nil event that a method is called on is a no", "a call that returns nil, read directly, is a no" |
+| Every edge of a Phi must have context (`tracing.go:266`) | `Unsound` for an event with context on one branch only | `phiAll_needed` | "a Phi merges with some" |
+| A fresh context is no context (`tracing.go:198`) | `Unsound` for `.Ctx(context.Background())` | `freshNoCtx_needed` | "a fresh context counts as a context" |
+| `Logger.Output` keeps only the stored sources (`tracing.go:72`) | `Unsound` for a Logger with `Context.Ctx`, past `Output` | `narrow_needed` | "a chain call keeps every source" |
 | A source counts only when the state accepts it (`tracing.go:45`) | `Unsound`, the same program | `accepts_needed` | "a source counts in any state" |
 | A call of a func literal is what that call passes (`traceBoundChain`) | `FalseAlarm` for `id(ctxEvent)` when `id(plain)` is called too | `litArg_needed` | "a func literal call is its returned parameter only" |
-| A func literal parameter has context when every call passes it (`tracing.go:414`) | `Unsound` for a terminator on the parameter, when `id(plain)` and `id(ctxEvent)` are called | `argsAll_needed` | "a func literal parameter has context when one call passes it" |
+| A func literal parameter has context when every call passes it (`tracing.go:439`) | `Unsound` for a terminator on the parameter, when `id(plain)` and `id(ctxEvent)` are called | `argsAll_needed` | "a func literal parameter has context when one call passes it" |
 | A store that writes the place on every run ends the walk (`store.go:2337`) | `FalseAlarm` for `h.a = plain; h.a = ctx; h.a.Msg()` | `mustStop_needed` | "a store that writes the place on every run does not end the walk" |
 | A store that may write the place does not end it (`store.go:2334`) | `Unsound` for `arr[0] = plain; arr[n] = ctx; arr[0].Msg()`, with `n` 1 | `mayContinues_needed` | "a store that may write the place ends the walk" |
 | A store to another field or element is not one of the values (`place.go:200`) | `FalseAlarm` for `h.a = ctx; h.b = plain; h.a.Msg()` | `disjoint_needed` | "a store to another field or element is one of the values the read sees" |
 | The walk ends where the variable is made (`store.go:2322`) | `FalseAlarm` for a struct made in a loop, read before the store that follows it | `allocStops_needed` | "the declaration of a variable does not end the walk" |
 | What a variable holds before a store is a nil event, `neutral` (`store.go:2322`) | `FalseAlarm` for `var h holder; if c { h.a = ctxEvent }; h.a.Msg()` | `zeroNeutral_needed` | "the zero value of a variable is not a nil event" |
 | A path to the entry of the function reads what the caller left, which is a `no` (`store.go:2276`) | `Unsound` for `if c { q.a = ctxEvent }; q.a.Msg()` with `q` a parameter | `entryUnknown_needed` | "a path to the entry of the function carries nothing" |
-| Every value that a read sees must have context (`tracing.go:348`) | `Unsound` for a field that holds a ctx event on one branch and a plain one on the other | `storesAll_needed` | "the stores that reach a read merge with some" |
-| A nil event that is stored is `neutral` (`tracing.go:366`) | `FalseAlarm` for `if c { h.a = nil } else { h.a = ctxEvent }` | `nilStore_needed` | "a nil event that is stored is a no" |
+| Every value that a read sees must have context (`tracing.go:373`) | `Unsound` for a field that holds a ctx event on one branch and a plain one on the other | `storesAll_needed` | "the stores that reach a read merge with some" |
+| A nil event that is stored is `neutral` (`tracing.go:391`) | `FalseAlarm` for `if c { h.a = nil } else { h.a = ctxEvent }` | `nilStore_needed` | "a nil event that is stored is a no" |
 | An element at a parameter is the same element wherever it is met (`store.go:2577`) | `FalseAlarm` for `arr[1] = plain; arr[n] = ctx; arr[n].Msg()` | `onceSame_needed` | "an index that is a parameter is not one value" |
 | An element at a counter of a loop is not one value (`store.go:2577`) | `Unsound` for `arr[0] = plain; arr[i] = ctx; arr[j].Msg()`, with `i` 1 and `j` 0 | `manyNotOnce_needed` | "an index that a loop computes again is one value" |
 | A variable that a closure captures holds what reaches its calls (`resolve.go:214`) | `FalseAlarm` for `e = ctxEvent; g := func() { e.Msg("x") }; g()` | `capturedKnown_needed` | "a variable that a closure captures is unknown to it" |
@@ -420,9 +422,10 @@ The exporter refuses the shapes where the two walks need not agree
 | Direct logging is `Print`, `Printf`, `Println` and `Write` of a Logger, and the log functions | `direct_logs_exact` | same |
 | The calls that set a context are the four `Ctx` | `sources_exact` | same |
 | Only `Logger.Output` narrows the sources | `only_output_narrows` | same |
-| Every chain method of Event returns the event, but `CreateDict` and `Discard` | `event_chain_returns_self` | `knownGaps` |
+| Every chain method of Event returns the event, but `CreateDict` | `event_chain_returns_self` | same |
+| Only `Event.Discard` returns nil, and a call of it is a nil event | `nil_is_discard` | same, and the fixtures `*DiscardedOnOtherBranch` (#406) |
 | Each entry cites a line of zerolog, and its result type | | the same test, against the loaded package |
 
 `knownGaps` in `internal/zerologapi/lean_test.go` lists where `Classify`
-differs from zerolog: `Context.CreateDict`, which carries the context, and
-`Event.Discard`, which returns nil. The test fails when a gap closes.
+differs from zerolog: `Context.CreateDict`, which carries the context. The test
+fails when a gap closes.
