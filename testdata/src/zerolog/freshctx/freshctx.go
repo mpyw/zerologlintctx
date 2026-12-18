@@ -453,6 +453,19 @@ func goodEventCtxBackgroundOnOtherPhiReadBack(ctx context.Context, log zerolog.L
 	(&freshEventHolder{e}).e.Msg("Background on another Phi of events") // OK
 }
 
+// LIMITATION(#430) (false positive): The walk back from the terminator does
+// not know the branch conditions, so it takes the path through both branches,
+// which no run takes.
+func limitationEventCtxBackgroundOnExclusiveBranch(ctx context.Context, log zerolog.Logger, cond bool) {
+	e := log.Info().Ctx(ctx)
+	if !cond {
+		e.Ctx(context.Background())
+	}
+	if cond {
+		e.Msg("Background on the other branch") // want `zerolog call chain missing .Ctx\(ctx\)`
+	}
+}
+
 // LIMITATION (false negative): A fresh context given to Ctx counts only for
 // a receiver that holds the same run of an event made in a loop on every
 // path. last holds the run before, whose Ctx call is not looked at.

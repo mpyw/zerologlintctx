@@ -1639,6 +1639,7 @@ negative is a missed report.
 | An IIFE with an unreachable return | Every return of the func literal is checked, even one that cannot run | `iife` |
 | A pointer put in a field, with a call after it (#390) | A store through a pointer read back from a field may not be followed. That is so when a call, a `go` or `defer` statement, or a store through another pointer may run first. It counts from where the pointer is put in the field to where the field is read. For a second load of the pointer from memory, such as `m.f` read again, it also counts from the first load to the second. That includes the calls that make the value stored | `memory` |
 | A loop with a counter of one run (#391) | `for i := 0; i < 1; i++` always runs once, but its check is on a Phi of the counter, which is not folded. An in-place `e.Ctx(ctx)` in it is taken to be skipped. `for range 1` is folded (see [Branches on Constants](#branches-on-constants)) | `inplace` |
+| Related branch conditions (#430) | The walks do not know the branch conditions, so they take paths that no run takes. Such a path is through two branches whose conditions exclude each other, such as `if !c` and `if c`, or `i == 0` and `i == 1` in one iteration. A fresh `Ctx` call on it is taken to run before the terminator, or after the `defer` | `freshctx`, `deferred` |
 
 ### False negatives
 
