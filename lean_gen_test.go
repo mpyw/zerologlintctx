@@ -60,11 +60,17 @@ func genProgram(name string, rng *rand.Rand, opts genOptions) string {
 		if c.called == 0 {
 			g.callClosure(c)
 		}
+		if c.run == genRunBoth && c.called < 2 {
+			g.callClosure(c)
+		}
 	}
 
 	var src strings.Builder
 	fmt.Fprintf(&src, "package %s\n\nimport (\n\t\"context\"\n\t\"io\"\n\n\t\"github.com/rs/zerolog\"\n\t\"github.com/rs/zerolog/log\"\n)\n\n", name)
 	src.WriteString("var _ = log.Info\nvar _ = context.Background\n\n")
+	if opts.escapes {
+		src.WriteString("var sink func()\n\nfunc run(f func()) { sink = f }\n\n")
+	}
 	params := "ctx context.Context, w io.Writer, c0, c1, c2 bool, n int"
 	if opts.stores {
 		src.WriteString("type holder struct {\n\ta, b *zerolog.Event\n\tl    zerolog.Logger\n}\n\n")
@@ -103,12 +109,29 @@ type genOptions struct {
 	// deferred lets a closure be deferred where it is called, at each of its
 	// calls. It needs closures.
 	deferred bool
+	// escapes lets a closure escape where it is called: be started with go,
+	// passed to a call, stored, or both called and deferred. It needs
+	// closures.
+	escapes bool
 }
 
+// genRun is how a closure is run where it is called.
+type genRun int
+
+const (
+	genRunCall genRun = iota
+	genRunDefer
+	genRunGo
+	genRunPass
+	genRunStore
+	// genRunBoth calls and defers it, in turn.
+	genRunBoth
+)
+
 type genClosure struct {
-	name     string
-	called   int
-	deferred bool
+	name   string
+	called int
+	run    genRun
 }
 
 type progGen struct {
@@ -386,8 +409,11 @@ func (g *progGen) statement(depth int, inLoop bool) {
 
 func (g *progGen) defineClosure() {
 	c := &genClosure{name: fmt.Sprintf("g%d", len(g.closures))}
-	if g.opts.deferred {
-		c.deferred = g.rng.IntN(2) == 0
+	switch {
+	case g.opts.escapes:
+		c.run = genRun(g.rng.IntN(int(genRunBoth) + 1))
+	case g.opts.deferred && g.rng.IntN(2) == 0:
+		c.run = genRunDefer
 	}
 	g.closures = append(g.closures, c)
 	g.captured = nil
@@ -423,11 +449,24 @@ func (g *progGen) defineClosure() {
 
 func (g *progGen) callClosure(c *genClosure) {
 	c.called++
-	if c.deferred {
+	switch c.run {
+	case genRunDefer:
 		g.line("defer %s()", c.name)
-		return
+	case genRunGo:
+		g.line("go %s()", c.name)
+	case genRunPass:
+		g.line("run(%s)", c.name)
+	case genRunStore:
+		g.line("sink = %s", c.name)
+	case genRunBoth:
+		if c.called%2 == 0 {
+			g.line("defer %s()", c.name)
+		} else {
+			g.line("%s()", c.name)
+		}
+	default:
+		g.line("%s()", c.name)
 	}
-	g.line("%s()", c.name)
 }
 
 func (g *progGen) scope(depth int) {

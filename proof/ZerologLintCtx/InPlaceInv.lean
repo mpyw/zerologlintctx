@@ -53,11 +53,22 @@ theorem Prog.exec_call {x ei : Nat} {recv : Option Nat} {fresh : Bool} {log log'
 theorem Prog.recvVal_some {log : Log Val} {y : Nat} {r : Val} (h : recvVal log (some y) = some r) :
     lookup log y = some r := h
 
+/-- No closure is made, so none escapes. -/
+theorem Prog.escRuns_place (hwf : p.wfPlace = true) (s : St) : p.escRuns s = [] := by
+  unfold Prog.escRuns
+  split
+  · refine List.filterMap_eq_nil_iff.2 fun x _ => ?_
+    cases hop : p.ops[x]? with
+    | none => rfl
+    | some op => rcases p.wfPlace_op hwf hop with h | ⟨_, _, _, h⟩ | ⟨_, h⟩ <;> subst h <;> rfl
+  · rfl
+
 /-- A step from an instruction runs it. -/
 theorem Prog.step_instr (hwf : p.wfPlace = true) {s t : St} {blk : Block} {x : Nat}
     (hb : p.blocks[s.blk]? = some blk) (hx : blk.instrs[s.idx]? = some x) (ht : t ∈ p.step s) :
     ∃ log', log' ∈ p.exec x s.log ∧ t = { s with idx := s.idx + 1, log := log' } := by
-  simp only [Prog.step, hb, hx] at ht
+  rw [Prog.step, Prog.escRuns_place hwf, List.append_nil] at ht
+  simp only [Prog.stepIn, hb, hx] at ht
   cases hop : p.ops[x]? with
   | none =>
     simp only [hop, Option.any_none] at ht
@@ -72,7 +83,8 @@ theorem Prog.step_end (hwf : p.wfPlace = true) {s t : St} {blk : Block} (hb : p.
     (hx : blk.instrs[s.idx]? = none) (hret : s.ret = none) (ht : t ∈ p.step s) :
     ∃ b' bt, b' ∈ blk.succs ∧ p.blocks[b']? = some bt ∧
       t = { s with blk := b', idx := 0, prev := s.blk, log := s.log ++ p.phiEntries bt s.blk s.log } := by
-  simp only [Prog.step, hb, hx] at ht
+  rw [Prog.step, Prog.escRuns_place hwf, List.append_nil] at ht
+  simp only [Prog.stepIn, hb, hx] at ht
   simp only [hret] at ht
   split at ht
   · split at ht

@@ -132,6 +132,11 @@ structure Prog where
   store reaches (`storesReachingPointer`, `store.go:164`), where a variable
   has its zero value, a neutral nil event. -/
   made : List Nat := []
+  /-- The closures, by the block their body starts at, that the function passes
+  on where they may run at any later point: started with `go`, passed to a
+  call, or stored. The tracer reads such a closure as one that escapes
+  (`walkEscape`, `store.go:1828`). -/
+  escapes : List Nat := []
   deriving DecidableEq, Repr
 
 /-! ## Places
@@ -265,6 +270,31 @@ def Prog.afterClosed (p : Prog) (b : Nat) : Bool :=
 
 def Prog.cloOf (p : Prog) (b : Nat) : Bool := (p.blocks[b]?).any (·.clo)
 
+/-- The closure whose body starts at the block `e` escapes: the function passes
+it on, or it is both called and deferred, which `closureRunsOf` does not
+read as runs it can see (`walkToRuns`, `store.go:1888`). Its body may run
+at any point after it is made. -/
+def Prog.escaping (p : Prog) (e : Nat) : Bool :=
+  p.escapes.contains e || (!(p.callSites e).isEmpty && !(p.deferSites e).isEmpty)
+
+/-- The blocks that can run after the block `b`: its successors, theirs, and
+so on, in as many rounds as the program has blocks. `b` is among them only in
+a loop (`Positions.following`, `value.go:120`). -/
+def Prog.following (p : Prog) (b : Nat) : List Nat :=
+  closeIter (fun c => ((p.blocks[c]?).map (·.succs)).getD []) (p.blocks.length + 1)
+    (((p.blocks[b]?).map (·.succs)).getD [])
+
+/-- The point `(b, i)` can run after the instruction at `m`: later in its
+block, or in a block that follows it (`Positions.after`, `value.go:111`). -/
+def Prog.afterPt (p : Prog) (m : Nat × Nat) (b i : Nat) : Bool :=
+  (b == m.1 && decide (m.2 < i)) || (p.following m.1).contains b
+
+/-- `Prog.following b` has the successors of `b`, and every block that a block
+of it leads to. -/
+def Prog.followClosed (p : Prog) (b : Nat) : Bool :=
+  (((p.blocks[b]?).map (·.succs)).getD []).all (p.following b).contains &&
+    (p.following b).all fun c => ((p.blocks[c]?).map (·.succs)).getD [] |>.all (p.following b).contains
+
 /-- The places that the stores of `p` write, and the loads read. -/
 def Prog.storePlaces (p : Prog) : List Place :=
   p.ops.filterMap fun | .store a _ => p.place a | _ => none
@@ -320,8 +350,8 @@ and come back, and for the memory not to change while it runs.
 
 * The entry of a closure is a block of its body with no block before it, and the
   program calls it, as `closureRunsOf` finds.
-* A closure is called, or it is deferred, and not both: the tracer reads a
-  closure that is both as one that escapes, which is not modeled. The blocks
+* A closure is called, or it is deferred, or it escapes (`Prog.escaping`),
+  which a closure that is both called and deferred does. The blocks
   after a `defer` are closed under the blocks they lead to
   (`Prog.afterClosed`), which `Prog.blocksAfter` finds in as many rounds as
   there are blocks.
@@ -340,7 +370,7 @@ def Prog.wfClo (p : Prog) : Bool :=
     | _ => true) &&
   (List.range p.blocks.length).all (fun b =>
     (p.blocks[b]?).all fun blk =>
-      !(blk.clo && blk.preds.isEmpty) ||
+      !(blk.clo && blk.preds.isEmpty) || p.escaping b ||
         ((p.callSites b).isEmpty != (p.deferSites b).isEmpty)) &&
   (List.range p.blocks.length).all (fun e => (p.deferSites e).all fun site => p.afterClosed site.1) &&
   p.blocks.all (fun blk =>
@@ -354,7 +384,13 @@ def Prog.wfClo (p : Prog) : Bool :=
       | _ => true)) &&
   (p.blocks[0]?.all (!·.clo))
 
-def Prog.wf (p : Prog) : Bool := p.wfCore && p.wfMem && p.wfClo
+/-- What the closures that escape must be, for the walk of the tracer to find
+what each store after one is made leaves: the blocks that follow where it is
+made are closed under the blocks they lead to (`Prog.followClosed`). -/
+def Prog.wfEsc (p : Prog) : Bool :=
+  (List.range p.blocks.length).all fun e => (p.makeSites e).all fun site => p.followClosed site.1
+
+def Prog.wf (p : Prog) : Bool := p.wfCore && p.wfMem && p.wfClo && p.wfEsc
 
 /-! ## Running it -/
 
@@ -440,6 +476,9 @@ structure St where
   /-- The `defer` instructions that ran, the latest first: at the return, the
   body of each runs in turn, as Go runs deferred calls. -/
   defers : List Nat := []
+  /-- The closures made, by their `mkClosure` instruction, the latest first.
+  The body of one that escapes may run at any point of the function after it. -/
+  esc : List Nat := []
   deriving DecidableEq, Repr
 
 /-- The pointer parameters of a program are there from the start, each in an
@@ -576,7 +615,7 @@ At the end of a block of the function that returns, the body of the latest
 runs, and comes back to the same place, where the next one runs. A run in the
 model returns from each call it makes: a panic, which runs the deferred bodies
 where it happens, is not a step (`deferredClosure_returns_needed`). -/
-def Prog.step (p : Prog) (s : St) : List St :=
+def Prog.stepIn (p : Prog) (s : St) : List St :=
   match p.blocks[s.blk]? with
   | none => []
   | some b =>
@@ -590,6 +629,10 @@ def Prog.step (p : Prog) (s : St) : List St :=
       | some (.deferFn _) =>
         if p.pointOf x = some (s.blk, s.idx) ∧ s.ret = none then
           [{ s with idx := s.idx + 1, defers := x :: s.defers }]
+        else []
+      | some (.mkClosure _) =>
+        if p.pointOf x = some (s.blk, s.idx) ∧ s.ret = none then
+          [{ s with idx := s.idx + 1, esc := x :: s.esc }]
         else []
       | _ =>
         if (p.ops[x]?).any Op.isMem then
@@ -613,6 +656,23 @@ def Prog.step (p : Prog) (s : St) : List St :=
           match p.blocks[t]? with
           | some bt => some { s with blk := t, idx := 0, prev := s.blk, log := s.log ++ p.phiEntries bt s.blk s.log }
           | none => none
+
+/-- The runs of the bodies of the closures made that escape, from a point of
+the function: each comes back to the same point. -/
+def Prog.escRuns (p : Prog) (s : St) : List St :=
+  if s.ret = none then
+    s.esc.filterMap fun (x : Nat) =>
+      match p.ops[x]? with
+      | some (Op.mkClosure e) =>
+        if p.escaping e then some { s with blk := e, idx := 0, prev := s.blk, ret := some ⟨s.blk, s.idx, s.prev⟩ }
+        else none
+      | _ => none
+  else []
+
+/-- One step of a run (`Prog.stepIn`), or, at any point of the function, the
+run of the body of a closure that escaped, which a `go` statement or a callee
+may start at any time after the closure is made. -/
+def Prog.step (p : Prog) (s : St) : List St := p.stepIn s ++ p.escRuns s
 
 /-- Every state a run of `p` can be in, from any values of the indexes. -/
 inductive Reach (p : Prog) : St → Prop where

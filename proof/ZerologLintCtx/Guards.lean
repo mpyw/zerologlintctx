@@ -661,4 +661,75 @@ theorem deferThrough_needed :
       throughWorld.verdictAt 9 = yes :=
   Guards.falseAlarm_of_silent (by decide +kernel) (by decide +kernel) (by decide +kernel)
 
+/-! ## Closures that escape
+
+A closure that the function passes on, starts with `go`, or both calls and
+defers may run at any point after it is made (`Prog.escRuns`). A read in its
+body sees what reaches where it is made, and what each store after that
+point left (`walkEscape`, `store.go:1828`, and `addStoresAfter`, `:2736`). -/
+
+/-- ```go
+var e *zerolog.Event
+e = l.Info().Ctx(ctx)
+g := func() { e.Msg("x") }
+go g()
+e = l.Info()
+```
+-/
+def escWorld : Prog where
+  ops := [.root true, opNew, opOn .logger "Info" 1, opOn .event "Ctx" 2, .store 0 3, .mkClosure 1,
+          opOn .logger "Info" 1, .store 0 6, .load 0]
+  blocks := [blk [] [] [0, 1, 2, 3, 4, 5, 6, 7] [], blk [] [] [8] [] true]
+  escapes := [1]
+
+/-- A closure that escapes reads what each store after it is made left: the
+goroutine may run after `e = l.Info()`. -/
+theorem storesAfter_needed :
+    ({ Guards.real with storesAfter := false }).Unsound escWorld 8 ∧ escWorld.verdictAt 8 ≠ yes :=
+  Guards.unsound_of_badRun [0, 0, 0, 0, 0, 0, 0, 0, 0, 0] (by decide +kernel) (by decide +kernel)
+    (by decide +kernel)
+
+/-- ```go
+var e *zerolog.Event
+e = l.Info().Ctx(ctx)
+g := func() { e.Msg("x") }
+go g()
+```
+-/
+def escFineWorld : Prog where
+  ops := [.root true, opNew, opOn .logger "Info" 1, opOn .event "Ctx" 2, .store 0 3, .mkClosure 1, .load 0]
+  blocks := [blk [] [] [0, 1, 2, 3, 4, 5] [], blk [] [] [6] [] true]
+  escapes := [1]
+
+/-- The tracer is silent on the terminator in the body of a closure that
+escapes, and `silent_sound` says that each run gives it an event with
+context, wherever the body runs. -/
+theorem escFineWorld_fine : escFineWorld.verdictAt 6 = yes ∧ escFineWorld.AllFine 6 :=
+  have h : escFineWorld.verdictAt 6 = yes := by decide +kernel
+  ⟨h, silent_sound escFineWorld (by decide +kernel) h⟩
+
+/-- ```go
+var e *zerolog.Event
+e = l.Info().Ctx(ctx)
+g := func() { e = l.Info() }
+g()
+e.Msg("x")
+```
+-/
+def cloStoreWorld : Prog where
+  ops := [.root true, opNew, opOn .logger "Info" 1, opOn .event "Ctx" 2, .store 0 3, .mkClosure 1,
+          .callFn 1, .load 0, opOn .logger "Info" 1, .store 0 8]
+  blocks := [blk [] [] [0, 1, 2, 3, 4, 5, 6, 7] [], blk [] [] [8, 9] [] true]
+
+/-- **What it costs that a body stores nothing (`Prog.wfClo`).** The tracer does
+not look for what a call of a closure writes: in `cloStoreWorld` it is silent,
+and the run that calls `g` logs the event with no context that `g` stored.
+This is the known limitation "Stores by a closure" (`docs/ARCHITECTURE.md`,
+`testdata/src/zerolog/closures`). -/
+theorem closureStore_needed :
+    cloStoreWorld.wf = false ∧ cloStoreWorld.verdictAt 7 = yes ∧ ¬ cloStoreWorld.AllFine 7 :=
+  ⟨by decide +kernel, by decide +kernel,
+    Prog.not_allFine_of_badRun (iv := []) (orc := []) (picks := [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0])
+      (by decide +kernel)⟩
+
 end ZerologLintCtx

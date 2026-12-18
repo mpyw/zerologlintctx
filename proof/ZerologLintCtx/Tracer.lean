@@ -92,6 +92,11 @@ structure Guards where
   paths that pass the `defer`. On a path that skips it, nothing is deferred.
   When false, it takes every path back from the return. -/
   deferThrough : Bool
+  /-- `walkEscape` and `addStoresAfter`, `store.go:1828`, `:2736`: a closure that
+  escapes reads what reaches where it is made, and every store after that
+  point that may write the place. When false, only what reaches where it is
+  made. -/
+  storesAfter : Bool
 
 /-- The tracer. -/
 def Guards.real : Guards where
@@ -113,6 +118,7 @@ def Guards.real : Guards where
   allCalls := true
   deferAtReturns := true
   deferThrough := true
+  storesAfter := true
 
 /-! ## Naming the nodes
 
@@ -382,6 +388,55 @@ def Prog.deferredOut (gd : Guards) (p : Prog) (P : Place) (E : List (List Out)) 
   (p.deferSites e).foldr (fun site acc =>
     Out.union (if gd.deferAtReturns then p.deferOut gd P E site else p.siteOut gd P E site) acc) []
 
+/-! ### A closure that escapes
+
+A closure that escapes may run at any point after it is made. A read in its
+body sees what reaches where it is made, or what a store after that point
+left (`walkEscape`, `addStoresAfter`, `store.go:1828`, `:2736`). -/
+
+/-- What the instruction `x` may leave in the place `P`, when it runs after a
+closure that escapes is made: the value of a store that may write it
+(`addStoreAfter`, `store.go:2761`), or the zero value of the variable when it
+is made again. go/ssa makes a variable that a closure captures before the
+closure, so a variable made after it is one declared in a loop, and the
+exporter refuses a read of one in the body (`declaredInLoop`). -/
+def Prog.leftOf (gd : Guards) (p : Prog) (P : Place) (x : Nat) : List Out :=
+  match p.ops[x]? with
+  | some (.store a v) =>
+    match p.place a with
+    | some S => if Place.coverWith gd.ixCover S P = .none then [] else [.val v]
+    | none => []
+  | some (.root true) => if x = P.root then [.zero x] else []
+  | _ => []
+
+/-- What the instructions of the block `b` after the point `m` may leave. -/
+def Prog.leftIn (gd : Guards) (p : Prog) (P : Place) (m : Nat × Nat) (b : Nat) : List Out :=
+  match p.blocks[b]? with
+  | none => []
+  | some blk =>
+    (List.range blk.instrs.length).foldr (fun i acc =>
+      if p.afterPt m b i then
+        match blk.instrs[i]? with
+        | some x => Out.union (p.leftOf gd P x) acc
+        | none => acc
+      else acc) []
+
+/-- What the instructions after the point `m` may leave in `P`. -/
+def Prog.leftAfter (gd : Guards) (p : Prog) (P : Place) (m : Nat × Nat) : List Out :=
+  (List.range p.blocks.length).foldr (fun b acc => Out.union (p.leftIn gd P m b) acc) []
+
+/-- What a read in the body of a closure made at `m` sees, when it escapes: what
+the walk from `m` finds, and, with `storesAfter`, what is left after `m`. -/
+def Prog.escSite (gd : Guards) (p : Prog) (P : Place) (E : List (List Out)) (m : Nat × Nat) :
+    List Out :=
+  Out.union (p.siteOut gd P E m) (if gd.storesAfter then p.leftAfter gd P m else [])
+
+/-- What a walk finds at the top of the body of the closure `e`, when it escapes,
+from each place it is made. -/
+def Prog.escOut (gd : Guards) (p : Prog) (P : Place) (E : List (List Out)) (e : Nat) : List Out :=
+  if p.escaping e then (p.makeSites e).foldr (fun m acc => Out.union (p.escSite gd P E m) acc) []
+  else []
+
 /-- What a walk finds at the top of the block `b`, given what the walks from the
 ends of the blocks `E` find. At the entry of a closure, a variable that it reads
 is the one it captures, which holds what the walk from where the closure runs
@@ -394,7 +449,7 @@ def Prog.topOf (gd : Guards) (p : Prog) (P : Place) (E : List (List Out)) (b : N
     if blk.clo && blk.preds.isEmpty then
       if gd.capturedKnown then
         Out.union ((p.runSites gd b).foldr (fun (site : Nat × Nat) acc => Out.union (p.siteOut gd P E site) acc) [])
-          (p.deferredOut gd P E b)
+          (Out.union (p.deferredOut gd P E b) (p.escOut gd P E b))
       else [.unknown]
     else p.topMain gd E b
 

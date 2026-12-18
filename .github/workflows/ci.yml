@@ -106,7 +106,7 @@ jobs:
           # and builds zlcmodel. The Lean ports must then compute what the
           # Go code computes, and say what zerolog's source says.
           - name: Proof
-            run: ./proof/verify.sh && go test -tags leanmodel -count=1 ./...
+            run: ./proof/verify.sh && go test -tags leanmodel -count=1 -timeout 30m ./...
           # Each seeded bug must make a check fail. A control on a Lean file
           # edits it in place, so each shard needs a checkout of its own,
           # which a job is.

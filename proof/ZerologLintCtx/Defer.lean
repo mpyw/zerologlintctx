@@ -484,7 +484,7 @@ theorem RunInv.pop {p : Prog} {s : St} (hwf : p.wf = true) (h : RunInv p s) (hd 
       have hck : Guards.real.capturedKnown = true := rfl
       simp only [Prog.outAt, hbe, Prog.walkFrom, Prog.topOf, hcl, hpr, List.isEmpty_nil, Bool.and_self,
         ↓reduceIte, hck]
-      exact Out.mem_union.2 (Or.inr h1)
+      exact Out.mem_union.2 (Or.inr (Out.mem_union.2 (Or.inl h1)))
     exact (hcells.mono hin) l hD
   · simp [Prog.cloOf, hbe, hcl]
   · intro f hf

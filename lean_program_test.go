@@ -130,7 +130,7 @@ func askPrograms(t *testing.T, results []*programResult) {
 		asked = append(asked, res)
 		requests = append(requests, map[string]any{
 			"fn": "program", "ops": res.ir.Ops, "blocks": res.ir.Blocks, "made": res.ir.Made,
-			"terms": res.ir.Terms,
+			"escapes": res.ir.Escapes, "terms": res.ir.Terms,
 		})
 	}
 	answers := leanmodel.Ask(t, requests)
@@ -240,6 +240,18 @@ func TestProgramAgreesWithLean(t *testing.T) {
 			"terminator in a deferred closure, yes":     300,
 			"terminator in a deferred closure, neutral": 170,
 			"terminator in a deferred closure, no":      1050,
+		})
+	})
+	t.Run("through closures that escape", func(t *testing.T) {
+		shapes := checkPrograms(t, 800, 37, genOptions{closures: true, deferred: true, escapes: true}, false)
+		requireProgramFloors(t, shapes, map[string]int{
+			"programs": 800, "terminators": 5400,
+			"closure started with go": 140, "closure passed to a call": 140, "closure stored": 165,
+			"closure called and deferred":                                 135,
+			"captured event written after a closure that escapes is made": 280,
+			"terminator in a closure that escapes, yes":                   330,
+			"terminator in a closure that escapes, neutral":               205,
+			"terminator in a closure that escapes, no":                    1400,
 		})
 	})
 	t.Run("with Ctx calls on events", func(t *testing.T) {

@@ -417,14 +417,19 @@ theorem phiEntries_fit (p : Prog) (b : Block) (prev : Nat) (log : Log Val) :
 theorem Prog.wf_core {p : Prog} (h : p.wf = true) : p.wfCore = true := by
   unfold Prog.wf at h
   simp only [Bool.and_eq_true] at h
-  exact h.1.1
+  exact h.1.1.1
 
 theorem Prog.wf_mem {p : Prog} (h : p.wf = true) : p.wfMem = true := by
   unfold Prog.wf at h
   simp only [Bool.and_eq_true] at h
-  exact h.1.2
+  exact h.1.1.2
 
 theorem Prog.wf_clo {p : Prog} (h : p.wf = true) : p.wfClo = true := by
+  unfold Prog.wf at h
+  simp only [Bool.and_eq_true] at h
+  exact h.1.2
+
+theorem Prog.wf_esc {p : Prog} (h : p.wf = true) : p.wfEsc = true := by
   unfold Prog.wf at h
   simp only [Bool.and_eq_true] at h
   exact h.2

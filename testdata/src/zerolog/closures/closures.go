@@ -229,6 +229,19 @@ func limitationClosureStoresThroughCapturedPointer(ctx context.Context, logger z
 	p.Print("stored through by closure without ctx") // LIMITATION: should report but doesn't
 }
 
+// LIMITATION (false positive): a closure that is both called and deferred
+// runs only at its calls and at the return, but is read as one that escapes:
+// every store after it is made counts, and so does what reaches it.
+func limitationClosureCalledAndDeferred(ctx context.Context, logger zerolog.Logger) {
+	e := logger.Info()
+	g := func() {
+		e.Msg("called and deferred") // want `zerolog call chain missing .Ctx\(ctx\)`
+	}
+	e = logger.Info().Ctx(ctx)
+	g()
+	defer g()
+}
+
 // ===== FUNCTION LITERAL AS ARGUMENT =====
 
 func badFuncLiteralArg(ctx context.Context, logger zerolog.Logger) {

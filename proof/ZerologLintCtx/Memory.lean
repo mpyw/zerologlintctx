@@ -628,28 +628,6 @@ theorem Prog.wf_defer_main {p : Prog} (h : p.wf = true) {blk : Block} {b i x e :
   simp only [hx] at h2
   simpa using h2
 
-/-- The body of a closure that is deferred is not called. -/
-theorem Prog.wf_defer_noCall {p : Prog} (h : p.wf = true) {x e : Nat} (hop : p.ops[x]? = some (.deferFn e))
-    {b i : Nat} (hpt : p.pointOf x = some (b, i)) : p.callSites e = [] := by
-  obtain ⟨blk, hbe, hcl, hpr⟩ := Prog.wf_defer h hop
-  have hsite : (b, i) ∈ p.deferSites e := by
-    unfold Prog.deferSites
-    refine List.mem_filterMap.2 ⟨x, List.mem_range.2 (List.getElem?_eq_some_iff.1 hop).1, ?_⟩
-    simp [hop, hpt]
-  have h := Prog.wf_clo h
-  unfold Prog.wfClo at h
-  simp only [Bool.and_eq_true] at h
-  have hlt : e < p.blocks.length := (List.getElem?_eq_some_iff.1 hbe).1
-  have h1 := (List.all_eq_true.1 h.1.1.1.2) e (List.mem_range.2 hlt)
-  simp only [hbe, Option.all_some, hcl, hpr, List.isEmpty_nil, Bool.and_self, Bool.not_true,
-    Bool.false_or] at h1
-  have hne : (p.deferSites e).isEmpty = false := by
-    cases hd : p.deferSites e with
-    | nil => rw [hd] at hsite; simp at hsite
-    | cons => rfl
-  rw [hne] at h1
-  simpa using h1
-
 /-- The blocks after a `defer` are closed under the blocks they lead to. -/
 theorem Prog.wf_afterClosed {p : Prog} (h : p.wf = true) {x e : Nat} (hop : p.ops[x]? = some (.deferFn e))
     {b i : Nat} (hpt : p.pointOf x = some (b, i)) : p.afterClosed b = true := by

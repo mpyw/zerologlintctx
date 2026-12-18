@@ -17,6 +17,9 @@ var (
 	programClosureStart = regexp.MustCompile(`^\t(g\d+) := func\(\) \{$`)
 	programClosureCall  = regexp.MustCompile(`^\t+(g\d+)\(\)$`)
 	programClosureDefer = regexp.MustCompile(`^\t+defer (g\d+)\(\)$`)
+	programClosureGo    = regexp.MustCompile(`^\t+go (g\d+)\(\)$`)
+	programClosurePass  = regexp.MustCompile(`^\t+run\((g\d+)\)$`)
+	programClosureStore = regexp.MustCompile(`^\t+sink = (g\d+)$`)
 	programCapturedRead = regexp.MustCompile(`^\t\t_ = (e\d+)$`)
 	programEventWrite   = regexp.MustCompile(`^\t+(e\d+) = `)
 	programLoggerRead   = regexp.MustCompile(`\bl\d+\.(Info|Warn|Debug)\(\)`)
@@ -133,12 +136,28 @@ func programClosureShapes(shapes map[string]int, res *programResult) {
 	}
 	callsOf := map[string][]int{}
 	defersOf := map[string][]int{}
+	escapes := map[string]bool{}
 	for i, l := range lines {
 		if m := programClosureCall.FindStringSubmatch(l); m != nil {
 			callsOf[m[1]] = append(callsOf[m[1]], i)
 		}
 		if m := programClosureDefer.FindStringSubmatch(l); m != nil {
 			defersOf[m[1]] = append(defersOf[m[1]], i)
+		}
+		for shape, re := range map[string]*regexp.Regexp{
+			"closure started with go": programClosureGo, "closure passed to a call": programClosurePass,
+			"closure stored": programClosureStore,
+		} {
+			if m := re.FindStringSubmatch(l); m != nil {
+				escapes[m[1]] = true
+				has[shape] = true
+			}
+		}
+	}
+	for name := range callsOf {
+		if len(defersOf[name]) > 0 {
+			escapes[name] = true
+			has["closure called and deferred"] = true
 		}
 	}
 	for _, c := range bodies {
@@ -153,6 +172,9 @@ func programClosureShapes(shapes map[string]int, res *programResult) {
 				continue
 			}
 			has["captured event written after the closure is made"] = true
+			if escapes[c.name] {
+				has["captured event written after a closure that escapes is made"] = true
+			}
 			if defers := defersOf[c.name]; len(defers) > 0 && i > defers[0] {
 				has["captured event written after a defer"] = true
 			}
@@ -170,6 +192,9 @@ func programClosureShapes(shapes map[string]int, res *programResult) {
 			shapes["terminator in a closure, "+v]++
 			if len(defersOf[b.name]) > 0 {
 				shapes["terminator in a deferred closure, "+v]++
+			}
+			if escapes[b.name] {
+				shapes["terminator in a closure that escapes, "+v]++
 			}
 			if strings.HasPrefix(text, "e") {
 				shapes["terminator on a captured event in a closure, "+v]++

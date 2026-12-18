@@ -272,20 +272,20 @@ control "an event is made from a Context, as it is from a Logger" internal/chain
 # The analyzer on generated programs: tracing.go against Prog.lean.
 control "a nil event on a Phi is a no" internal/chain/tracing.go \
     's/if ssaflow\.IsNilConst\(v\) \{\n\t\treturn neutral/if ssaflow.IsNilConst(v) {\n\t\treturn no/' \
-    go test -tags leanmodel -count=1 -run TestProgramAgreesWithLean .
+    go test -tags leanmodel -count=1 -failfast -run TestProgramAgreesWithLean .
 control "a Phi merges with some" internal/chain/tracing.go \
     's/return all\(verdictsOf\(ssaflow\.LiveEdgeValues\(val\)/return some(verdictsOf(ssaflow.LiveEdgeValues(val)/' \
-    go test -tags leanmodel -count=1 -run TestProgramAgreesWithLean .
+    go test -tags leanmodel -count=1 -failfast -run TestProgramAgreesWithLean .
 control "a fresh context counts as a context" internal/chain/tracing.go \
     's/return len\(cc\.Args\) > 0 && isFreshContext/return false \&\& isFreshContext/' \
-    go test -tags leanmodel -count=1 -run TestProgramAgreesWithLean .
+    go test -tags leanmodel -count=1 -failfast -run TestProgramAgreesWithLean .
 control "a func literal call is its returned parameter only" internal/chain/tracing.go \
     's/found = tr\.traceValue\(result, st\)\.or\(func\(\) verdict \{\n\t+return tr\.traceArgumentReturned\(result, fn, call, st\)\n\t+\}\)/found = tr.traceValue(result, st)/' \
-    go test -tags leanmodel -count=1 -run 'TestProgramAgreesWithLean|TestOrCycleAgreesWithLean' .
+    go test -tags leanmodel -count=1 -failfast -run 'TestProgramAgreesWithLean|TestOrCycleAgreesWithLean' .
 
 control "a func literal parameter has context when one call passes it" internal/chain/tracing.go \
     's/return all\(verdictsOf\(calls, func\(call ssa\.CallInstruction\) verdict \{/return some(verdictsOf(calls, func(call ssa.CallInstruction) verdict {/' \
-    go test -tags leanmodel -count=1 -run TestProgramAgreesWithLean .
+    go test -tags leanmodel -count=1 -failfast -run TestProgramAgreesWithLean .
 
 control "a store that writes the place on every run does not end the walk" internal/ssaflow/store.go \
     's/(if cover == coverMay \{\n\t\t\treturn WalkOn\n\t\t\}\n\t\t)return WalkStop/$1return WalkOn/' \
@@ -325,22 +325,27 @@ control "a nil event that is stored is a no" internal/chain/tracing.go \
 # in Prog.lean (Guards.capturedKnown, atCalls, allCalls).
 control "a variable that a closure captures is unknown to it" internal/ssaflow/resolve.go \
     's/if len\(makers\) == 0 \{/if true || len(makers) == 0 {/' \
-    go test -tags leanmodel -count=1 -run 'TestProgramAgreesWithLean/through_closures' .
+    go test -tags leanmodel -count=1 -run 'TestProgramAgreesWithLean/^through_closures$' .
 control "a closure that is only called reads what reaches where it is made" internal/ssaflow/store.go \
     's/w\.walkBefore\(call, st\)\n/w.walkBefore(mc, st)\n\t\t\t_ = call\n/' \
-    go test -tags leanmodel -count=1 -run 'TestProgramAgreesWithLean/through_closures' .
+    go test -tags leanmodel -count=1 -run 'TestProgramAgreesWithLean/^through_closures$' .
 control "a closure that is called twice reads what reaches the last call only" internal/ssaflow/store.go \
     's/(\t\tfor _, call := range )calls( \{\n\t\t\tw\.walkBefore\(call, st\))/$1calls[len(calls)-1:]$2/' \
-    go test -tags leanmodel -count=1 -run 'TestProgramAgreesWithLean/through_closures' .
+    go test -tags leanmodel -count=1 -run 'TestProgramAgreesWithLean/^through_closures$' .
 
 # A closure that is only deferred: store.go against the deferred closure in
 # Prog.lean (Guards.deferAtReturns, deferThrough).
 control "a closure that is only deferred reads what reaches the defer" internal/ssaflow/store.go \
     's/w\.walkDeferred\(d, st, false\)/w.walkBefore(d, st)/' \
-    go test -tags leanmodel -count=1 -run 'TestProgramAgreesWithLean/through_deferred_closures' .
+    go test -tags leanmodel -count=1 -run 'TestProgramAgreesWithLean/^through_deferred_closures$' .
 control "the walk back from a return after a defer takes every path" internal/ssaflow/store.go \
     's/through: walkThrough\(d, w\.positions\),/through: nil,/' \
-    go test -tags leanmodel -count=1 -run 'TestProgramAgreesWithLean/through_deferred_closures' .
+    go test -tags leanmodel -count=1 -run 'TestProgramAgreesWithLean/^through_deferred_closures$' .
+
+# A closure that escapes: store.go against Prog.escOut (Guards.storesAfter).
+control "a closure that escapes reads what reaches where it is made only" internal/ssaflow/store.go \
+    's/^\tw\.addStoresAfter\(esc\)$//m' \
+    go test -tags leanmodel -count=1 -run 'TestProgramAgreesWithLean/^through_closures_that_escape$' .
 
 # The walk for a Ctx call in place: event.go against InPlace.lean, both ways.
 # The test stops at its first failing case, and shrinks it for a second at
