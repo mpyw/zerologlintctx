@@ -16,6 +16,7 @@ import (
 var (
 	programClosureStart = regexp.MustCompile(`^\t(g\d+) := func\(\) \{$`)
 	programClosureCall  = regexp.MustCompile(`^\t+(g\d+)\(\)$`)
+	programClosureDefer = regexp.MustCompile(`^\t+defer (g\d+)\(\)$`)
 	programCapturedRead = regexp.MustCompile(`^\t\t_ = (e\d+)$`)
 	programEventWrite   = regexp.MustCompile(`^\t+(e\d+) = `)
 	programLoggerRead   = regexp.MustCompile(`\bl\d+\.(Info|Warn|Debug)\(\)`)
@@ -53,6 +54,7 @@ func programClosureShapes(shapes map[string]int, res *programResult) {
 	ir := res.ir
 	has := map[string]bool{}
 	targets := map[int]int{}
+	deferTargets := map[int]int{}
 	made := 0
 	for _, op := range ir.Ops {
 		switch op.Op {
@@ -60,12 +62,27 @@ func programClosureShapes(shapes map[string]int, res *programResult) {
 			made++
 		case "callFn":
 			targets[op.ClosureEntry]++
+		case "deferFn":
+			deferTargets[op.ClosureEntry]++
 		}
 	}
 	if made == 0 {
 		return
 	}
-	has["closure called"] = true
+	if len(targets) > 0 {
+		has["closure called"] = true
+	}
+	if len(deferTargets) > 0 {
+		has["closure deferred"] = true
+	}
+	if len(targets) > 0 && len(deferTargets) > 0 {
+		has["closure called and closure deferred"] = true
+	}
+	for _, n := range deferTargets {
+		if n >= 2 {
+			has["closure deferred twice"] = true
+		}
+	}
 	if made >= 2 {
 		has["two closures"] = true
 	}
@@ -81,6 +98,12 @@ func programClosureShapes(shapes map[string]int, res *programResult) {
 		for _, x := range blk.Instrs {
 			if ir.Ops[x].Op == "callFn" && onCycle(b) {
 				has["closure call in a loop"] = true
+			}
+			if ir.Ops[x].Op == "deferFn" && onCycle(b) {
+				has["closure deferred in a loop"] = true
+			}
+			if ir.Ops[x].Op == "deferFn" && programReturnsSkipping(ir, b) {
+				has["return on a path that skips a defer"] = true
 			}
 		}
 		if blk.InClosure && len(blk.Succs) >= 2 {
@@ -109,9 +132,13 @@ func programClosureShapes(shapes map[string]int, res *programResult) {
 		return nil
 	}
 	callsOf := map[string][]int{}
+	defersOf := map[string][]int{}
 	for i, l := range lines {
 		if m := programClosureCall.FindStringSubmatch(l); m != nil {
 			callsOf[m[1]] = append(callsOf[m[1]], i)
+		}
+		if m := programClosureDefer.FindStringSubmatch(l); m != nil {
+			defersOf[m[1]] = append(defersOf[m[1]], i)
 		}
 	}
 	for _, c := range bodies {
@@ -126,6 +153,9 @@ func programClosureShapes(shapes map[string]int, res *programResult) {
 				continue
 			}
 			has["captured event written after the closure is made"] = true
+			if defers := defersOf[c.name]; len(defers) > 0 && i > defers[0] {
+				has["captured event written after a defer"] = true
+			}
 			calls := callsOf[c.name]
 			if len(calls) >= 2 && i > calls[0] && i < calls[len(calls)-1] {
 				has["captured event written between two calls"] = true
@@ -135,9 +165,12 @@ func programClosureShapes(shapes map[string]int, res *programResult) {
 	for i, line := range ir.TermLines {
 		v := res.verdicts[i]
 		text := strings.TrimSpace(lines[line-1])
-		if inBody(line-1) != nil {
+		if b := inBody(line - 1); b != nil {
 			shapes["terminator in a closure"]++
 			shapes["terminator in a closure, "+v]++
+			if len(defersOf[b.name]) > 0 {
+				shapes["terminator in a deferred closure, "+v]++
+			}
 			if strings.HasPrefix(text, "e") {
 				shapes["terminator on a captured event in a closure, "+v]++
 			}
@@ -154,4 +187,29 @@ func programClosureShapes(shapes map[string]int, res *programResult) {
 	for name := range has {
 		shapes[name]++
 	}
+}
+
+// programReturnsSkipping reports whether a return of the function is reached
+// from its entry on a path that does not pass the block d.
+func programReturnsSkipping(ir *exportedProgram, d int) bool {
+	if d == 0 {
+		return false
+	}
+	seen := map[int]bool{0: true}
+	stack := []int{0}
+	for len(stack) > 0 {
+		b := stack[len(stack)-1]
+		stack = stack[:len(stack)-1]
+		blk := ir.Blocks[b]
+		if len(blk.Succs) == 0 && !blk.InClosure && len(blk.Preds) > 0 {
+			return true
+		}
+		for _, s := range blk.Succs {
+			if s != d && !seen[s] {
+				seen[s] = true
+				stack = append(stack, s)
+			}
+		}
+	}
+	return false
 }

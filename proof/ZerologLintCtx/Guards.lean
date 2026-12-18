@@ -544,4 +544,121 @@ theorem allCalls_needed :
   Guards.unsound_of_badRun [0, 0, 0, 0, 0, 0, 0] (by decide +kernel) (by decide +kernel)
     (by decide +kernel)
 
+/-! ## Closures that are deferred
+
+A closure that is only deferred runs at each return after the `defer`
+(`Prog.step`): the body of the latest runs first, and comes back to the return.
+A read in the body that no store of the body reaches goes on from the end of
+each block after the `defer` that returns, back along the paths that pass the
+`defer` (`walkToRuns`, `store.go:1893`, and `walkDeferred`, `store.go:1942`). -/
+
+/-- ```go
+var e *zerolog.Event
+e = l.Info()
+g := func() { e.Msg("x") }
+defer g()
+e.Object("k", obj)      // obj.MarshalZerologObject may panic
+e = l.Info().Ctx(ctx)
+```
+-/
+def deferWorld : Prog where
+  ops := [.root true, opNew, opOn .logger "Info" 1, .store 0 2, .mkClosure 1, .deferFn 1,
+          opOn .event "Object" 2, opOn .logger "Info" 1, opOn .event "Ctx" 7, .store 0 8, .load 0]
+  blocks := [blk [] [] [0, 1, 2, 3, 4, 5, 6, 7, 8, 9] [], blk [] [] [10] [] true]
+
+/-- The tracer is silent on the terminator in the body, and `silent_sound` says
+that each run gives it an event with context: in the model, the body runs at
+the return. -/
+theorem deferWorld_fine : deferWorld.verdictAt 10 = yes ∧ deferWorld.AllFine 10 :=
+  have h : deferWorld.verdictAt 10 = yes := by decide +kernel
+  ⟨h, silent_sound deferWorld (by decide +kernel) h⟩
+
+/-- The run that `picks` takes has deferred a closure, and the last store to
+`l` left a value with no context: a panic there would run the body, which reads
+`l`. -/
+def Prog.panicRun (p : Prog) (picks : List Nat) (l : Loc) : Bool :=
+  match p.runPicks (p.initSt [] []) picks with
+  | none => false
+  | some s =>
+    !s.defers.isEmpty &&
+      match lastWrite s.mem l with
+      | some c => !decide (c.val.ok Sources.all)
+      | none => false
+
+theorem Prog.panicRun_spec {p : Prog} {picks : List Nat} {l : Loc} (h : p.panicRun picks l = true) :
+    ∃ s, Reach p s ∧ s.defers ≠ [] ∧ ∃ c, lastWrite s.mem l = some c ∧ ¬ c.val.ok Sources.all := by
+  unfold Prog.panicRun at h
+  cases hrun : p.runPicks (p.initSt [] []) picks with
+  | none => simp [hrun] at h
+  | some s =>
+    simp only [hrun, Bool.and_eq_true, Bool.not_eq_true', List.isEmpty_eq_false_iff] at h
+    refine ⟨s, Prog.runPicks_reach picks (Reach.init [] []) hrun, h.1, ?_⟩
+    have h2 := h.2
+    cases hl : lastWrite s.mem l with
+    | none => simp [hl] at h2
+    | some c =>
+      simp only [hl, Bool.not_eq_eq_eq_not, Bool.not_true, decide_eq_false_iff_not] at h2
+      exact ⟨c, rfl, h2⟩
+
+/-- **What it costs that a deferred closure runs at the return.** A panic runs
+the deferred calls where it happens, which the model does not have: a run in
+it returns from each call it makes. In `deferWorld`, the tracer is silent, and a
+run that has deferred the closure gets to `e.Object` with `e` holding an event
+that has no context. If the marshaler panics there, the body logs it. This is
+the known limitation "Panics", for a closure
+(`limitationDeferredClosurePanicInCall` in `testdata/src/zerolog/deferred`). -/
+theorem deferredClosure_returns_needed :
+    deferWorld.verdictAt 10 = yes ∧ deferWorld.pointOf 6 = some (0, 6) ∧
+      ∃ s, Reach deferWorld s ∧ s.blk = 0 ∧ s.idx = 6 ∧ s.defers ≠ [] ∧
+        ∃ c, lastWrite s.mem ⟨0, 1, []⟩ = some c ∧ ¬ c.val.ok Sources.all := by
+  refine ⟨by decide +kernel, by decide +kernel, ?_⟩
+  have h : deferWorld.panicRun [0, 0, 0, 0, 0, 0] ⟨0, 1, []⟩ = true := by decide +kernel
+  have hpos : (deferWorld.runPicks (deferWorld.initSt [] []) [0, 0, 0, 0, 0, 0]).map (fun s => (s.blk, s.idx)) =
+      some (0, 6) := by decide +kernel
+  unfold Prog.panicRun at h
+  cases hrun : deferWorld.runPicks (deferWorld.initSt [] []) [0, 0, 0, 0, 0, 0] with
+  | none => simp [hrun] at h
+  | some s =>
+    rw [hrun] at hpos
+    simp only [Option.map_some, Option.some.injEq, Prod.mk.injEq] at hpos
+    simp only [hrun, Bool.and_eq_true, Bool.not_eq_true', List.isEmpty_eq_false_iff] at h
+    refine ⟨s, Prog.runPicks_reach _ (Reach.init [] []) hrun, hpos.1, hpos.2, h.1, ?_⟩
+    have h2 := h.2
+    cases hl : lastWrite s.mem ⟨0, 1, []⟩ with
+    | none => simp [hl] at h2
+    | some c =>
+      simp only [hl, Bool.not_eq_eq_eq_not, Bool.not_true, decide_eq_false_iff_not] at h2
+      exact ⟨c, rfl, h2⟩
+
+/-- A closure that is only deferred reads what reaches the returns after the
+`defer`, not what reaches the `defer`. -/
+theorem deferAtReturns_needed :
+    ({ Guards.real with deferAtReturns := false }).FalseAlarm deferWorld 10 ∧
+      deferWorld.verdictAt 10 = yes :=
+  Guards.falseAlarm_of_silent (by decide +kernel) (by decide +kernel) (by decide +kernel)
+
+/-- ```go
+var e *zerolog.Event
+e = l.Info()
+g := func() { e.Msg("x") }
+if c {
+    defer g()
+    e = l.Info().Ctx(ctx)
+}
+return                  // a path that skips the if defers nothing
+```
+-/
+def throughWorld : Prog where
+  ops := [.root true, opNew, opOn .logger "Info" 1, .store 0 2, .mkClosure 3, .deferFn 3,
+          opOn .logger "Info" 1, opOn .event "Ctx" 6, .store 0 7, .load 0]
+  blocks := [blk [] [] [0, 1, 2, 3, 4] [1, 2], blk [0] [] [5, 6, 7, 8] [2], blk [0, 1] [] [] [],
+             blk [] [] [9] [] true]
+
+/-- The walk back from a return keeps to the paths that pass the `defer`: on the
+path that skips it, the closure does not run. -/
+theorem deferThrough_needed :
+    ({ Guards.real with deferThrough := false }).FalseAlarm throughWorld 9 ∧
+      throughWorld.verdictAt 9 = yes :=
+  Guards.falseAlarm_of_silent (by decide +kernel) (by decide +kernel) (by decide +kernel)
+
 end ZerologLintCtx

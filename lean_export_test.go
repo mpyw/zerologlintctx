@@ -115,6 +115,7 @@ type exporter struct {
 	nilIDs map[*ssa.Const]int
 
 	stores    map[*ssa.Store]int
+	defers    map[*ssa.Defer]int
 	recvLoads map[*ssa.Call]int
 
 	onces map[*ssa.Parameter]int
@@ -144,7 +145,7 @@ var exportAnalyzer = &analysis.Analyzer{
 			}
 			e := &exporter{
 				fn: fn, catalog: exportCatalog, fset: pass.Fset,
-				ids: map[ssa.Value]int{}, nilIDs: map[*ssa.Const]int{}, stores: map[*ssa.Store]int{},
+				ids: map[ssa.Value]int{}, nilIDs: map[*ssa.Const]int{}, stores: map[*ssa.Store]int{}, defers: map[*ssa.Defer]int{},
 				recvLoads: map[*ssa.Call]int{}, onces: map[*ssa.Parameter]int{},
 				offChain: map[ssa.Value]bool{},
 			}
@@ -373,6 +374,11 @@ func (e *exporter) emit(prog *exportedProgram, blk *exportedBlock, in ssa.Instru
 		blk.Instrs = append(blk.Instrs, id)
 	case *ssa.MakeClosure:
 		blk.Instrs = append(blk.Instrs, e.ids[in])
+	case *ssa.Defer:
+		if _, ok := e.closureDeferred(in); !ok {
+			return fmt.Errorf("%w: instruction %s", errExportUnsupported, in)
+		}
+		blk.Instrs = append(blk.Instrs, e.defers[in])
 	case *ssa.Phi:
 		if !e.isChainType(in.Type()) {
 			return nil
@@ -445,7 +451,7 @@ func (e *exporter) emit(prog *exportedProgram, blk *exportedBlock, in ssa.Instru
 		}
 		e.ops[id].Addr = addr
 		blk.Instrs = append(blk.Instrs, id)
-	case *ssa.If, *ssa.Jump, *ssa.Return, *ssa.DebugRef:
+	case *ssa.If, *ssa.Jump, *ssa.Return, *ssa.DebugRef, *ssa.RunDefers:
 	case *ssa.BinOp:
 		// The counter of a loop over an int.
 		if b, ok := in.X.Type().Underlying().(*types.Basic); !ok || b.Info()&types.IsInteger == 0 {
@@ -466,6 +472,11 @@ func (e *exporter) assign(in ssa.Instruction) error {
 	case *ssa.MakeClosure:
 		e.ids[in] = len(e.ops)
 		e.ops = append(e.ops, exportedOp{Op: "mkClosure", ClosureEntry: e.firstBlock[in.Fn.(*ssa.Function)], Edges: []int{}})
+	case *ssa.Defer:
+		if g, ok := e.closureDeferred(in); ok {
+			e.defers[in] = len(e.ops)
+			e.ops = append(e.ops, exportedOp{Op: "deferFn", ClosureEntry: e.firstBlock[g], Edges: []int{}})
+		}
 	case *ssa.Call:
 		if g, ok := e.closureCalled(in); ok {
 			e.ids[in] = len(e.ops)
@@ -576,16 +587,8 @@ func (e *exporter) scanLiterals() error {
 					return fmt.Errorf("%w: closure of %s", errExportUnsupported, g.Name())
 				}
 				e.closures[g] = mc
-				calls := 0
-				for _, ref := range *mc.Referrers() {
-					call, isCall := ref.(*ssa.Call)
-					if !isCall || call.Call.Value != ssa.Value(mc) {
-						return fmt.Errorf("%w: closure %s is used but for a call", errExportUnsupported, mc.Fn.Name())
-					}
-					calls++
-				}
-				if calls == 0 {
-					return fmt.Errorf("%w: closure %s is never called", errExportUnsupported, mc.Fn.Name())
+				if err := e.checkRuns(mc); err != nil {
+					return err
 				}
 				continue
 			}
@@ -607,6 +610,56 @@ func (e *exporter) scanLiterals() error {
 		}
 	}
 	return nil
+}
+
+// checkRuns refuses a closure that is not only called or only deferred, where
+// it is made: the tracer reads any other as one that escapes (walkEscape),
+// which the model has not got. A deferred one that captures a variable
+// declared in a loop is read so too (storeWalk.declaredInLoop), since a return
+// may meet a later iteration's variable first.
+func (e *exporter) checkRuns(mc *ssa.MakeClosure) error {
+	calls, defers := 0, 0
+	for _, ref := range *mc.Referrers() {
+		switch r := ref.(type) {
+		case *ssa.Call:
+			if r.Call.Value != ssa.Value(mc) {
+				return fmt.Errorf("%w: closure %s is passed to a call", errExportUnsupported, mc.Fn.Name())
+			}
+			calls++
+		case *ssa.Defer:
+			if r.Call.Value != ssa.Value(mc) {
+				return fmt.Errorf("%w: closure %s is passed to a defer", errExportUnsupported, mc.Fn.Name())
+			}
+			defers++
+		default:
+			return fmt.Errorf("%w: closure %s is used but for a call or a defer", errExportUnsupported, mc.Fn.Name())
+		}
+	}
+	switch {
+	case calls == 0 && defers == 0:
+		return fmt.Errorf("%w: closure %s is never called", errExportUnsupported, mc.Fn.Name())
+	case calls > 0 && defers > 0:
+		return fmt.Errorf("%w: closure %s is both called and deferred", errExportUnsupported, mc.Fn.Name())
+	}
+	if defers > 0 {
+		for _, bound := range mc.Bindings {
+			if alloc, ok := bound.(*ssa.Alloc); ok && e.inLoop(alloc.Block()) {
+				return fmt.Errorf("%w: deferred closure %s captures a variable declared in a loop", errExportUnsupported, mc.Fn.Name())
+			}
+		}
+	}
+	return nil
+}
+
+// closureDeferred is the closure that d defers, when it is one of those.
+func (e *exporter) closureDeferred(d *ssa.Defer) (*ssa.Function, bool) {
+	mc, ok := d.Call.Value.(*ssa.MakeClosure)
+	if !ok {
+		return nil, false
+	}
+	g := mc.Fn.(*ssa.Function)
+	_, isClosure := e.closures[g]
+	return g, isClosure
 }
 
 // literalOf is the func literal that call runs, when it is one of those.

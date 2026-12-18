@@ -321,6 +321,15 @@ control "a closure that is called twice reads what reaches the last call only" i
     's/(\t\tfor _, call := range )calls( \{\n\t\t\tw\.walkBefore\(call, st\))/$1calls[len(calls)-1:]$2/' \
     go test -tags leanmodel -count=1 -run 'TestProgramAgreesWithLean/through_closures' .
 
+# A closure that is only deferred: store.go against the deferred closure in
+# Prog.lean (Guards.deferAtReturns, deferThrough).
+control "a closure that is only deferred reads what reaches the defer" internal/ssaflow/store.go \
+    's/w\.walkDeferred\(d, st, false\)/w.walkBefore(d, st)/' \
+    go test -tags leanmodel -count=1 -run 'TestProgramAgreesWithLean/through_deferred_closures' .
+control "the walk back from a return after a defer takes every path" internal/ssaflow/store.go \
+    's/through: walkThrough\(d, w\.positions\),/through: nil,/' \
+    go test -tags leanmodel -count=1 -run 'TestProgramAgreesWithLean/through_deferred_closures' .
+
 # The walk for a Ctx call in place: event.go against InPlace.lean, both ways.
 # The test stops at its first failing case, and shrinks it for a second at
 # most, and writes no fail file into the checkout.

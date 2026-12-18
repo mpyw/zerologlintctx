@@ -471,7 +471,7 @@ theorem GReach.fwd {p : Prog} (hwf : p.wfPlace = true) {w : WalkFor} {tb ti : Na
       rw [p.gstep_instr hb hx]
       exact ih.exec hwf hw hc hI hb hx hlog
     | none =>
-      obtain ⟨b', bt, hb', hbt, rfl⟩ := p.step_end hb hx hI.ret ht
+      obtain ⟨b', bt, hb', hbt, rfl⟩ := p.step_end hwf hb hx hI.ret ht
       rw [p.gstep_end hb hx hbt]
       exact ih.enter hwf hw hc hs.reach hI hb hx hb' hbt
 

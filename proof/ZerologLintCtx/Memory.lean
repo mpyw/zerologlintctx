@@ -402,6 +402,7 @@ theorem Prog.topOf_call {p : Prog} {P : Place} {E : List (List Out)} {e x b i : 
   have hac : Guards.real.allCalls = true := rfl
   unfold Prog.topOf
   simp only [hb, hc, hp, List.isEmpty_nil, Bool.and_self, ↓reduceIte, hck, hat, hac, Prog.runSites]
+  refine Out.mem_union.2 (Or.inl ?_)
   have : ∀ (l : List (Nat × Nat)), (b, i) ∈ l →
       o ∈ l.foldr (fun (site : Nat × Nat) acc => Out.union (p.siteOut Guards.real P E site) acc) [] := by
     intro l
@@ -591,13 +592,77 @@ theorem Prog.wf_call {p : Prog} (h : p.wf = true) {x e : Nat} (hop : p.ops[x]? =
   have h := Prog.wf_clo h
   unfold Prog.wfClo at h
   simp only [Bool.and_eq_true] at h
-  have h1 := (List.all_eq_true.1 h.1.1.1) _ (List.mem_of_getElem? hop)
+  have h1 := (List.all_eq_true.1 h.1.1.1.1) _ (List.mem_of_getElem? hop)
   simp only at h1
   cases hbe : p.blocks[e]? with
   | none => simp [hbe] at h1
   | some blk =>
     simp only [hbe, Option.any_some, Bool.and_eq_true] at h1
     exact ⟨blk, rfl, h1.1, by simpa using h1.2⟩
+
+theorem Prog.wf_defer {p : Prog} (h : p.wf = true) {x e : Nat} (hop : p.ops[x]? = some (.deferFn e)) :
+    ∃ blk, p.blocks[e]? = some blk ∧ blk.clo = true ∧ blk.preds = [] := by
+  have h := Prog.wf_clo h
+  unfold Prog.wfClo at h
+  simp only [Bool.and_eq_true] at h
+  have h1 := (List.all_eq_true.1 h.1.1.1.1) _ (List.mem_of_getElem? hop)
+  simp only at h1
+  cases hbe : p.blocks[e]? with
+  | none => simp [hbe] at h1
+  | some blk =>
+    simp only [hbe, Option.any_some, Bool.and_eq_true] at h1
+    exact ⟨blk, rfl, h1.1, by simpa using h1.2⟩
+
+/-- A `defer` is in the function. -/
+theorem Prog.wf_defer_main {p : Prog} (h : p.wf = true) {blk : Block} {b i x e : Nat}
+    (hb : p.blocks[b]? = some blk) (hi : blk.instrs[i]? = some x)
+    (hx : p.ops[x]? = some (.deferFn e)) : p.cloOf b = false := by
+  have h := Prog.wf_clo h
+  unfold Prog.wfClo at h
+  simp only [Bool.and_eq_true] at h
+  have h1 := (List.all_eq_true.1 h.1.2) blk (List.mem_of_getElem? hb)
+  simp only [Bool.and_eq_true] at h1
+  have h2 := (List.all_eq_true.1 h1.2) x (List.mem_of_getElem? hi)
+  unfold Prog.cloOf
+  simp only [hb, Option.any_some]
+  simp only [hx] at h2
+  simpa using h2
+
+/-- The body of a closure that is deferred is not called. -/
+theorem Prog.wf_defer_noCall {p : Prog} (h : p.wf = true) {x e : Nat} (hop : p.ops[x]? = some (.deferFn e))
+    {b i : Nat} (hpt : p.pointOf x = some (b, i)) : p.callSites e = [] := by
+  obtain ⟨blk, hbe, hcl, hpr⟩ := Prog.wf_defer h hop
+  have hsite : (b, i) ∈ p.deferSites e := by
+    unfold Prog.deferSites
+    refine List.mem_filterMap.2 ⟨x, List.mem_range.2 (List.getElem?_eq_some_iff.1 hop).1, ?_⟩
+    simp [hop, hpt]
+  have h := Prog.wf_clo h
+  unfold Prog.wfClo at h
+  simp only [Bool.and_eq_true] at h
+  have hlt : e < p.blocks.length := (List.getElem?_eq_some_iff.1 hbe).1
+  have h1 := (List.all_eq_true.1 h.1.1.1.2) e (List.mem_range.2 hlt)
+  simp only [hbe, Option.all_some, hcl, hpr, List.isEmpty_nil, Bool.and_self, Bool.not_true,
+    Bool.false_or] at h1
+  have hne : (p.deferSites e).isEmpty = false := by
+    cases hd : p.deferSites e with
+    | nil => rw [hd] at hsite; simp at hsite
+    | cons => rfl
+  rw [hne] at h1
+  simpa using h1
+
+/-- The blocks after a `defer` are closed under the blocks they lead to. -/
+theorem Prog.wf_afterClosed {p : Prog} (h : p.wf = true) {x e : Nat} (hop : p.ops[x]? = some (.deferFn e))
+    {b i : Nat} (hpt : p.pointOf x = some (b, i)) : p.afterClosed b = true := by
+  obtain ⟨blk, hbe, -, -⟩ := Prog.wf_defer h hop
+  have hsite : (b, i) ∈ p.deferSites e := by
+    unfold Prog.deferSites
+    refine List.mem_filterMap.2 ⟨x, List.mem_range.2 (List.getElem?_eq_some_iff.1 hop).1, ?_⟩
+    simp [hop, hpt]
+  have h := Prog.wf_clo h
+  unfold Prog.wfClo at h
+  simp only [Bool.and_eq_true] at h
+  have hlt : e < p.blocks.length := (List.getElem?_eq_some_iff.1 hbe).1
+  exact (List.all_eq_true.1 ((List.all_eq_true.1 h.1.1.2) e (List.mem_range.2 hlt))) _ hsite
 
 theorem Place.cover_must_len {S P : Place} (h : S.cover P = .must) : S.path.length ≤ P.path.length := by
   unfold Place.cover Place.coverWith at h

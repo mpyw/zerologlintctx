@@ -42,15 +42,6 @@ namespace ZerologLintCtx
 
 open Verdict
 
-/-- The blocks that `b` leads to, `b` included, in as many rounds as the
-program has blocks. -/
-def Prog.blocksAfter (p : Prog) (b : Nat) : List Nat :=
-  closeIter (fun c => ((p.blocks[c]?).map (·.succs)).getD []) (p.blocks.length + 1) [b]
-
-/-- The blocks after `b` that return: no successor, and not in a closure. -/
-def Prog.returnsAfter (p : Prog) (b : Nat) : List Nat :=
-  (p.blocksAfter b).filter fun c => (p.blocks[c]?).any fun blk => blk.succs.isEmpty && !blk.clo
-
 /-- **The answer for a terminator `t` that is deferred.** The `defer` is at
 the point of `t`, which reads the receiver there. The answer is the
 analyzer's answer for the receiver at the end of each block after it that

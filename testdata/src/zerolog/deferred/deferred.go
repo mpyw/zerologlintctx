@@ -398,3 +398,16 @@ func limitationDeferredTerminatorPanicInCall(ctx context.Context, logger zerolog
 	e.Object("k", obj)
 	e.Ctx(ctx)
 }
+
+// LIMITATION (false negative): A deferred closure reads what it captures at
+// the returns after the defer statement. A panic in Object runs it with the
+// event that e holds then, which has no context. This is deferWorld in
+// proof/ZerologLintCtx/Guards.lean.
+func limitationDeferredClosurePanicInCall(ctx context.Context, logger zerolog.Logger, obj zerolog.LogObjectMarshaler) {
+	e := logger.Info()
+	defer func() {
+		e.Msg("deferred closure, a call that may panic before ctx") // LIMITATION: should report but doesn't
+	}()
+	e.Object("k", obj)
+	e = logger.Info().Ctx(ctx)
+}
