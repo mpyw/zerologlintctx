@@ -12,6 +12,15 @@ cd "$(dirname "$0")/.."
 
 export ZLC_LEAN_MODEL="$PWD/proof/.lake/build/bin/zlcmodel"
 
+# ZLC_CONTROLS_SHARD=k/n runs only the controls whose place in this file is k
+# modulo n, counting from 1, so n runs, one per k, run each control once.
+# Unset, all run.
+shard=${ZLC_CONTROLS_SHARD:-1/1}
+if ! [[ $shard =~ ^([1-9][0-9]*)/([1-9][0-9]*)$ ]] || [ "${BASH_REMATCH[1]}" -gt "${BASH_REMATCH[2]}" ]; then
+    echo "ZLC_CONTROLS_SHARD is $shard, not k/n with 1 <= k <= n, such as 2/4" >&2
+    exit 2
+fi
+shard_k=${BASH_REMATCH[1]} shard_n=${BASH_REMATCH[2]}
 # ZLC_CONTROLS_FILTER, a bash regex, runs only the controls whose name, file,
 # bug or command it matches, such as store\.go|Zerolog\.lean.
 filter=${ZLC_CONTROLS_FILTER:-}
@@ -56,6 +65,9 @@ running=()
 # catches it, not the compiler.
 control() {
     place=$((place + 1))
+    if [ $(((place - 1) % shard_n + 1)) -ne "$shard_k" ]; then
+        return
+    fi
     if [ -n "$filter" ] && ! [[ "$*" =~ $filter ]]; then
         return
     fi
@@ -415,7 +427,7 @@ counting=true
 controls
 total=$ran
 if [ "$total" -eq 0 ]; then
-    echo "no control matches ZLC_CONTROLS_FILTER=$filter" >&2
+    echo "no control matches ZLC_CONTROLS_FILTER=$filter in shard $shard" >&2
     exit 2
 fi
 place=0 ran=0 counting=false
@@ -428,7 +440,7 @@ wait
 rebuild_lean
 
 echo
-echo "== $total controls, in file order"
+echo "== $total controls, in file order (shard $shard)"
 missed=0
 for ((p = 1; p <= place; p++)); do
     [ -f "$work/$p" ] || continue
