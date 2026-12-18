@@ -67,7 +67,7 @@ run, with any loops.
 | A call of a closure goes to its body, and a read there that no store of the body reaches sees what the walk finds from each call: the walk from the call is among what the walk finds at the entry of the body | `Prog.topOf_call`, `RunInv.call` | `TestProgramAgreesWithLean` ("through closures") |
 | The body returns to the instruction after the call, with the memory that the call left, which is the memory it had | `RunInv.ret` | same |
 | A closure that is only deferred runs at each return after the `defer`, and a read in its body that no store of the body reaches sees what the walk back from the return finds, along the paths that pass the `defer`. A run owes that walk what each cell holds from the `defer` on | `DeferInv`, kept by `DeferInv.instr`, `DeferInv.block`, `DeferInv.defer`; `RunInv.pop` | `TestProgramAgreesWithLean` ("through deferred closures") |
-| A closure that escapes may run at any point after it is made, and a read in its body that no store of the body reaches sees what the walk back from where it is made finds, or what an instruction after that point left. A run owes that walk what each cell holds from the `mkClosure` on | `EscInv`, kept by `EscInv.instr`, `EscInv.block`, `EscInv.made`; `RunInv.escRun` | `TestProgramAgreesWithLean` ("through closures that escape") |
+| A closure that escapes may run at any point after it is made, and reads the instances of the variables it captured. A read in its body that no store of the body reaches sees what the walk back from where it is made finds, or what a store after that point left before the variable was made again. A run owes that walk what each cell of those instances holds from the `mkClosure` on | `EscInv`, kept by `EscInv.instr` (`EAt.skip`, `EAt.store`, `EAt.root`), `EscInv.block`, `EscInv.made`; `RunInv.escRun` | `TestProgramAgreesWithLean` ("through closures that escape") |
 | Every run keeps `Prov`, `MemInv`, where each cell came from, where the run is in a closure, what it owes each `defer`, and what it owes each closure it made | `RunInv.step`, `Reach.inv`, `Reach.prov` | |
 | **A silent terminator has context on every path**: when the trace of its receiver is `yes`, each value that any run gives it is nil or has a context, with events and Loggers held in fields, elements and behind pointers | `silent_sound` | `TestProgramAgreesWithLean` |
 
@@ -178,19 +178,28 @@ or stores it (`Prog.escapes`), or both calls and defers it (`Prog.escaping`):
 captured variable in the body by `walkEscape`. Its body may run at any point
 of the function after it is made, and more than once: `Prog.step` may enter
 it at any point where the run is in the function, and the body comes back to
-the same point (`Prog.escRuns`, `St.esc`). A read in the body walks back to
-the entry of the body, and from there takes what the walk back from the
-`mkClosure` finds, and what each instruction that can run after it may leave
-(`Prog.escOut`, `Prog.leftAfter`): a store that may write the place, as
-`addStoresAfter` takes, and the zero value of the variable when it is made
-again. An instruction can run after the `mkClosure` when it is later in its
-block, or in a block that follows it (`Prog.afterPt`, as `Positions.after`).
+the same point (`Prog.escRuns`, `St.esc`). Each closure made keeps the
+instance of each variable made last (`St.esc`), and its body reads those
+(`St.cap`): a variable declared in a loop is a new one on each run of the loop,
+and a goroutine started on an earlier run reads its own. A read in the body
+walks back to the entry of the body, and from there takes what the walk back
+from the `mkClosure` finds, and what each store that a run reaches from it
+before the variable is made again may leave (`Prog.escOut`, `Prog.leftFwd`,
+`Prog.fwdPt`), as `addStoresAfter` takes with `WalkFwd` for a variable declared
+in a loop. A store after the variable is made again is to another variable.
+For a variable not declared in a loop, that is every store after the
+`mkClosure`, as `Positions.after` takes.
 
-`EscInv` is why that is sound: from the `mkClosure` on, what the last store
-to each cell left is among what that walk finds. At the `mkClosure` it is
-`MemInv`, each store after it is one the walk takes, and `RunInv.escRun`
-turns it into `MemInv` at the entry of the body. `wfEsc` asks that the
-blocks that follow each `mkClosure` are closed under the blocks they lead to.
+`EscInv` is why that is sound: for each closure made, what the last store to
+each cell of the instances it captured left is among what that walk finds.
+At the `mkClosure` it is `MemInv`. While the variable is the one it captured,
+the run has not made it again, so each store is one the walk takes
+(`EAt.store`). Once it is made again, a store writes another cell, so the
+cells the closure reads keep what they hold (`EAt.root`). `RunInv.escRun`
+turns it into `MemInv` at the entry of the body, for the instances it
+captured. `wfEsc` asks that the blocks a run reaches from each `mkClosure`
+before each variable is made again are closed under the blocks they lead to
+(`Prog.fwdClosed`).
 
 The walk counts each store after the closure, whenever the closure runs:
 `go g(); e = plain` is reported, since the goroutine may run after the store.
@@ -201,10 +210,12 @@ e.Msg("x") }; e = ctxEvent; g(); defer g()` is reported, though each run sees
 `ctxEvent`. The model's walk takes the walks from the calls and the returns
 too, which add nothing in SSA, where the `mkClosure` dominates each call.
 
-The exporter refuses a closure that is deferred or escapes and captures a
-variable declared in a loop: the tracer reads it with a walk forward from the
-closure up to where the variable is made again (`declaredInLoop`), and a run
-of the model reads the latest variable, not the one the closure captured.
+The exporter refuses a closure that is deferred, or both called and deferred,
+and captures a variable declared in a loop. The tracer reads one that is only
+deferred as one that escapes (`declaredInLoop`), and a body that a `defer`
+runs in the model reads the latest variable, not the one it captured. A
+closure that is only called reads the variables as they are at the call, which
+in SSA are the ones it captured, since the `mkClosure` dominates the call.
 
 | Hypothesis | Without it | Theorem | Go check |
 | --- | --- | --- | --- |
@@ -253,6 +264,7 @@ catch it.
 | A closure that is only deferred reads what reaches the returns after the `defer` (`store.go:1893`) | `FalseAlarm` for `e = plain; defer g(); e = ctxEvent` | `deferAtReturns_needed` | "a closure that is only deferred reads what reaches the defer" |
 | The walk back from a return keeps to the paths that pass the `defer` (`store.go:1955`) | `FalseAlarm` for `e = plain; if c { defer g(); e = ctxEvent }` | `deferThrough_needed` | "the walk back from a return after a defer takes every path" |
 | A closure that escapes reads every store after it is made (`store.go:1843`, `addStoresAfter`) | `Unsound` for `e = ctxEvent; g := func() { e.Msg("x") }; go g(); e = plain` | `storesAfter_needed` | "a closure that escapes reads what reaches where it is made only" |
+| The stores after a closure that escapes stop where its variable is made again (`store.go:2748`, `addStoresAfter`) | `FalseAlarm` for `for c { var e; e = plain; e = ctxEvent; go func() { e.Msg("x") }() }` | `loopStops_needed` | "the stores after a closure that escapes go on past where its variable is made again" |
 
 The cycle section's hypothesis, that no `some` is on a cycle, is not a guard
 of the tracer. `alt_cycle_entry_matters` shows what it costs when it fails.
@@ -266,8 +278,8 @@ of the tracer. `alt_cycle_entry_matters` shows what it costs when it fails.
 * Struct values stored or copied whole (`copied`), composite literals, and
   anything that writes memory but a store: a call, a closure, or a callee
   (#115). A program that has one is refused by the exporter.
-* Closures that are called by a variable, that are deferred or escape and
-  capture a variable declared in a loop, that have parameters or results,
+* Closures that are called by a variable, that are deferred and capture a
+  variable declared in a loop, that have parameters or results,
   that write what they capture (`closureStore_needed`), or that are nested,
   and func literals that return more than their parameter. The exporter
   refuses them. A closure passed to a call is modeled only for a call that is

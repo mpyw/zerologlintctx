@@ -17,44 +17,123 @@ namespace ZerologLintCtx
 
 open Verdict
 
-/-! ## The points after a closure is made -/
+/-! ## The points after a closure is made, before a variable is made again -/
 
-theorem Prog.afterPt_next {p : Prog} {m : Nat × Nat} {b i : Nat} (h : p.afterPt m b i = true) :
-    p.afterPt m b (i + 1) = true := by
-  unfold Prog.afterPt at *
-  simp only [Bool.or_eq_true, Bool.and_eq_true, beq_iff_eq, decide_eq_true_eq] at *
-  rcases h with ⟨h1, h2⟩ | h
-  · exact Or.inl ⟨h1, by omega⟩
-  · exact Or.inr h
+theorem Block.makesIn_succ {blk : Block} {r j i x : Nat} (hx : blk.instrs[i]? = some x) (hj : j ≤ i) :
+    blk.makesIn r j (i + 1) = (blk.makesIn r j i || x == r) := by
+  have hlt : i < blk.instrs.length := (List.getElem?_eq_some_iff.1 hx).1
+  have hti : (blk.instrs.take i).length = i := by simp; omega
+  unfold Block.makesIn
+  rw [List.take_succ, hx]
+  simp only [Option.toList_some]
+  rw [List.drop_append_of_le_length (by omega)]
+  by_cases hxr : x = r
+  · subst hxr; simp
+  · simp [hxr, Ne.symm hxr]
 
-theorem Prog.afterPt_succ {p : Prog} {m : Nat × Nat} {b i t : Nat} {blk : Block}
-    (hc : p.followClosed m.1 = true) (h : p.afterPt m b i = true) (hb : p.blocks[b]? = some blk)
-    (ht : t ∈ blk.succs) : p.afterPt m t 0 = true := by
-  unfold Prog.followClosed at hc
-  simp only [Bool.and_eq_true] at hc
-  unfold Prog.afterPt at *
-  simp only [Bool.or_eq_true, Bool.and_eq_true, beq_iff_eq, decide_eq_true_eq] at *
-  right
-  rcases h with ⟨rfl, -⟩ | h
-  · have := (List.all_eq_true.1 hc.1) t (by simpa [hb] using ht)
-    simpa using this
-  · have h1 := (List.all_eq_true.1 hc.2) b (by simpa using h)
-    simp only [hb, Option.map_some, Option.getD_some] at h1
-    simpa using (List.all_eq_true.1 h1) t ht
+theorem Block.makesIn_ge {blk : Block} {r j i : Nat} (h : blk.instrs.length ≤ i) :
+    blk.makesIn r j i = blk.makesIn r j blk.instrs.length := by
+  unfold Block.makesIn
+  rw [List.take_of_length_le h, List.take_of_length_le (Nat.le_refl _)]
+
+theorem Block.makesIn_zero {blk : Block} {r j : Nat} : blk.makesIn r j 0 = false := by
+  simp [Block.makesIn]
+
+theorem Prog.fwdPt_next {p : Prog} {m : Nat × Nat} {r b i x : Nat} {blk : Block}
+    (h : p.fwdPt m r b i = true) (hb : p.blocks[b]? = some blk) (hx : blk.instrs[i]? = some x) (hne : x ≠ r) :
+    p.fwdPt m r b (i + 1) = true := by
+  have hxr : (x == r) = false := by simpa using hne
+  unfold Prog.fwdPt at *
+  simp only [hb, Option.any_some, Bool.or_eq_true, Bool.and_eq_true, beq_iff_eq, decide_eq_true_eq,
+    Bool.not_eq_true'] at *
+  rcases h with ⟨⟨h1, h2⟩, h3⟩ | ⟨h1, h3⟩
+  · exact Or.inl ⟨⟨h1, by omega⟩, by rw [Block.makesIn_succ hx (by omega), h3, hxr]; rfl⟩
+  · exact Or.inr ⟨h1, by rw [Block.makesIn_succ hx (Nat.zero_le _), h3, hxr]; rfl⟩
+
+theorem Prog.fwdPt_succ {p : Prog} {m : Nat × Nat} {r b i t : Nat} {blk : Block}
+    (hc : p.fwdClosed m r = true) (h : p.fwdPt m r b i = true) (hb : p.blocks[b]? = some blk)
+    (hlen : blk.instrs.length ≤ i) (ht : t ∈ blk.succs) : p.fwdPt m r t 0 = true := by
+  unfold Prog.fwdClosed at hc
+  simp only [Bool.and_eq_true, Bool.or_eq_true] at hc
+  have hF : t ∈ p.fwdBlocks m r := by
+    unfold Prog.fwdPt at h
+    simp only [hb, Option.any_some, Bool.or_eq_true, Bool.and_eq_true, beq_iff_eq, decide_eq_true_eq,
+      Bool.not_eq_true'] at h
+    rcases h with ⟨⟨rfl, -⟩, h3⟩ | ⟨h1, h3⟩
+    · rcases hc.1 with h4 | h4
+      · exfalso
+        unfold Prog.makesAfter at h4
+        rw [hb] at h4
+        simp only [Option.any_some] at h4
+        rw [← Block.makesIn_ge hlen, h3] at h4
+        cases h4
+      · have := (List.all_eq_true.1 h4) t (by simpa [Prog.succsOf, hb] using ht)
+        simpa using this
+    · have h4 := (List.all_eq_true.1 hc.2) b (by simpa using h1)
+      simp only [Bool.or_eq_true] at h4
+      rcases h4 with h4 | h4
+      · exfalso
+        unfold Prog.blockMakes at h4
+        rw [hb] at h4
+        simp only [Option.any_some] at h4
+        have : blk.makesIn r 0 i = true := by
+          rw [Block.makesIn_ge hlen]
+          simpa [Block.makesIn] using h4
+        rw [h3] at this
+        cases this
+      · have := (List.all_eq_true.1 h4) t (by simpa [Prog.succsOf, hb] using ht)
+        simpa using this
+  unfold Prog.fwdPt
+  simp [hF, Block.makesIn_zero]
+
+theorem Prog.fwdPt_made {p : Prog} {b i r : Nat} : p.fwdPt (b, i) r b (i + 1) = true := by
+  unfold Prog.fwdPt
+  cases hb : p.blocks[b]? with
+  | none => simp
+  | some blk => simp [Block.makesIn]
+
+/-- The root of a place is a variable. -/
+theorem Prog.placeOf_root {p : Prog} : ∀ {f y : Nat} {P : Place}, p.placeOf f y = some P →
+    ∃ k, p.ops[P.root]? = some (.root k) := by
+  intro f
+  induction f with
+  | zero => intro y P h; simp [Prog.placeOf] at h
+  | succ f ih =>
+    intro y P h
+    unfold Prog.placeOf at h
+    split at h
+    · rename_i k hop
+      simp only [Option.some.injEq] at h
+      subst h
+      exact ⟨k, hop⟩
+    · obtain ⟨q, hq, rfl⟩ := Option.map_eq_some_iff.1 h
+      obtain ⟨k, hk⟩ := ih hq
+      exact ⟨k, hk⟩
+    · obtain ⟨q, hq, rfl⟩ := Option.map_eq_some_iff.1 h
+      obtain ⟨k, hk⟩ := ih hq
+      exact ⟨k, hk⟩
+    · simp at h
+
+theorem Prog.loadPlaces_root {p : Prog} {P : Place} (hP : P ∈ p.loadPlaces) :
+    ∃ k, p.ops[P.root]? = some (.root k) := by
+  unfold Prog.loadPlaces at hP
+  obtain ⟨op, _, hop⟩ := List.mem_filterMap.1 hP
+  cases op <;> simp at hop
+  exact Prog.placeOf_root hop
 
 /-! ## What is left after a closure is made -/
 
-theorem Prog.mem_leftIn {p : Prog} {P : Place} {m : Nat × Nat} {b i x : Nat} {blk : Block}
-    (hb : p.blocks[b]? = some blk) (hx : blk.instrs[i]? = some x) (ha : p.afterPt m b i = true)
-    {o : Out} (ho : o ∈ p.leftOf Guards.real P x) : o ∈ p.leftIn Guards.real P m b := by
-  unfold Prog.leftIn
+theorem Prog.mem_fwdIn {p : Prog} {P : Place} {m : Nat × Nat} {b i x : Nat} {blk : Block}
+    (hb : p.blocks[b]? = some blk) (hx : blk.instrs[i]? = some x) (ha : p.fwdPt m P.root b i = true)
+    {o : Out} (ho : o ∈ p.leftStore Guards.real P x) : o ∈ p.fwdIn Guards.real P m b := by
+  unfold Prog.fwdIn
   simp only [hb]
   have hlt : i < blk.instrs.length := (List.getElem?_eq_some_iff.1 hx).1
   have : ∀ (l : List Nat), i ∈ l →
       o ∈ l.foldr (fun i acc =>
-        if p.afterPt m b i then
+        if p.fwdPt m P.root b i then
           match blk.instrs[i]? with
-          | some x => Out.union (p.leftOf Guards.real P x) acc
+          | some x => Out.union (p.leftStore Guards.real P x) acc
           | none => acc
         else acc) [] := by
     intro l
@@ -74,12 +153,17 @@ theorem Prog.mem_leftIn {p : Prog} {P : Place} {m : Nat × Nat} {b i x : Nat} {b
         · exact this
   exact this _ (List.mem_range.2 hlt)
 
-theorem Prog.mem_leftAfter {p : Prog} {P : Place} {m : Nat × Nat} {b i x : Nat} {blk : Block}
-    (hb : p.blocks[b]? = some blk) (hx : blk.instrs[i]? = some x) (ha : p.afterPt m b i = true)
-    {o : Out} (ho : o ∈ p.leftOf Guards.real P x) : o ∈ p.leftAfter Guards.real P m := by
+theorem Prog.mem_leftFwd {p : Prog} {P : Place} {E : List (List Out)} {m : Nat × Nat} {b i x : Nat} {blk : Block}
+    (hb : p.blocks[b]? = some blk) (hx : blk.instrs[i]? = some x) (ha : p.fwdPt m P.root b i = true)
+    {o : Out} (ho : o ∈ p.leftStore Guards.real P x) : o ∈ p.escSite Guards.real P E m := by
   have hlt : b < p.blocks.length := (List.getElem?_eq_some_iff.1 hb).1
-  unfold Prog.leftAfter
-  exact mem_foldr_union (List.mem_range.2 hlt) (Prog.mem_leftIn hb hx ha ho)
+  have hsa : Guards.real.storesAfter = true := rfl
+  have hls : Guards.real.loopStops = true := rfl
+  unfold Prog.escSite
+  simp only [hsa, hls, ↓reduceIte]
+  refine Out.mem_union.2 (Or.inr ?_)
+  unfold Prog.leftFwd
+  exact mem_foldr_union (List.mem_range.2 hlt) (Prog.mem_fwdIn hb hx ha ho)
 
 /-- What an instruction does to a walk adds at most what it may leave. -/
 theorem Prog.effG_sub {p : Prog} {P : Place} {x : Nat} {S : List Out} {o : Out}
@@ -124,74 +208,186 @@ theorem Prog.effG_sub {p : Prog} {P : Place} {x : Nat} {S : List Out} {o : Out}
           exact Or.inl ho
     | _ => simp only [Eff.apply] at ho; exact Or.inl ho
 
-theorem Prog.leftAfter_sub_escSite {p : Prog} {P : Place} {E : List (List Out)} {m : Nat × Nat} {o : Out}
-    (ho : o ∈ p.leftAfter Guards.real P m) : o ∈ p.escSite Guards.real P E m := by
-  have hsa : Guards.real.storesAfter = true := rfl
-  unfold Prog.escSite
-  simp only [hsa, ↓reduceIte]
-  exact Out.mem_union.2 (Or.inr ho)
-
 /-! ## What a run owes each closure it made -/
 
+/-- What the last store to each cell of the place `P` of the instances `inst`
+left is in `outs`, or nothing was written there and the zero value is. -/
+def CellsI (p : Prog) (s : St) (inst : List (Nat × Nat)) (P : Place) (outs : List Out) : Prop :=
+  ∀ l, P.Denotes s.iv inst l →
+    (∃ c, lastWrite s.mem l = some c ∧ Out.val c.src ∈ outs) ∨
+    (lastWrite s.mem l = none ∧ p.zeroOf P ∈ outs)
+
+theorem CellsI.of_cells {p : Prog} {s : St} {inst : List (Nat × Nat)} {P : Place} {outs : List Out}
+    (h : Cells p s P outs) (hi : instOf inst P.root = instOf s.inst P.root) : CellsI p s inst P outs :=
+  fun l hD => h l ⟨hD.1, hi ▸ hD.2.1, hD.2.2⟩
+
+theorem CellsI.to_cells {p : Prog} {s : St} {inst : List (Nat × Nat)} {P : Place} {outs : List Out}
+    (h : CellsI p s inst P outs) (hi : instOf inst P.root = instOf s.inst P.root) : Cells p s P outs :=
+  fun l hD => h l ⟨hD.1, hi.symm ▸ hD.2.1, hD.2.2⟩
+
+theorem CellsI.congr {p : Prog} {s t : St} {inst : List (Nat × Nat)} {P : Place} {outs : List Out}
+    (h : CellsI p s inst P outs) (hm : t.mem = s.mem) (hv : t.iv = s.iv) : CellsI p t inst P outs := by
+  intro l hD
+  rw [hm]
+  rw [hv] at hD
+  exact h l hD
+
+theorem CellsI.mono {p : Prog} {s : St} {inst : List (Nat × Nat)} {P : Place} {outs outs' : List Out}
+    (h : CellsI p s inst P outs) (hs : ∀ o ∈ outs, o ∈ outs') : CellsI p s inst P outs' := by
+  intro l hD
+  rcases h l hD with ⟨c, hc, ho⟩ | ⟨hn, ho⟩
+  · exact Or.inl ⟨c, hc, hs _ ho⟩
+  · exact Or.inr ⟨hn, hs _ ho⟩
+
 /-- What a run at the point `(b, i)` of the function owes the walk for a
-closure made at `(bm, im)`: the point is after it, and what each cell holds is
-among what reaches `(bm, im)` or was left after it. -/
-def EAt (p : Prog) (s : St) (bm im b i : Nat) : Prop :=
-  p.afterPt (bm, im) b i = true ∧
+closure made at `(bm, im)`, which captured the instances `snap`: what each
+cell of them holds is among what reaches `(bm, im)`, or was left after it before
+the variable was made again; and while the variable is the one it captured,
+the run has not made it again since `(bm, im)`. -/
+def EAt (p : Prog) (s : St) (snap : List (Nat × Nat)) (bm im b i : Nat) : Prop :=
   ∀ (P : Place) (E : List (List Out)), P ∈ p.loadPlaces → p.table Guards.real P = some E →
-    Cells p s P (p.escSite Guards.real P E (bm, im))
+    CellsI p s snap P (p.escSite Guards.real P E (bm, im)) ∧
+    (instOf snap P.root = instOf s.inst P.root → p.fwdPt (bm, im) P.root b i = true)
+
+/-- Each instance that a closure captured was made before the next one, with a
+nil event. -/
+def ESide (p : Prog) (s : St) (snap : List (Nat × Nat)) : Prop :=
+  (∀ ro ∈ snap, ro.2 < s.fresh) ∧
+  ∀ r o, instOf snap r = some o → p.ops[r]? = some (.root true) → ∃ j : Nat, s.log[j]? = some (r, Val.nil)
+
+theorem ESide.keep {p : Prog} {s t : St} {snap : List (Nat × Nat)} (h : ESide p s snap)
+    (hf : s.fresh ≤ t.fresh) (hl : ∃ new, t.log = s.log ++ new) : ESide p t snap := by
+  obtain ⟨new, hl⟩ := hl
+  refine ⟨fun ro hro => Nat.lt_of_lt_of_le (h.1 ro hro) hf, fun r o h1 h2 => ?_⟩
+  obtain ⟨j, hj⟩ := h.2 r o h1 h2
+  exact ⟨j, by rw [hl, List.getElem?_append_left (List.getElem?_eq_some_iff.1 hj).1]; exact hj⟩
 
 /-- For each closure that the run made. -/
 structure EscInv (p : Prog) (s : St) : Prop where
-  esc : ∀ x ∈ s.esc, ∃ e bm im, p.ops[x]? = some (.mkClosure e) ∧ p.pointOf x = some (bm, im) ∧
-    EAt p s bm im s.fpt.1 s.fpt.2
+  esc : ∀ c ∈ s.esc, ∃ e bm im, p.ops[c.1]? = some (.mkClosure e) ∧ p.pointOf c.1 = some (bm, im) ∧
+    ESide p s c.2 ∧ EAt p s c.2 bm im s.fpt.1 s.fpt.2
 
 theorem EscInv.init (p : Prog) (iv orc : List Nat) : EscInv p (p.initSt iv orc) :=
   ⟨fun x hx => by simp [Prog.initSt] at hx⟩
 
-theorem EAt.congr {p : Prog} {s t : St} {bm im b i : Nat} (h : EAt p s bm im b i) (hm : t.mem = s.mem)
-    (hi : t.inst = s.inst) (hv : t.iv = s.iv) : EAt p t bm im b i :=
-  ⟨h.1, fun P E hP hE => (h.2 P E hP hE).congr hm hi hv⟩
+theorem EAt.congr {p : Prog} {s t : St} {snap : List (Nat × Nat)} {bm im b i : Nat} (h : EAt p s snap bm im b i)
+    (hm : t.mem = s.mem) (hi : t.inst = s.inst) (hv : t.iv = s.iv) : EAt p t snap bm im b i := by
+  intro P E hP hE
+  obtain ⟨h1, h2⟩ := h P E hP hE
+  exact ⟨h1.congr hm hv, fun heq => h2 (hi ▸ heq)⟩
 
 /-- A step that leaves memory, and where the run is in the function, as they are. -/
 theorem EscInv.same {p : Prog} {s t : St} (h : EscInv p s) (hm : t.mem = s.mem) (hi : t.inst = s.inst)
-    (hv : t.iv = s.iv) (hf : t.fpt = s.fpt) (he : t.esc = s.esc) : EscInv p t := by
-  refine ⟨fun x hx => ?_⟩
-  rw [he] at hx
-  obtain ⟨e, bm, im, hop, hpt, hA⟩ := h.esc x hx
-  exact ⟨e, bm, im, hop, hpt, by rw [hf]; exact hA.congr hm hi hv⟩
+    (hv : t.iv = s.iv) (hf : t.fpt = s.fpt) (he : t.esc = s.esc) (hfr : s.fresh ≤ t.fresh)
+    (hl : ∃ new, t.log = s.log ++ new) : EscInv p t := by
+  refine ⟨fun c hc => ?_⟩
+  rw [he] at hc
+  obtain ⟨e, bm, im, hop, hpt, hS, hA⟩ := h.esc c hc
+  exact ⟨e, bm, im, hop, hpt, hS.keep hfr hl, by rw [hf]; exact hA.congr hm hi hv⟩
 
-/-- An instruction of the function at `(b, i)`, after the closure. -/
-theorem EAt.advance {p : Prog} {s t : St} {bm im b i x : Nat} {blk : Block} (h : EAt p s bm im b i)
-    (hb : p.blocks[b]? = some blk) (hx : blk.instrs[i]? = some x)
-    (htr : ∀ P outs, P ∈ p.loadPlaces → Cells p s P outs → Cells p t P ((p.effG Guards.real P x).apply outs)) :
-    EAt p t bm im b (i + 1) := by
-  refine ⟨Prog.afterPt_next h.1, fun P E hP hE => ?_⟩
-  refine (htr P _ hP (h.2 P E hP hE)).mono fun o ho => ?_
-  rcases Prog.effG_sub ho with ho | ho
-  · exact ho
-  · exact Prog.leftAfter_sub_escSite (Prog.mem_leftAfter hb hx h.1 ho)
+/-- An instruction of the function at `(b, i)` that is not a variable made, and
+leaves memory as it is. -/
+theorem EAt.skip {p : Prog} {s t : St} {snap : List (Nat × Nat)} {bm im b i x : Nat} {blk : Block}
+    (h : EAt p s snap bm im b i) (hb : p.blocks[b]? = some blk) (hx : blk.instrs[i]? = some x)
+    (hnr : ∀ k, p.ops[x]? ≠ some (.root k)) (hm : t.mem = s.mem) (hi : t.inst = s.inst) (hv : t.iv = s.iv) :
+    EAt p t snap bm im b (i + 1) := by
+  intro P E hP hE
+  obtain ⟨hc, hl⟩ := h P E hP hE
+  refine ⟨hc.congr hm hv, fun heq => ?_⟩
+  have hne : x ≠ P.root := by
+    intro hxr
+    obtain ⟨k, hk⟩ := Prog.loadPlaces_root hP
+    rw [← hxr] at hk
+    exact hnr k hk
+  exact Prog.fwdPt_next (hl (hi ▸ heq)) hb hx hne
 
-/-- An instruction that is not a `mkClosure`. -/
-theorem EscInv.instr {p : Prog} {s t : St} (h : EscInv p s)
-    {b : Block} {x : Nat} (hb : p.blocks[s.blk]? = some b) (hi : b.instrs[s.idx]? = some x)
-    (he : t.esc = s.esc)
+theorem Prog.leftOf_store {p : Prog} {P : Place} {x a v : Nat} (hop : p.ops[x]? = some (.store a v)) :
+    p.leftOf Guards.real P x = p.leftStore Guards.real P x := by
+  simp [Prog.leftOf, Prog.leftStore, hop]
+
+/-- A store of the function at `(b, i)`. While the variable is the one the
+closure captured, the store is one that `leftFwd` takes. After it is made again,
+the store writes another cell than those the closure reads. -/
+theorem EAt.store {p : Prog} {s : St} (hwf : p.wf = true) {snap : List (Nat × Nat)} {bm im b i x a v : Nat}
+    {blk : Block} (h : EAt p s snap bm im b i) (hb : p.blocks[b]? = some blk) (hx : blk.instrs[i]? = some x)
+    (hop : p.ops[x]? = some (.store a v)) {l : Loc} {orc' : List Nat} {w : Val}
+    (hev : p.evalAddr s.iv s.inst p.ops.length a s.orc = some (l, orc')) :
+    EAt p { s with mem := ⟨l, w, v⟩ :: s.mem, orc := orc', idx := s.idx + 1 } snap bm im b (i + 1) := by
+  intro P E hP hE
+  obtain ⟨hc, hl⟩ := h P E hP hE
+  have hne : x ≠ P.root := by
+    intro hxr
+    obtain ⟨k, hk⟩ := Prog.loadPlaces_root hP
+    rw [← hxr, hop] at hk
+    cases hk
+  refine ⟨?_, fun heq => Prog.fwdPt_next (hl heq) hb hx hne⟩
+  by_cases hlive : instOf snap P.root = instOf s.inst P.root
+  · have hC := Cells.store hwf hop hev hP (hc.to_cells hlive) (w := w)
+    refine CellsI.of_cells (hC.mono fun o ho => ?_) hlive
+    rcases Prog.effG_sub ho with ho | ho
+    · exact ho
+    · rw [Prog.leftOf_store hop] at ho
+      exact Prog.mem_leftFwd hb hx (hl hlive) ho
+  · intro l' hD'
+    obtain ⟨S, hS, hSD⟩ := Prog.evalAddr_denotes p s.iv s.inst _ a s.orc l orc' hev
+    have hll : l' ≠ l := by
+      intro hl'
+      subst hl'
+      apply hlive
+      have h1 : l'.root = P.root := hD'.1
+      have h2 : l'.root = S.root := hSD.1
+      rw [hD'.2.1, ← h1, h2, hSD.2.1]
+    have hlw : lastWrite (⟨l, w, v⟩ :: s.mem) l' = lastWrite s.mem l' := by
+      simp [lastWrite, Ne.symm hll]
+    show _ ∨ _
+    simp only [hlw]
+    exact hc l' hD'
+
+/-- A variable made at `(b, i)`. Made again, it is another than the one a closure
+captured, whose cells keep what they hold. -/
+theorem EAt.root {p : Prog} {s : St} {snap : List (Nat × Nat)} {bm im b i x : Nat} {blk : Block}
+    (hS : ESide p s snap) (h : EAt p s snap bm im b i) (hb : p.blocks[b]? = some blk)
+    (hx : blk.instrs[i]? = some x) :
+    EAt p { s with log := s.log ++ [(x, .nil)], inst := (x, s.fresh) :: s.inst, fresh := s.fresh + 1, idx := s.idx + 1 }
+      snap bm im b (i + 1) := by
+  intro P E hP hE
+  obtain ⟨hc, hl⟩ := h P E hP hE
+  refine ⟨hc.congr rfl rfl, fun heq => ?_⟩
+  by_cases hr : P.root = x
+  · exfalso
+    have h1 : instOf snap P.root = some s.fresh := by
+      have := heq
+      simp only at this
+      rw [this, hr]
+      exact instOf_cons_self
+    obtain ⟨ro, hro, hv⟩ := instOf_mem h1
+    have := hS.1 ro hro
+    omega
+  · have heq' : instOf snap P.root = instOf s.inst P.root := by
+      rw [heq]
+      exact instOf_cons_ne hr
+    exact Prog.fwdPt_next (hl heq') hb hx (Ne.symm hr)
+
+/-- An instruction, which moves the point of the function on by one when the run
+is in the function. -/
+theorem EscInv.instr {p : Prog} {s t : St} (h : EscInv p s) (he : t.esc = s.esc) (hfr : s.fresh ≤ t.fresh) (hl : ∃ new, t.log = s.log ++ new)
     (hmain : s.ret = none → t.fpt = (s.blk, s.idx + 1))
     (hbody : ∀ f, s.ret = some f → t.fpt = s.fpt ∧ t.mem = s.mem ∧ t.inst = s.inst ∧ t.iv = s.iv)
-    (htr : ∀ P outs, P ∈ p.loadPlaces → Cells p s P outs → Cells p t P ((p.effG Guards.real P x).apply outs)) :
+    (hstep : s.ret = none → ∀ snap bm im, ESide p s snap → EAt p s snap bm im s.blk s.idx →
+      EAt p t snap bm im s.blk (s.idx + 1)) :
     EscInv p t := by
   cases hret : s.ret with
   | some f =>
     obtain ⟨hf, hm, hin, hv⟩ := hbody f hret
-    exact h.same hm hin hv hf he
+    exact h.same hm hin hv hf he hfr hl
   | none =>
-    refine ⟨fun y hy => ?_⟩
-    rw [he] at hy
-    obtain ⟨e, bm, im, hop, hpt, hA⟩ := h.esc y hy
+    refine ⟨fun c hc => ?_⟩
+    rw [he] at hc
+    obtain ⟨e, bm, im, hop, hpt, hS, hA⟩ := h.esc c hc
     have hfs : s.fpt = (s.blk, s.idx) := by simp [St.fpt, hret]
     rw [hfs] at hA
     rw [hmain hret]
-    exact ⟨e, bm, im, hop, hpt, hA.advance hb hi htr⟩
+    exact ⟨e, bm, im, hop, hpt, hS.keep hfr hl, hstep hret c.2 bm im hS hA⟩
 
 theorem Prog.wf_mk {p : Prog} (h : p.wf = true) {x e : Nat} (hop : p.ops[x]? = some (.mkClosure e)) :
     ∃ blk, p.blocks[e]? = some blk ∧ blk.clo = true ∧ blk.preds = [] := by
@@ -212,58 +408,61 @@ theorem Prog.mem_makeSites {p : Prog} {x e b i : Nat} (hop : p.ops[x]? = some (.
   refine List.mem_filterMap.2 ⟨x, List.mem_range.2 (List.getElem?_eq_some_iff.1 hop).1, ?_⟩
   simp [hop, hpt]
 
-/-- The blocks that follow where a closure is made are closed under the blocks
-they lead to. -/
-theorem Prog.wf_followClosed {p : Prog} (h : p.wf = true) {x e : Nat} (hop : p.ops[x]? = some (.mkClosure e))
-    {b i : Nat} (hpt : p.pointOf x = some (b, i)) : p.followClosed b = true := by
+/-- The blocks that a run reaches from where a closure is made, before a
+variable is made again, are closed under the blocks they lead to. -/
+theorem Prog.wf_fwdClosed {p : Prog} (h : p.wf = true) {x e : Nat} (hop : p.ops[x]? = some (.mkClosure e))
+    {m : Nat × Nat} (hpt : p.pointOf x = some m) {P : Place} (hP : P ∈ p.loadPlaces) :
+    p.fwdClosed m P.root = true := by
   obtain ⟨blk, hbe, -, -⟩ := Prog.wf_mk h hop
   have hlt : e < p.blocks.length := (List.getElem?_eq_some_iff.1 hbe).1
+  obtain ⟨k, hk⟩ := Prog.loadPlaces_root hP
+  have hr : P.root < p.ops.length := (List.getElem?_eq_some_iff.1 hk).1
   have h := Prog.wf_esc h
   unfold Prog.wfEsc at h
-  exact (List.all_eq_true.1 ((List.all_eq_true.1 h) e (List.mem_range.2 hlt))) _ (Prog.mem_makeSites hop hpt)
+  have h1 := (List.all_eq_true.1 ((List.all_eq_true.1 h) e (List.mem_range.2 hlt))) m
+    (Prog.mem_makeSites hop hpt)
+  simp only [Bool.and_eq_true] at h1
+  exact (List.all_eq_true.1 h1.2) _ (List.mem_range.2 hr)
 
 /-- A step from the end of a block of the function to a block it leads to. -/
 theorem EscInv.block {p : Prog} {s t : St} (hwf : p.wf = true) (h : EscInv p s) {b : Block} {k : Nat}
-    (hb : p.blocks[s.blk]? = some b) (hk : k ∈ b.succs) (hm : t.mem = s.mem) (hin : t.inst = s.inst)
-    (hv : t.iv = s.iv) (he : t.esc = s.esc) (hret : s.ret = none) (hf : t.fpt = (k, 0)) : EscInv p t := by
-  refine ⟨fun y hy => ?_⟩
-  rw [he] at hy
-  obtain ⟨e, bm, im, hop, hpt, hA⟩ := h.esc y hy
+    (hb : p.blocks[s.blk]? = some b) (hlen : b.instrs.length ≤ s.idx) (hk : k ∈ b.succs) (hm : t.mem = s.mem)
+    (hin : t.inst = s.inst) (hv : t.iv = s.iv) (he : t.esc = s.esc) (hfr : s.fresh ≤ t.fresh)
+    (hl : ∃ new, t.log = s.log ++ new) (hret : s.ret = none) (hf : t.fpt = (k, 0)) : EscInv p t := by
+  refine ⟨fun c hc => ?_⟩
+  rw [he] at hc
+  obtain ⟨e, bm, im, hop, hpt, hS, hA⟩ := h.esc c hc
   have hfs : s.fpt = (s.blk, s.idx) := by simp [St.fpt, hret]
   rw [hfs] at hA
   rw [hf]
-  exact ⟨e, bm, im, hop, hpt, Prog.afterPt_succ (Prog.wf_followClosed hwf hop hpt) hA.1 hb hk,
-    (hA.congr hm hin hv).2⟩
+  refine ⟨e, bm, im, hop, hpt, hS.keep hfr hl, fun P E hP hE => ?_⟩
+  obtain ⟨h1, h2⟩ := hA P E hP hE
+  exact ⟨h1.congr hm hv, fun heq => Prog.fwdPt_succ (Prog.wf_fwdClosed hwf hop hpt hP) (h2 (hin ▸ heq)) hb hlen hk⟩
 
-/-- A `mkClosure`: what reaches it is what the walk of the function finds there. -/
+/-- A `mkClosure`: it captures the instances made last, and what reaches it is
+what the walk of the function finds there. -/
 theorem EscInv.made {p : Prog} {s : St} (hR : RunInv p s) (h : EscInv p s)
     {b : Block} {x e : Nat} (hb : p.blocks[s.blk]? = some b) (hi : b.instrs[s.idx]? = some x)
     (hop : p.ops[x]? = some (.mkClosure e)) (hpt : p.pointOf x = some (s.blk, s.idx)) (hret : s.ret = none) :
-    EscInv p { s with idx := s.idx + 1, esc := x :: s.esc } := by
+    EscInv p { s with idx := s.idx + 1, esc := (x, s.inst) :: s.esc } := by
   have hnc : p.cloOf s.blk = false := hR.clo.1 hret
   have hbc : b.clo = false := by simpa [Prog.cloOf, hb] using hnc
-  have hskip : ∀ P, p.effG Guards.real P x = .skip := fun P =>
-    Prog.effG_skip (fun a v hh => by rw [hop] at hh; cases hh) (fun hh => by rw [hop] at hh; cases hh)
   have hfs : s.fpt = (s.blk, s.idx) := by simp [St.fpt, hret]
-  have hft : ({ s with idx := s.idx + 1, esc := x :: s.esc } : St).fpt = (s.blk, s.idx + 1) := by
+  have hft : ({ s with idx := s.idx + 1, esc := (x, s.inst) :: s.esc } : St).fpt = (s.blk, s.idx + 1) := by
     simp [St.fpt, hret]
-  have htr : ∀ P outs, P ∈ p.loadPlaces → Cells p s P outs →
-      Cells p { s with idx := s.idx + 1, esc := x :: s.esc } P ((p.effG Guards.real P x).apply outs) := by
-    intro P outs _ hc
-    rw [hskip P]
-    exact hc.congr rfl rfl rfl
-  refine ⟨fun y hy => ?_⟩
+  have hnr : ∀ k, p.ops[x]? ≠ some (.root k) := fun k hh => by rw [hop] at hh; cases hh
+  refine ⟨fun c hc => ?_⟩
   rw [hft]
-  rcases List.mem_cons.1 hy with rfl | hy
-  · refine ⟨e, s.blk, s.idx, hop, hpt, ?_, fun P E hP hE => ?_⟩
-    · simp [Prog.afterPt]
-    · refine ((hR.mem.cell.cells hP hE).congr rfl rfl rfl).mono fun o ho => ?_
-      unfold Prog.escSite
-      refine Out.mem_union.2 (Or.inl ?_)
-      simpa [Prog.siteOut, Prog.outAt, hb, Prog.topOf_main hb hbc] using ho
-  · obtain ⟨e', bm, im, hop', hpt', hA⟩ := h.esc y hy
+  rcases List.mem_cons.1 hc with rfl | hc
+  · refine ⟨e, s.blk, s.idx, hop, hpt, ⟨fun ro hro => hR.log.instFresh ro hro, fun r o h1 h2 => hR.log.roots r o h1 h2⟩,
+      fun P E hP hE => ⟨?_, fun _ => Prog.fwdPt_made⟩⟩
+    refine CellsI.of_cells (((hR.mem.cell.cells (hR.einst hret) hP hE).congr rfl rfl rfl).mono fun o ho => ?_) rfl
+    unfold Prog.escSite
+    refine Out.mem_union.2 (Or.inl ?_)
+    simpa [Prog.siteOut, Prog.outAt, hb, Prog.topOf_main hb hbc] using ho
+  · obtain ⟨e', bm, im, hop', hpt', hS, hA⟩ := h.esc c hc
     rw [hfs] at hA
-    exact ⟨e', bm, im, hop', hpt', hA.advance hb hi htr⟩
+    exact ⟨e', bm, im, hop', hpt', hS, hA.skip hb hi hnr rfl rfl rfl⟩
 
 /-! ## The body of a closure that escapes runs at any point -/
 
@@ -286,16 +485,17 @@ theorem Prog.mem_escOut {p : Prog} {P : Place} {E : List (List Out)} {x e bm im 
       · exact Or.inr (ih h)
   exact this _ hsite
 
-/-- The body of a closure that escaped runs from a point of the function. What
-the walk finds where it was made, and what was left after, is among what the
-walk finds at the entry of the body (`Prog.escOut`). The body comes back to
-the same point, with memory as it is now. -/
+/-- The body of a closure that escaped runs from a point of the function, and
+reads the instances it captured. What the walk finds where it was made, and what
+was left after before the variable was made again, is among what the walk finds
+at the entry of the body (`Prog.escOut`). The body comes back to the same point,
+with memory as it is now. -/
 theorem RunInv.escRun {p : Prog} {s : St} (hwf : p.wf = true) (h : RunInv p s) (hd : DeferInv p s)
     (he : EscInv p s) {t : St} (ht : t ∈ p.escRuns s) : RunInv p t ∧ DeferInv p t ∧ EscInv p t := by
   unfold Prog.escRuns at ht
   split at ht
   · rename_i hret
-    obtain ⟨x, hx, ht⟩ := List.mem_filterMap.1 ht
+    obtain ⟨c, hc, ht⟩ := List.mem_filterMap.1 ht
     split at ht
     · rename_i e hop
       split at ht
@@ -305,10 +505,12 @@ theorem RunInv.escRun {p : Prog} {s : St} (hwf : p.wf = true) (h : RunInv p s) (
         obtain ⟨be, hbe, hcl, hpr⟩ := Prog.wf_mk hwf hop
         have hnc : p.cloOf s.blk = false := h.clo.1 hret
         have hfs : s.fpt = (s.blk, s.idx) := by simp [St.fpt, hret]
-        obtain ⟨e', bm, im, hop', hpt, hA⟩ := he.esc x hx
+        obtain ⟨e', bm, im, hop', hpt, hS, hA⟩ := he.esc c hc
         rw [hop] at hop'
         cases hop'
-        refine ⟨⟨h.prov, ⟨?_⟩, h.log.of_ext rfl rfl rfl (new := []) (by simp), ?_, ?_⟩, ?_, ?_⟩
+        rw [hfs] at hA
+        refine ⟨⟨h.prov, ⟨?_⟩, h.log.of_ext rfl rfl rfl (new := []) (by simp), ?_, ?_,
+          ⟨fun hh => by simp at hh, fun c' hc' => ?_⟩⟩, ?_, ?_⟩
         · intro P E l hP hE hD
           have hin : ∀ o, o ∈ p.escSite Guards.real P E (bm, im) → o ∈ p.outAt Guards.real P E e 0 := by
             intro o ho
@@ -317,14 +519,17 @@ theorem RunInv.escRun {p : Prog} {s : St} (hwf : p.wf = true) (h : RunInv p s) (
             simp only [Prog.outAt, hbe, Prog.walkFrom, Prog.topOf, hcl, hpr, List.isEmpty_nil, Bool.and_self,
               ↓reduceIte, hck]
             exact Out.mem_union.2 (Or.inr (Out.mem_union.2 (Or.inr h1)))
-          exact ((hA.2 P E hP hE).mono hin) l hD
+          exact (((hA P E hP hE).1.congr rfl rfl).mono hin) l hD
         · simp [Prog.cloOf, hbe, hcl]
         · intro f hf
           simp only [Option.some.injEq] at hf
           subst hf
-          exact ⟨hnc, h.mem.cell.congr rfl rfl rfl⟩
+          exact ⟨hnc, h.mem.cell.congr rfl (by simp [St.einst, h.cap.fn hret]) rfl⟩
+        · simp only [Option.some.injEq] at hc'
+          subst hc'
+          exact hS.2
         · exact hd.same rfl rfl rfl (by simp [St.fpt, hret]) rfl
-        · exact he.same rfl rfl rfl (by simp [St.fpt, hret]) rfl
+        · exact he.same rfl rfl rfl (by simp [St.fpt, hret]) rfl (Nat.le_refl _) ⟨[], by simp⟩
       · simp at ht
     · simp at ht
   · simp at ht

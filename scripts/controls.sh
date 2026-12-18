@@ -364,9 +364,13 @@ control "the walk back from a return after a defer takes every path" internal/ss
     's/through: walkThrough\(d, w\.positions\),/through: nil,/' \
     go test -tags leanmodel -count=1 -run 'TestProgramAgreesWithLean/^through_deferred_closures$' .
 
-# A closure that escapes: store.go against Prog.escOut (Guards.storesAfter).
+# A closure that escapes: store.go against Prog.escOut (Guards.storesAfter,
+# loopStops).
 control "a closure that escapes reads what reaches where it is made only" internal/ssaflow/store.go \
     's/^\tw\.addStoresAfter\(esc\)$//m' \
+    go test -tags leanmodel -count=1 -run 'TestProgramAgreesWithLean/^through_closures_that_escape$' .
+control "the stores after a closure that escapes go on past where its variable is made again" internal/ssaflow/store.go \
+    's/(case \*ssa\.Alloc:\n\t\t\tif in == w\.at\.root \{\n\t\t\t\treturn )WalkStop/$1WalkOn/' \
     go test -tags leanmodel -count=1 -run 'TestProgramAgreesWithLean/^through_closures_that_escape$' .
 
 # The walk for a Ctx call in place: event.go against InPlace.lean, both ways.
