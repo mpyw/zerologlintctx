@@ -69,7 +69,7 @@ A predicate that a generated world must meet is the same risk. Make it decidable
 
 ## Say whether a theorem is per call or per chain
 
-The analyzer reports each terminator on its own. "A silent terminator has context on every path" needs no hypothesis about the calls before it. A statement about the chain of calls on one event needs one: each earlier call returns. State the per-call theorem without that hypothesis, state the chain theorem with it, and prove a chain where the chain theorem's conclusion is false without it. This is roadmap step 4.
+The analyzer reports each terminator on its own. "A silent terminator has context on every path" needs no hypothesis about the calls before it: a terminator logs at its own point, and a call that does not return ends the run before it logs (`silent_sound`, `inPlace_sound_at`). A statement about what the whole chain of calls on one event left needs one: each earlier call returns. A deferred terminator is where it matters, since it logs at the return, and a panic runs it earlier. State the per-call theorem without that hypothesis, state the chain theorem with it (`deferred_sound`), and prove a chain where the chain theorem's conclusion is false without it (`deferred_returns_needed`).
 
 ## Name a free continuation
 

@@ -346,6 +346,10 @@ control "an edge with context of its own carries the event" internal/chain/event
 control "a Ctx call in place counts for every event it can run on" internal/chain/event.go \
     's/if len\(cc\.sources\.list\) == 1 \{\n\t\treturn true/if true {\n\t\treturn true/' \
     "${inplace[@]}"
+# A deferred terminator: event.go against Chain.lean (deferredAtReturns_needed).
+control "a deferred terminator is checked where it is deferred" internal/chain/event.go \
+    's/\t\tif deferred \{\n\t\t\tset = q\.ctxSetAfterDefer/\t\tif deferred \&\& false {\n\t\t\tset = q.ctxSetAfterDefer/' \
+    go test -count=1 -run 'TestZerolog/deferred' .
 
 # The library table: zerologapi.go against Zerolog.lean, on zerolog itself.
 control "Logger.Output keeps every source" internal/zerologapi/zerologapi.go \

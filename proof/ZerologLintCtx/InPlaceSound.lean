@@ -492,20 +492,19 @@ theorem Prog.hasCtxTable_yes {p : Prog} {v : Nat} (h : p.hasCtxTable v = true) :
     subst hvv
     simpa using h
 
-/-- **A silent answer for `Ctx` in place is right.** When the analyzer is silent
-for the terminator `t` (`Prog.silentAt`), every run that gets to `t` logs an
-event that has context, or a nil event: the state of the event that the
-receiver `r` is, which `Ctx` calls change in place (`Ghost.logged`).
+/-- **The answer at a point is right for the event there.** When
+`Prog.silentAtPoint r b k` holds, every run that gets to the point before the
+`k`th instruction of block `b` has, for the event that `r` is, a state with
+context, or `r` is a nil event: the state after every call that ran on the
+event before the point, wherever it was read from (`Ghost.logged`).
 
-The program is one of nil events, calls and Phis, with no loop
-(`Prog.wfPlace`), and the events the receiver can be meet the hypotheses of
-#416 and #414 (`Prog.inPlaceHyp`). `InPlaceCosts.lean` has, for each
-hypothesis and for the loops, a program where the analyzer is silent and a
-run logs an event with no context. -/
-theorem inPlace_sound (p : Prog) (hwf : p.wfPlace = true) {t r : Nat} (hr : p.termRecv t = some r)
-    (hyp : ∀ a ∈ p.sources r, p.inPlaceHyp a = true) (h : p.silentAt t = true) :
-    ∀ s g, GReach p s g → p.pointOf t = some (s.blk, s.idx) → (g.logged r).ok Sources.all := by
-  intro s g hR hpt
+The point need not be the place of a call on `r`. `inPlace_sound` takes it at
+the terminator, and `deferred_sound` at each return. -/
+theorem inPlace_sound_at (p : Prog) (hwf : p.wfPlace = true) {r b k : Nat}
+    (hyp : ∀ a ∈ p.sources r, p.inPlaceHyp a = true) (h : p.silentAtPoint r b k = true) :
+    ∀ s g, GReach p s g → s.blk = b → s.idx = k → (g.logged r).ok Sources.all := by
+  intro s g hR hb hk
+  subst hb hk
   have hI := hR.ginv hwf
   unfold Ghost.logged
   cases hra : g.org r with
@@ -516,8 +515,7 @@ theorem inPlace_sound (p : Prog) (hwf : p.wfPlace = true) {t r : Nat} (hr : p.te
     obtain ⟨u, hu⟩ := Option.isSome_iff_exists.1 (hI.orgDef r a hra)
     have hend : p.verdictAt r = yes → g.clean a = true → (g.heap a).ok Sources.all := fun hv hc =>
       hI.mono r a u hc hra hu (silent_sound p (p.wfPlace_wf hwf) hv s hR.reach u hu)
-    unfold Prog.silentAt at h
-    rw [hr, hpt] at h
+    unfold Prog.silentAtPoint at h
     simp only at h
     split at h
     · rename_i hcond
@@ -554,5 +552,23 @@ theorem inPlace_sound (p : Prog) (hwf : p.wfPlace = true) {t r : Nat} (hr : p.te
         rcases hF r hcov (hI.agree r a hra) with hok | ⟨hin, hcl⟩
         · exact hok
         · exact hend (by simpa [w] using hin) hcl
+
+/-- **A silent answer for `Ctx` in place is right.** When the analyzer is silent
+for the terminator `t` (`Prog.silentAt`), every run that gets to `t` logs an
+event that has context, or a nil event: the state of the event that the
+receiver `r` is, which `Ctx` calls change in place (`Ghost.logged`).
+
+The program is one of nil events, calls and Phis, with no loop
+(`Prog.wfPlace`), and the events the receiver can be meet the hypotheses of
+#416 and #414 (`Prog.inPlaceHyp`). `InPlaceCosts.lean` has, for each
+hypothesis and for the loops, a program where the analyzer is silent and a
+run logs an event with no context. -/
+theorem inPlace_sound (p : Prog) (hwf : p.wfPlace = true) {t r : Nat} (hr : p.termRecv t = some r)
+    (hyp : ∀ a ∈ p.sources r, p.inPlaceHyp a = true) (h : p.silentAt t = true) :
+    ∀ s g, GReach p s g → p.pointOf t = some (s.blk, s.idx) → (g.logged r).ok Sources.all := by
+  intro s g hR hpt
+  unfold Prog.silentAt at h
+  rw [hr, hpt] at h
+  exact inPlace_sound_at p hwf hyp h s g hR rfl rfl
 
 end ZerologLintCtx

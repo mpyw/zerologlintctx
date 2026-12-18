@@ -388,3 +388,13 @@ func limitationDeferredTerminatorPanicBeforeCtx(ctx context.Context, logger zero
 	}
 	e.Ctx(ctx)
 }
+
+// LIMITATION (false negative): The same, with the panic in a call on the
+// event: Object runs the marshaler it is given, which may panic. This is
+// deferPanicProg in proof/ZerologLintCtx/Chain.lean.
+func limitationDeferredTerminatorPanicInCall(ctx context.Context, logger zerolog.Logger, obj zerolog.LogObjectMarshaler) {
+	e := logger.Info()
+	defer e.Msg("deferred, a call that may panic before ctx") // LIMITATION: should report but doesn't
+	e.Object("k", obj)
+	e.Ctx(ctx)
+}
