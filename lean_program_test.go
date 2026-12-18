@@ -245,13 +245,13 @@ func TestProgramAgreesWithLean(t *testing.T) {
 	t.Run("through closures that escape", func(t *testing.T) {
 		shapes := checkPrograms(t, 800, 37, genOptions{closures: true, deferred: true, escapes: true}, false)
 		requireProgramFloors(t, shapes, map[string]int{
-			"programs": 800, "terminators": 1,
-			"closure started with go": 1, "closure passed to a call": 1, "closure stored": 1,
-			"closure called and deferred":                                 1,
-			"captured event written after a closure that escapes is made": 1,
-			"terminator in a closure that escapes, yes":                   1,
-			"terminator in a closure that escapes, neutral":               1,
-			"terminator in a closure that escapes, no":                    1,
+			"programs": 800, "terminators": 5400,
+			"closure started with go": 140, "closure passed to a call": 140, "closure stored": 165,
+			"closure called and deferred": 135,
+			"captured event written after a closure that escapes is made": 280,
+			"terminator in a closure that escapes, yes":                    330,
+			"terminator in a closure that escapes, neutral":                205,
+			"terminator in a closure that escapes, no":                     1400,
 		})
 	})
 	t.Run("with Ctx calls on events", func(t *testing.T) {
