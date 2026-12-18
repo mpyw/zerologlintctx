@@ -564,23 +564,14 @@ theorem Prog.fixTable_stable {gd : Guards} {p : Prog} {P : Place} :
     · simp only [hs, Bool.false_eq_true, ↓reduceIte] at h
       exact ih _ _ h
 
-/-- Whether an `Out` is a store. -/
-def Out.isVal : Out → Bool
-  | .val _ => true
-  | _ => false
-
 /-- What a walk back from the load `x` finds: for the place of its address, from
-where it is. It is `none` where there is no place or point, or no table, and
-for what `make` returned, when no store is found: there is nothing to trace
-then, not the zero value of a variable. -/
+where it is. It is `none` where there is no place or point, or no table. -/
 def Prog.outsAt (gd : Guards) (p : Prog) (x : Nat) : Option (List Out) :=
   match p.ops[x]? with
   | some (.load a) =>
     match p.place a, p.pointOf x with
     | some P, some (b, i) =>
-      (p.table gd P).bind fun E =>
-        let outs := p.outAt gd P E b i
-        if p.made.contains P.root && !outs.any Out.isVal then none else some outs
+      (p.table gd P).map fun E => p.outAt gd P E b i
     | _, _ => none
   | _ => none
 

@@ -333,8 +333,9 @@ control "an index that is a parameter is not one value" internal/ssaflow/store.g
 control "an index that a loop computes again is one value" internal/ssaflow/store.go \
     's/return !ok \|\| !w\.positions\.reaches\(def, def\)/_, _ = def, ok\n\treturn true/' \
     go test -tags leanmodel -count=1 -run 'TestProgramAgreesWithLean/through_memory' .
-control "a slice that no store reaches is a nil event" internal/ssaflow/store.go \
-    's/\tif r\.isEmpty\(\) \{\n\t\treturn r, false\n\t\}\n\tr\.unknown = r\.unknown \|\| w\.pointer\.unseen/\tr.unknown = r.unknown || w.pointer.unseen/' \
+# A slice that make returns holds nil events, as a variable does (#411).
+control "a read of a slice that no store reaches is a no" internal/ssaflow/store.go \
+    's/return r, made \/\/ Its elements/return r, made \&\& false \/\/ Its elements/' \
     go test -tags leanmodel -count=1 -run 'TestProgramAgreesWithLean/through_memory' .
 control "the stores that reach a read merge with some" internal/chain/tracing.go \
     's/return all\(func\(yield func\(verdict\) bool\) \{\n\t\tfor src := range sources \{/return some(func(yield func(verdict) bool) {\n\t\tfor src := range sources {/' \

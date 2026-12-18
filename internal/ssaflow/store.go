@@ -62,8 +62,8 @@ import (
 // For any other address, whose root is a pointer that is not in a variable,
 // such as one a call returns, or a global, the walk goes back from read to
 // where the pointer is made (see storesReachingPointer). ok is false when no
-// store of the function reaches read, and for a Phi of pointers with no such
-// store, the variables it picks are walked instead (see storesReachingPicked).
+// store reaches read, but for a slice that make returns. For a Phi of pointers
+// with no such store, the variables it picks are walked (storesReachingPicked).
 //
 // positions finds where each instruction is in its block, and may be kept
 // across calls. model is asked of the calls addr is passed to, when read is
@@ -134,9 +134,9 @@ func storesReaching(
 // passed, which is not known. Otherwise a path that gets there, or to the
 // entry of the function, carries nothing: what is there was stored where the
 // function cannot see, by the callee that returned the pointer, or before
-// another pointer was put where it is read from. Only the stores of
-// the function itself are traced, and ok is false when no path carries one,
-// so that the caller traces the pointer itself.
+// another pointer was put where it is read from. Only the stores of the
+// function itself are traced, and ok is false when no path carries one, so
+// that the caller traces the pointer itself, but for a slice from make.
 //
 // For a global, an update is left out, and the path goes on past it (see
 // storePointer.global). A path that gets to the entry of the function, or
@@ -161,8 +161,8 @@ func storesReachingPointer(at Place, read ssa.Instruction, positions Positions) 
 		w = &storeWalk{at: at, positions: positions, out: &r, pointer: storePointerOf(at.root)}
 		w.walkToRead(read)
 	}
-	if r.isEmpty() {
-		return r, false
+	if _, made := at.root.(*ssa.MakeSlice); r.isEmpty() {
+		return r, made // Its elements hold nil events until a store, as a variable's do (#411)
 	}
 	r.unknown = r.unknown || w.pointer.unseen
 	return r, true

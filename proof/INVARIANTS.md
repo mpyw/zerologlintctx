@@ -109,12 +109,12 @@ The program may not store a struct whole, and may not call anything that
 writes memory: a call leaves memory as it was, which is the known limitation
 of writes through another reference (#115).
 
-A slice that `make` returns is `root true` with its place in `Prog.made`: the
-walk ends where it is made, but a read that no store reaches finds nothing to
-trace, which is a `no`, not the zero value (`storesReachingPointer`,
-`store.go:164`). The tracer reports `s := make([]*zerolog.Event, n); e = s[0]`
-where `var s [3]*zerolog.Event; e = s[0]` is silent, though both read nil
-(#411). The test holds the analyzer to it.
+A slice that `make` returns is `root true`, as a variable is: the walk ends
+where it is made, and a read that no store reaches finds its zero value, a nil
+event (`storesReachingPointer`, #411). The control is "a read of a slice that
+no store reaches is a no". A slice that is passed to a call is not in the
+model. The fixture `badSlicePassedToWriterOrWithCtx` holds the analyzer to
+reporting a read of one, which the walk does not take for a nil event.
 
 ### What a closure sees
 

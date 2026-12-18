@@ -126,12 +126,6 @@ structure Block where
 structure Prog where
   ops : List Op
   blocks : List Block
-  /-- The variables that `make` returns, which are `root true` (`ssa.MakeSlice`).
-  The tracer ends a walk at the point where one is made, as it does at a
-  variable's declaration, but it finds nothing to trace for a read that no
-  store reaches (`storesReachingPointer`, `store.go:164`), where a variable
-  has its zero value, a neutral nil event. -/
-  made : List Nat := []
   /-- The closures, by the block their body starts at, that the function passes
   on where they may run at any later point: started with `go`, passed to a
   call, or stored. The tracer reads such a closure as one that escapes
@@ -327,7 +321,7 @@ def Prog.wfCore (p : Prog) : Bool :=
       | some (.fieldAddr _ _) => false | some (.indexAddr _ _) => false
       | some (.root false) => false
       | some _ => true | none => false)) &&
-  ((p.blocks[0]?.all (·.phis.isEmpty)) && p.made.all (fun r => p.ops[r]? == some (.root true)))
+  (p.blocks[0]?.all (·.phis.isEmpty))
 
 /-- What the memory of a program must be, for the walk back from a read to
 find what a run left there. Every address names a place. A store never writes

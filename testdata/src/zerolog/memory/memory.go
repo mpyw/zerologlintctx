@@ -56,6 +56,44 @@ func goodEventStoredInSliceWithCtx(ctx context.Context, logger zerolog.Logger) {
 	events[0].Msg("stored in a slice with ctx") // OK - the store at events[0] has ctx
 }
 
+// A slice that make returns holds nil events until a store writes them, as an
+// array variable does (#411).
+func goodNilEventFromSliceOrWithCtx(ctx context.Context, logger zerolog.Logger, cond bool, n int) {
+	events := make([]*zerolog.Event, n)
+	var e *zerolog.Event
+	if cond {
+		e = events[0]
+	} else {
+		e = logger.Info().Ctx(ctx)
+	}
+	e.Msg("nil from a slice, or with ctx") // OK - nothing is stored in events: a nil event
+}
+
+func goodNilEventFromArrayOrWithCtx(ctx context.Context, logger zerolog.Logger, cond bool) {
+	var events [3]*zerolog.Event
+	var e *zerolog.Event
+	if cond {
+		e = events[0]
+	} else {
+		e = logger.Info().Ctx(ctx)
+	}
+	e.Msg("nil from an array, or with ctx") // OK - nothing is stored in events: a nil event
+}
+
+// A slice passed to a call may be written there, unseen, so a read of it is
+// not taken for a nil event.
+func badSlicePassedToWriterOrWithCtx(ctx context.Context, logger zerolog.Logger, cond bool) {
+	events := make([]*zerolog.Event, 1)
+	replaceFirstEvent(events)
+	var e *zerolog.Event
+	if cond {
+		e = events[0]
+	} else {
+		e = logger.Info().Ctx(ctx)
+	}
+	e.Msg("from a slice passed to a writer, or with ctx") // want `zerolog call chain missing .Ctx\(ctx\)`
+}
+
 func limitationLoggerFromSliceWithCtx(ctx context.Context, logger zerolog.Logger) {
 	loggers := []zerolog.Logger{logger.With().Ctx(ctx).Logger()}
 	loggers[0].Info().Msg("Logger from slice with ctx") // want `zerolog call chain missing .Ctx\(ctx\)`
