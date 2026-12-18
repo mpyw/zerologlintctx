@@ -305,10 +305,10 @@ func inPlaceProgramShapes(shapes map[string]int, res *programResult) {
 	}
 }
 
-// inPlaceSeed is the seed of rapid that TestCtxInPlaceAgreesWithLean counts
-// its floors on. Of the seeds 2 to 12, it gives the most room above the
+// programInPlaceSeed is the seed of rapid that TestCtxInPlaceAgreesWithLean
+// counts its floors on. Of the seeds 2 to 12, it gives the most room above the
 // floors: each share is at least 1.43 times its floor.
-const inPlaceSeed = "4"
+const programInPlaceSeed = "4"
 
 // TestCtxInPlaceAgreesWithLean generates functions whose events are given a
 // context by Ctx calls in place, through aliases, branches and loops, and
@@ -325,7 +325,7 @@ const inPlaceSeed = "4"
 func TestCtxInPlaceAgreesWithLean(t *testing.T) {
 	setExportCatalog(t)
 	if seed := flag.Lookup("rapid.seed"); seed.Value.String() == "0" {
-		if err := seed.Value.Set(inPlaceSeed); err != nil {
+		if err := seed.Value.Set(programInPlaceSeed); err != nil {
 			t.Fatal(err)
 		}
 		t.Cleanup(func() { _ = seed.Value.Set("0") })

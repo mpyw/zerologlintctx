@@ -95,7 +95,7 @@ func TestManyCallsOnOneLogger(t *testing.T) {
 // least time, so that load from other tests slows both alike.
 func TestManyClosuresOverUpdatedLogger(t *testing.T) {
 	const n = 50
-	checkSmall, checkLarge := closuresOverUpdatedLogger(t, n), closuresOverUpdatedLogger(t, 4*n)
+	checkSmall, checkLarge := analyzerClosuresOverUpdatedLogger(t, n), analyzerClosuresOverUpdatedLogger(t, 4*n)
 	small, large := time.Duration(math.MaxInt64), time.Duration(math.MaxInt64)
 	for range 5 {
 		small = min(small, checkSmall())
@@ -107,10 +107,11 @@ func TestManyClosuresOverUpdatedLogger(t *testing.T) {
 	}
 }
 
-// closuresOverUpdatedLogger checks a package of n closures over a logger
-// updated n times, and returns a function that checks it again and gives the
-// time the check took. Loading the package is left out of that time.
-func closuresOverUpdatedLogger(t *testing.T, n int) func() time.Duration {
+// analyzerClosuresOverUpdatedLogger checks a package of n closures over a
+// logger updated n times, and returns a function that checks it again and
+// gives the time the check took. Loading the package is left out of that
+// time.
+func analyzerClosuresOverUpdatedLogger(t *testing.T, n int) func() time.Duration {
 	t.Helper()
 	dir := t.TempDir()
 	if err := os.CopyFS(filepath.Join(dir, "src"), os.DirFS(filepath.Join(analysistest.TestData(), "src"))); err != nil {
