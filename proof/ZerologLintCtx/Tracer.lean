@@ -467,6 +467,30 @@ made again. -/
 def Prog.leftFwd (gd : Guards) (p : Prog) (P : Place) (m : Nat × Nat) : List Out :=
   (List.range p.blocks.length).foldr (fun b acc => Out.union (p.fwdIn gd P m b) acc) []
 
+/-- `Prog.leftFwd`, with `Prog.fwdBlocks` found once and not at each
+instruction (`Prog.fwdPt`). zlcmodel runs this one (`Prog.leftFwd_eq_once`):
+the table of a program reads `leftFwd` in each round, and finding the blocks
+at each instruction took most of the time of the differential test. -/
+def Prog.leftFwdOnce (gd : Guards) (p : Prog) (P : Place) (m : Nat × Nat) : List Out :=
+  let F := p.fwdBlocks m P.root
+  (List.range p.blocks.length).foldr (fun b acc => Out.union
+    (match p.blocks[b]? with
+      | none => []
+      | some blk =>
+        (List.range blk.instrs.length).foldr (fun i acc =>
+          if (b == m.1 && decide (m.2 < i) && !(p.blocks[b]?).any (fun blk => blk.makesIn P.root (m.2 + 1) i)) ||
+              (F.contains b && !(p.blocks[b]?).any (fun blk => blk.makesIn P.root 0 i)) then
+            match blk.instrs[i]? with
+            | some x => Out.union (p.leftStore gd P x) acc
+            | none => acc
+          else acc) []) acc) []
+
+theorem Prog.leftFwd_eq_once : @Prog.leftFwd = @Prog.leftFwdOnce := by
+  funext gd p P m
+  rfl
+
+attribute [csimp] Prog.leftFwd_eq_once
+
 /-- What a read in the body of a closure made at `m` sees, when it escapes: what
 the walk from `m` finds, and, with `storesAfter`, what the stores after `m`
 left, up to where the variable is made again (`loopStops`). -/

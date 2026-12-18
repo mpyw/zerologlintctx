@@ -223,6 +223,7 @@ import ZerologLintCtx
 #print axioms ZerologLintCtx.Prog.instr_not_phi
 #print axioms ZerologLintCtx.Prog.isOrigin_call
 #print axioms ZerologLintCtx.Prog.itemOut_on
+#print axioms ZerologLintCtx.Prog.leftFwd_eq_once
 #print axioms ZerologLintCtx.Prog.leftOf_store
 #print axioms ZerologLintCtx.Prog.loadPlaces_root
 #print axioms ZerologLintCtx.Prog.lookup_phiEntries
