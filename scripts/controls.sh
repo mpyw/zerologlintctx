@@ -383,7 +383,7 @@ control "a chain that has context keeps it past a fresh Ctx call in place" inter
     's/if len\(calls\.at\) == 0 \|\| inChain && !calls\.fresh \{/if len(calls.at) == 0 || inChain {/' \
     "${inplace[@]}"
 control "a nil edge of a Phi carries the event" internal/chain/event.go \
-    's/ssaflow\.IsNilConst\(edge\) \|\| q\.isOther\(edge, src, fresh\)/q.isOther(edge, src, fresh)/' \
+    's/ssaflow\.IsNilConst\(edge\) \|\| q\.isOther\(edge, src, fresh\)/!ssaflow.IsNilConst(edge) \&\& q.isOther(edge, src, fresh)/' \
     "${inplace[@]}"
 control "an edge of another event carries the event" internal/chain/event.go \
     's/return \(len\(sources\.list\) > 0 && !sources\.has\(src\)\) \|\| q\.hasCtx\(v\)/return q.hasCtx(v)/' \
