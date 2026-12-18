@@ -43,11 +43,11 @@ structure Guards where
   /-- `traceCommon`, `tracing.go:263-268`: every edge of a Phi must have
   context, so a Phi merges with `all`. When false, with `some`. -/
   phiAll : Bool
-  /-- `traceResult` and `traceBoundChain`, `tracing.go:650-690`: the call of a
+  /-- `traceResult` and `traceBoundChain`, `tracing.go:675-715`: the call of a
   func literal that returns its parameter is the argument that call passes.
   When false, it is the parameter, which every call passes an argument for. -/
   litArg : Bool
-  /-- `traceArguments`, `tracing.go:405-415`: the parameter of a func literal
+  /-- `traceArguments`, `tracing.go:430-440`: the parameter of a func literal
   has context when every call passes an argument that has. When false, when
   one does. -/
   argsAll : Bool
@@ -572,7 +572,7 @@ def nodeOfT (gd : Guards) (p : Prog) (tbl : List (Option (List Out))) (n : Nat) 
     if src = false ∧ st ∈ TraceState.states ∧ args ≠ [] then
       (if gd.argsAll then Node.phi else Node.alt) (args.map fun a => nodeId a st false)
     else .leaf no
-  -- `traceResult`, `tracing.go:650-690`: the argument that this call passes
+  -- `traceResult`, `tracing.go:675-715`: the argument that this call passes
   -- for the parameter that it returns
   | some (.litCall param arg) =>
     if src = false ∧ st ∈ TraceState.states then

@@ -236,7 +236,7 @@ catch it.
 | `Logger.Output` keeps only the stored sources (`tracing.go:72`) | `Unsound` for a Logger with `Context.Ctx`, past `Output` | `narrow_needed` | "a chain call keeps every source" |
 | A source counts only when the state accepts it (`tracing.go:45`) | `Unsound`, the same program | `accepts_needed` | "a source counts in any state" |
 | A call of a func literal is what that call passes (`traceBoundChain`) | `FalseAlarm` for `id(ctxEvent)` when `id(plain)` is called too | `litArg_needed` | "a func literal call is its returned parameter only" |
-| A func literal parameter has context when every call passes it (`tracing.go:414`) | `Unsound` for a terminator on the parameter, when `id(plain)` and `id(ctxEvent)` are called | `argsAll_needed` | "a func literal parameter has context when one call passes it" |
+| A func literal parameter has context when every call passes it (`tracing.go:439`) | `Unsound` for a terminator on the parameter, when `id(plain)` and `id(ctxEvent)` are called | `argsAll_needed` | "a func literal parameter has context when one call passes it" |
 | A store that writes the place on every run ends the walk (`store.go:2337`) | `FalseAlarm` for `h.a = plain; h.a = ctx; h.a.Msg()` | `mustStop_needed` | "a store that writes the place on every run does not end the walk" |
 | A store that may write the place does not end it (`store.go:2334`) | `Unsound` for `arr[0] = plain; arr[n] = ctx; arr[0].Msg()`, with `n` 1 | `mayContinues_needed` | "a store that may write the place ends the walk" |
 | A store to another field or element is not one of the values (`place.go:200`) | `FalseAlarm` for `h.a = ctx; h.b = plain; h.a.Msg()` | `disjoint_needed` | "a store to another field or element is one of the values the read sees" |

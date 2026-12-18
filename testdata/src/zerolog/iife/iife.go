@@ -834,7 +834,7 @@ func goodFuncLiteralReturnsParamInNestedLoop(ctx context.Context, c0, c1 bool) {
 	} else {
 		e = id(e)
 	}
-	e.Msg("after the branch") // want `zerolog call chain missing .Ctx\(ctx\)`
+	e.Msg("after the branch") // OK - an event with ctx, or the nil event, which logs nothing
 }
 
 func badIIFEEventParam(ctx context.Context, logger zerolog.Logger) {

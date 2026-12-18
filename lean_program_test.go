@@ -563,7 +563,8 @@ func f(ctx context.Context, w io.Writer, c0, c1, c2 bool, n int) {
 		}
 		e = id(e)
 	} else {
-		e = id(e)
+		l := zerolog.New(w)
+		e = id(l.Info())
 	}
 	e.Msg("m") // after
 }
@@ -572,11 +573,11 @@ func f(ctx context.Context, w io.Writer, c0, c1, c2 bool, n int) {
 
 // TestOrCycleAgreesWithLean holds the analyzer to the Lean model on the
 // shape of #408: a func literal that returns its parameter, called in a loop
-// on its own result. Every terminator has context on every path, and the
-// model is silent on each (Prog.graph_phiOnly is why the answer does not
-// depend on the node of the loop that the trace enters at). In
+// on its own result. Every terminator in a loop has context on every path,
+// and the model is silent on each (Prog.graph_phiOnly is why the answer does
+// not depend on the node of the loop that the trace enters at). In
 // programOrderBoth, the analyzer traces the terminator after the loop first,
-// and keeps what it found of the loop's Phi.
+// which is reported, and keeps what it found of the loop's Phi.
 func TestOrCycleAgreesWithLean(t *testing.T) {
 	setExportCatalog(t)
 	sources := []string{programOrCycleHeaderFirst, programOrCycleAfterLoop, programOrderBoth}
@@ -589,7 +590,7 @@ func TestOrCycleAgreesWithLean(t *testing.T) {
 		lines := strings.Split(sources[i], "\n")
 		for k, line := range res.ir.TermLines {
 			// Each terminator has context on every path, but the one after
-			// the branch, which may log the nil event
+			// the branch, which may log an event with none
 			want := "yes"
 			if strings.HasSuffix(lines[line-1], "// after") {
 				want = "no"
