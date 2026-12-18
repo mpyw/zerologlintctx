@@ -52,6 +52,7 @@ ZLC_LEAN_MODEL=$PWD/proof/.lake/build/bin/zlcmodel go test -tags leanmodel -coun
 # Seed a bug under each check, and require the check to catch it. Bugs in Go
 # files go through -overlay, ZLC_CONTROLS_JOBS at once (default: the CPU count).
 # ZLC_CONTROLS_FILTER, a bash regex, runs only the controls it matches.
+# ZLC_CONTROLS_SHARD=k/n runs every n-th control from the k-th, as CI does.
 # It prints a line as each control finishes, with its time, then the outcomes
 # in file order. A check that times out is INCONCLUSIVE, not caught
 ./scripts/controls.sh
