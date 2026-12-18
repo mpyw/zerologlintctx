@@ -308,7 +308,8 @@ func inPlaceProgramShapes(shapes map[string]int, res *programResult) {
 // programInPlaceSeed is the seed of rapid that TestCtxInPlaceAgreesWithLean
 // counts its floors on. Of the seeds 2 to 25, it gives the most room above the
 // floors: each share is at least 1.43 times its floor. Seed 16 falls below
-// two floors.
+// two floors. The controls in scripts/controls.sh run this test with no seed
+// given, and each catches its bug on this one.
 const programInPlaceSeed = "4"
 
 // TestCtxInPlaceAgreesWithLean generates functions whose events are given a
