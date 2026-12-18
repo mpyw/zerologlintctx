@@ -73,7 +73,11 @@ type exportedProgram struct {
 	Blocks []exportedBlock `json:"blocks"`
 	// Made are the roots that make returns, which a read finds nothing for
 	// when no store reaches it.
-	Made      []int `json:"made"`
+	Made []int `json:"made"`
+	// Escapes are the first blocks of the closures that are started with go,
+	// passed to a call, or stored, which may run at any point after they are
+	// made.
+	Escapes   []int `json:"escapes"`
 	Terms     []int `json:"terms"`
 	TermLines []int `json:"-"`
 	// TermCalls are the ids of the calls of the terminators, which are
@@ -121,6 +125,7 @@ type exporter struct {
 	onces map[*ssa.Parameter]int
 
 	closures   map[*ssa.Function]*ssa.MakeClosure
+	escapes    map[*ssa.Function]bool
 	funcs      []*ssa.Function
 	firstBlock map[*ssa.Function]int
 	offChain   map[ssa.Value]bool
@@ -232,6 +237,12 @@ func (e *exporter) export() (*exportedProgram, error) {
 		prog.Blocks[0].Instrs = append(append([]int{}, e.nils...), prog.Blocks[0].Instrs...)
 	}
 	prog.Ops = e.ops
+	prog.Escapes = []int{}
+	for _, g := range e.funcs[1:] {
+		if e.escapes[g] {
+			prog.Escapes = append(prog.Escapes, e.firstBlock[g])
+		}
+	}
 	prog.OutsideInPlace = e.outsideInPlace()
 	return prog, nil
 }
@@ -346,6 +357,9 @@ func (e *exporter) emit(prog *exportedProgram, blk *exportedBlock, in ssa.Instru
 			return err
 		}
 		if !ok {
+			if e.passesOn(in) {
+				return nil
+			}
 			return e.allowedForeignCall(in)
 		}
 		recv, err := e.receiverOf(in)
@@ -379,6 +393,11 @@ func (e *exporter) emit(prog *exportedProgram, blk *exportedBlock, in ssa.Instru
 			return fmt.Errorf("%w: instruction %s", errExportUnsupported, in)
 		}
 		blk.Instrs = append(blk.Instrs, e.defers[in])
+	case *ssa.Go:
+		// A closure started with go escapes, which Prog.escapes says.
+		if mc, ok := in.Call.Value.(*ssa.MakeClosure); !ok || !e.escapes[mc.Fn.(*ssa.Function)] {
+			return fmt.Errorf("%w: instruction %s", errExportUnsupported, in)
+		}
 	case *ssa.Phi:
 		if !e.isChainType(in.Type()) {
 			return nil
@@ -530,6 +549,9 @@ func (e *exporter) assign(in ssa.Instruction) error {
 		if e.offChain[in.Addr] {
 			return nil
 		}
+		if mc, ok := in.Val.(*ssa.MakeClosure); ok && e.escapes[mc.Fn.(*ssa.Function)] {
+			return nil // A closure stored in a global escapes, which Prog.escapes says
+		}
 		if !e.isChainType(in.Val.Type()) {
 			return fmt.Errorf("%w: store of %s", errExportUnsupported, in.Val.Type())
 		}
@@ -562,6 +584,7 @@ func (e *exporter) returnsItsParameter(g *ssa.Function) bool {
 func (e *exporter) scanLiterals() error {
 	e.lits = map[*ssa.Function]*int{}
 	e.closures = map[*ssa.Function]*ssa.MakeClosure{}
+	e.escapes = map[*ssa.Function]bool{}
 	e.funcs = []*ssa.Function{e.fn}
 	e.firstBlock = map[*ssa.Function]int{e.fn: 0}
 	next := len(e.fn.Blocks)
@@ -612,43 +635,83 @@ func (e *exporter) scanLiterals() error {
 	return nil
 }
 
-// checkRuns refuses a closure that is not only called or only deferred, where
-// it is made: the tracer reads any other as one that escapes (walkEscape),
-// which the model has not got. A deferred one that captures a variable
-// declared in a loop is read so too (storeWalk.declaredInLoop), since a return
-// may meet a later iteration's variable first.
+// checkRuns reads how a closure is run where it is made: called, deferred, or
+// passed on where it may run at any point after, which the tracer reads as
+// one that escapes (walkEscape): started with go, passed to a call of the
+// package, or stored in a global. One that is both called and deferred
+// escapes too, and the model says so of it (Prog.escaping). It refuses a
+// closure that is not run, and one that is deferred or escapes and captures a
+// variable declared in a loop: the tracer reads that with a walk forward from
+// the closure up to where the variable is made again (declaredInLoop), and a
+// run of the model reads the latest variable, not the one it captured.
 func (e *exporter) checkRuns(mc *ssa.MakeClosure) error {
 	calls, defers := 0, 0
+	escapes := false
 	for _, ref := range *mc.Referrers() {
 		switch r := ref.(type) {
 		case *ssa.Call:
-			if r.Call.Value != ssa.Value(mc) {
+			if r.Call.Value == ssa.Value(mc) {
+				calls++
+				continue
+			}
+			if !e.passesOn(r) {
 				return fmt.Errorf("%w: closure %s is passed to a call", errExportUnsupported, mc.Fn.Name())
 			}
-			calls++
+			escapes = true
 		case *ssa.Defer:
 			if r.Call.Value != ssa.Value(mc) {
 				return fmt.Errorf("%w: closure %s is passed to a defer", errExportUnsupported, mc.Fn.Name())
 			}
 			defers++
+		case *ssa.Go:
+			if r.Call.Value != ssa.Value(mc) {
+				return fmt.Errorf("%w: closure %s is passed to a go", errExportUnsupported, mc.Fn.Name())
+			}
+			escapes = true
+		case *ssa.Store:
+			if _, global := r.Addr.(*ssa.Global); !global || r.Val != ssa.Value(mc) {
+				return fmt.Errorf("%w: closure %s is stored", errExportUnsupported, mc.Fn.Name())
+			}
+			escapes = true
 		default:
-			return fmt.Errorf("%w: closure %s is used but for a call or a defer", errExportUnsupported, mc.Fn.Name())
+			return fmt.Errorf("%w: closure %s is used but for a call, a defer, a go or a store", errExportUnsupported, mc.Fn.Name())
 		}
 	}
-	switch {
-	case calls == 0 && defers == 0:
-		return fmt.Errorf("%w: closure %s is never called", errExportUnsupported, mc.Fn.Name())
-	case calls > 0 && defers > 0:
-		return fmt.Errorf("%w: closure %s is both called and deferred", errExportUnsupported, mc.Fn.Name())
+	if calls == 0 && defers == 0 && !escapes {
+		return fmt.Errorf("%w: closure %s is never run", errExportUnsupported, mc.Fn.Name())
 	}
-	if defers > 0 {
+	if escapes {
+		e.escapes[mc.Fn.(*ssa.Function)] = true
+	}
+	if defers > 0 || escapes {
 		for _, bound := range mc.Bindings {
 			if alloc, ok := bound.(*ssa.Alloc); ok && e.inLoop(alloc.Block()) {
-				return fmt.Errorf("%w: deferred closure %s captures a variable declared in a loop", errExportUnsupported, mc.Fn.Name())
+				return fmt.Errorf("%w: closure %s that is deferred or escapes captures a variable declared in a loop",
+					errExportUnsupported, mc.Fn.Name())
 			}
 		}
 	}
 	return nil
+}
+
+// passesOn reports whether call is of a function of the package, which is
+// given closures only: the closures escape, and the call does nothing else
+// that the model has.
+func (e *exporter) passesOn(call *ssa.Call) bool {
+	callee := call.Call.StaticCallee()
+	if callee == nil || callee.Pkg != e.fn.Pkg || callee.Signature.Results().Len() != 0 {
+		return false
+	}
+	for _, arg := range call.Call.Args {
+		mc, ok := arg.(*ssa.MakeClosure)
+		if !ok {
+			return false
+		}
+		if _, isClosure := e.closures[mc.Fn.(*ssa.Function)]; !isClosure {
+			return false
+		}
+	}
+	return true
 }
 
 // closureDeferred is the closure that d defers, when it is one of those.
