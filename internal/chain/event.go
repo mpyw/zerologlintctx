@@ -147,13 +147,15 @@ const (
 	eventCtxFresh
 )
 
-// eventReturnWalk is a walk to the returns of a function, from a point, with
-// the event's context set there or not, and carrying the receiver or not
-// (see eventQuery.ctxSetAtReturns).
-type eventReturnWalk struct {
-	from  ssaflow.WalkPoint
-	set   bool
-	carry bool
+// eventReturnPath is the state of a path of the walk from a deferred
+// terminator to the returns (see eventQuery.ctxSetAfterDefer): whether the
+// event has context there, the receiver while it holds the deferred event
+// there, or else nil, and a Phi that took the receiver on the path, or nil
+// (see eventQuery.carriedOn).
+type eventReturnPath struct {
+	set     bool
+	carried ssa.Value
+	via     *ssa.Phi
 }
 
 // eventIndex finds the events each value of a chain can be, and keeps what it
@@ -734,27 +736,49 @@ func (q *eventQuery) freshCtxLastBefore(src eventSource, before ssaflow.WalkPoin
 
 // ctxSetAfterDefer reports whether src has context at each return after d, a
 // deferred terminator, given whether it has context at d. The last Ctx call
-// on src on each path from d decides. The recover block, reached after a
-// panic, is not looked at, as it has no path from d.
+// on src on each path from d decides: one given the context in scope, or
+// none when src has context at d. A path that makes src again, in a loop, has
+// another event after, so what src has there holds. The recover block,
+// reached after a panic, is not looked at, as it has no path from d.
+//
+// The walk carries the receiver while it holds the deferred event, so a fresh
+// Ctx call on its Phi counts (see eventQuery.freshOnCarried and
+// eventQuery.carriedOn).
 func (q *eventQuery) ctxSetAfterDefer(src eventSource, d *ssa.Defer, set bool) bool {
 	if !set && !q.hasCtxCallOn(src) {
 		return false // A path that never returns does not end the walk
 	}
-	walk := eventReturnWalk{from: ssaflow.WalkPointAfter(d, q.ix.positions), set: set, carry: true}
-	return q.ctxSetAtReturns(src, walk, make(map[eventReturnWalk]bool))
+	def := q.defOf(src)
+	end := func(set bool) ssaflow.WalkStep {
+		if set {
+			return ssaflow.WalkStop
+		}
+		return ssaflow.WalkAbort
+	}
+	visit := func(instr ssa.Instruction, p *eventReturnPath) ssaflow.WalkStep {
+		q.ix.work++
+		if instr == def {
+			return end(p.set) // The event is made again, so a Ctx call after is on another one
+		}
+		if found := q.ctxCallOn(instr, src, p.carried, false); found != eventCtxNone {
+			p.set = found == eventCtxSet
+		}
+		if _, ok := instr.(*ssa.Return); ok {
+			return end(p.set)
+		}
+		return ssaflow.WalkOn
+	}
+	edge := func(b *ssa.BasicBlock, i int, p eventReturnPath) eventReturnPath {
+		return q.carriedOn(b, i, src, p)
+	}
+	start := eventReturnPath{set: set, carried: q.carriedValue(nil)}
+	return ssaflow.WalkFwdIn(ssaflow.WalkPointAfter(d, q.ix.positions), start, visit, edge)
 }
 
-// ctxSetAtReturns reports whether, on every path from the point w.from to a
-// return, src has context there: the last Ctx call on src on the path is
-// given the context in scope, or there is none, and w.set tells that src has
-// context at w.from. A path that makes src again, in a loop, has another event
-// after, so what src has there holds. A walk reached again while it is in
-// progress, through a loop, adds nothing.
-//
-// With w.carry, the walk carries the receiver, so a fresh Ctx call on the Phi
-// it is counts (see eventQuery.freshOnCarried). A path that runs that Phi
-// again, in a loop, goes on without it, as the Phi holds the event of the next
-// iteration from there:
+// carriedOn returns the path p goes on as into b from its i-th predecessor.
+// The receiver's Phi holds the deferred event until b runs it again with
+// another event. In a loop, the Phi then holds the event of the next
+// iteration, and the path goes on without it:
 //
 //	e := logger.Info().Ctx(ctx)
 //	for i := range n {
@@ -765,48 +789,58 @@ func (q *eventQuery) ctxSetAfterDefer(src eventSource, d *ssa.Defer, set bool) b
 //	    }
 //	    e = logger.Warn().Ctx(ctx)
 //	}
-func (q *eventQuery) ctxSetAtReturns(src eventSource, w eventReturnWalk, walks map[eventReturnWalk]bool) bool {
-	if done, ok := walks[w]; ok {
-		return done
+//
+// The Phi is still the deferred event when its edge is the receiver, a Phi
+// that took the receiver on the path (p.via), or src alone, made once in the
+// function (see eventQuery.sameEventOn):
+//
+//	e := logger.Info().Ctx(ctx)
+//	for i := range n {
+//	    if i == 0 {
+//	        defer e.Msg("x")
+//	    }
+//	    if cond {
+//	        e = logger.Warn().Ctx(ctx)
+//	    }                               // p.via: e is still Info without cond
+//	}
+//	e.Ctx(context.Background())         // reported: on Info
+func (q *eventQuery) carriedOn(b *ssa.BasicBlock, i int, src eventSource, p eventReturnPath) eventReturnPath {
+	phi, ok := q.ix.phiOf(p.carried)
+	if !ok {
+		return p // Not a Phi, so no block runs it again
 	}
-	walks[w] = true
-	def := q.defOf(src)
-	var carried ssa.Value
-	if w.carry {
-		carried = q.carriedValue(nil)
+	// holds reports whether v is the deferred event on the path
+	holds := func(v ssa.Value) bool {
+		on, ok := q.ix.phiOf(v)
+		return ok && (on == phi || on == p.via)
 	}
-	phi, _ := q.ix.phiOf(carried)
-	end := ssaflow.WalkAbort
-	if w.set {
-		end = ssaflow.WalkStop
+	via := p.via
+	if via != nil && via.Block() == b {
+		via = nil
 	}
-	// goOn goes on from after instr, where src has context or not (set), and
-	// the walk carries the receiver or not (carry)
-	goOn := func(instr ssa.Instruction, set, carry bool) ssaflow.WalkStep {
-		after := eventReturnWalk{from: ssaflow.WalkPointAfter(instr, q.ix.positions), set: set, carry: carry}
-		if q.ctxSetAtReturns(src, after, walks) {
-			return ssaflow.WalkStop
+	for _, instr := range b.Instrs {
+		next, ok := instr.(*ssa.Phi)
+		if !ok {
+			break
 		}
-		return ssaflow.WalkAbort
-	}
-	done := ssaflow.WalkFwd(w.from, func(instr ssa.Instruction) ssaflow.WalkStep {
 		q.ix.work++
-		if instr == def {
-			return end // The event is made again, so a Ctx call after is on another one
+		if next != phi && holds(next.Edges[i]) {
+			via = next
 		}
-		if at, ok := instr.(*ssa.Phi); ok && at == phi {
-			return goOn(instr, w.set, false) // The Phi holds the event of the next iteration
-		}
-		if found := q.ctxCallOn(instr, src, carried, false); found != eventCtxNone {
-			return goOn(instr, found == eventCtxSet, w.carry)
-		}
-		if _, ok := instr.(*ssa.Return); ok {
-			return end
-		}
-		return ssaflow.WalkOn
-	})
-	walks[w] = done
-	return done
+	}
+	if phi.Block() == b && !holds(phi.Edges[i]) && !q.sameEventOn(phi.Edges[i], src) {
+		return eventReturnPath{set: p.set} // The Phi holds another event from here
+	}
+	return eventReturnPath{set: p.set, carried: p.carried, via: via}
+}
+
+// sameEventOn reports whether v is src alone, and src is made at most once in
+// a run of the function: a parameter, or made where no loop runs it again. A
+// path that carries src's deferred event, and has not passed where src is
+// made, then has that event in v.
+func (q *eventQuery) sameEventOn(v ssa.Value, src eventSource) bool {
+	sources := q.ix.sourcesOf(v)
+	return src.v != nil && len(sources.list) == 1 && sources.has(src) && q.ix.loopOrigin(src, q.fn) == nil
 }
 
 // defOf returns the instruction of the function that makes src, or nil when

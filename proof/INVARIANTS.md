@@ -348,7 +348,7 @@ They need no hypothesis about the calls before it.
 
 A deferred terminator logs at the end of the run, the event as the whole chain
 of calls on it left it. The analyzer checks it at each return after the
-`defer` (`ctxSetAfterDefer`, `event.go:739`). `Prog.silentDeferred` is the
+`defer` (`ctxSetAfterDefer`, `event.go:747`). `Prog.silentDeferred` is the
 walk back from the end of each of those returns.
 
 | Claim | Theorem | Go check |
@@ -378,15 +378,20 @@ It is fixed, with the fixture `badDeferredMsgFreshCtxOnPhiAfterDefer`.
 
 | Guard | Control |
 | --- | --- |
-| The walk from the `defer` carries the receiver, so a fresh `Ctx` call on its Phi counts (`event.go:800`) | "the walk to the returns after a defer drops the receiver" |
-| A path that runs the receiver's Phi again goes on without it, as the Phi holds the event of the next iteration there (`event.go:797`) | "the walk to the returns after a defer carries the receiver past its Phi" |
+| The walk from the `defer` carries the receiver, so a fresh `Ctx` call on its Phi counts (`event.go:763`) | "the walk to the returns after a defer drops the receiver" |
+| A path that runs the receiver's Phi again with another event goes on without it, as the Phi holds the event of the next iteration there (`event.go:831`) | "the walk to the returns after a defer carries the receiver past its Phi" |
+| The Phi run again keeps the deferred event when its edge is a Phi that took the receiver on the path (`event.go:828`) | "the walk to the returns after a defer drops the receiver past a Phi that took it" |
+| Or when its edge is the source alone, made once (`event.go:831`) | "the walk to the returns after a defer drops the receiver at a Phi of its event made once" |
+| An event made in a loop is not taken for the deferred one there (`event.go:843`) | "the walk to the returns after a defer takes an event made in a loop for the deferred one" |
 
-The second guard acts only for a `defer` in a loop: the Phi's block
-dominates the `defer`, so a path from the `defer` back to the Phi goes
+Every guard but the first acts only for a `defer` in a loop: the Phi's
+block dominates the `defer`, so a path from the `defer` back to the Phi goes
 around a loop. The exporter refuses that shape, so no differential test
-reaches it, and `deferred_sound` does not speak about it. The fixtures
+reaches it, and `deferred_sound` does not speak about it. The fixtures under
+`// ===== DEFERRED TERMINATORS AND Ctx AFTER THE DEFER =====` in
+`testdata/src/zerolog/deferred` hold them, such as
 `goodDeferredMsgFreshCtxOnLoopPhiLaterIteration` and
-`badDeferredMsgFreshCtxOnLoopPhiSameIteration` hold it.
+`badDeferredMsgFreshCtxAfterLoopPhiFedBack` (#432).
 
 The exporter refuses the shapes where the two walks need not agree
 (`outsideDeferred`):

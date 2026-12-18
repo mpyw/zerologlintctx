@@ -2743,7 +2743,7 @@ func (w *storeWalk) addStoresAfter(instr ssa.Instruction) {
 		}
 		return
 	}
-	WalkFwd(WalkPointAfter(instr, w.positions), func(other ssa.Instruction) WalkStep {
+	walkFwd(WalkPointAfter(instr, w.positions), func(other ssa.Instruction) WalkStep {
 		switch in := other.(type) {
 		case *ssa.Alloc:
 			if in == w.at.root {

@@ -382,12 +382,21 @@ control "a deferred terminator is checked where it is deferred, against Chain.le
 # The generator meets the program of #427 on some seeds only, so its fixture
 # is the check.
 control "the walk to the returns after a defer drops the receiver" internal/chain/event.go \
-    's/q\.ctxCallOn\(instr, src, carried, false\)/q.ctxCallOn(instr, src, nil, false)/' \
+    's/q\.ctxCallOn\(instr, src, p\.carried, false\)/q.ctxCallOn(instr, src, nil, false)/' \
     go test -count=1 -run 'TestZerolog/deferred' .
-# A defer in a loop, which the generator does not write, so its fixture is the
-# check.
+# A defer in a loop, which the generator does not write, so its fixtures are
+# the check (eventQuery.carriedOn).
 control "the walk to the returns after a defer carries the receiver past its Phi" internal/chain/event.go \
-    's/ok \&\& at == phi \{/ok \&\& at == phi \&\& false {/' \
+    's/phi\.Block\(\) == b \&\& !holds/false \&\& !holds/' \
+    go test -count=1 -run 'TestZerolog/deferred' .
+control "the walk to the returns after a defer drops the receiver past a Phi that took it" internal/chain/event.go \
+    's/\t\t\tvia = next\n/\t\t\t_ = next\n/' \
+    go test -count=1 -run 'TestZerolog/deferred' .
+control "the walk to the returns after a defer drops the receiver at a Phi of its event made once" internal/chain/event.go \
+    's/ \&\& !q\.sameEventOn\(phi\.Edges\[i\], src\)//' \
+    go test -count=1 -run 'TestZerolog/deferred' .
+control "the walk to the returns after a defer takes an event made in a loop for the deferred one" internal/chain/event.go \
+    's/ \&\& q\.ix\.loopOrigin\(src, q\.fn\) == nil\n/\n/' \
     go test -count=1 -run 'TestZerolog/deferred' .
 
 # The library table: zerologapi.go against Zerolog.lean, on zerolog itself.

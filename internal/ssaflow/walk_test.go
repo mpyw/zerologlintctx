@@ -197,7 +197,7 @@ func TestWalkFwd(t *testing.T) {
 
 	t.Run("every path, each instruction once", func(t *testing.T) {
 		r := newWalkRecorder()
-		if !WalkFwd(from, r.visit(nil)) {
+		if !walkFwd(from, r.visit(nil)) {
 			t.Fatal("walkFwd = false, want true")
 		}
 		for instr := range InstrsIn(fn) {
@@ -213,19 +213,19 @@ func TestWalkFwd(t *testing.T) {
 
 	t.Run("stop ends a path only", func(t *testing.T) {
 		r := newWalkRecorder()
-		WalkFwd(from, r.visit(map[string]WalkStep{"if.then": WalkStop}))
+		walkFwd(from, r.visit(map[string]WalkStep{"if.then": WalkStop}))
 		if !r.blocks["for.done"] {
 			t.Errorf("walked %v, want for.done through if.else", r.walked())
 		}
 		r = newWalkRecorder()
-		WalkFwd(from, r.visit(map[string]WalkStep{"for.loop": WalkStop}))
+		walkFwd(from, r.visit(map[string]WalkStep{"for.loop": WalkStop}))
 		if r.blocks["for.body"] || r.blocks["for.done"] {
 			t.Errorf("walked %v, want nothing after for.loop", r.walked())
 		}
 	})
 
 	t.Run("abort ends the walk", func(t *testing.T) {
-		if WalkFwd(from, newWalkRecorder().visit(map[string]WalkStep{"for.done": WalkAbort})) {
+		if walkFwd(from, newWalkRecorder().visit(map[string]WalkStep{"for.done": WalkAbort})) {
 			t.Error("walkFwd = true, want false")
 		}
 	})
