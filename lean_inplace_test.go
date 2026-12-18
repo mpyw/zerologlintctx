@@ -34,7 +34,8 @@ var programInPlaceOrigins = []string{
 // programInPlaceGen writes the Go source of a function whose events are made once,
 // outside loops, held by more than one variable, some of which start nil, and
 // given a context in place by Ctx calls whose result is not used, in branches
-// and loops. It draws each
+// and loops, with returns in branches, and terminators deferred where no
+// branch or loop is around them. It draws each
 // choice from t, so that rapid shrinks a failing function to a small one: the
 // first of each choice is the simplest.
 type programInPlaceGen struct {
@@ -73,7 +74,7 @@ func (g *programInPlaceGen) block(depth int, inLoop bool) {
 // programInPlaceStatements are the kinds of statement, some more than once to draw
 // them more often. Those that nest come last, so that rapid shrinks to a flat
 // function.
-var programInPlaceStatements = []int{0, 0, 1, 1, 2, 3, 4, 5, 6, 6, 9, 7, 7, 8}
+var programInPlaceStatements = []int{0, 0, 1, 1, 2, 3, 4, 5, 6, 6, 10, 9, 7, 7, 8}
 
 func (g *programInPlaceGen) statement(depth int, inLoop bool) {
 	kinds := programInPlaceStatements
@@ -99,6 +100,12 @@ func (g *programInPlaceGen) statement(depth int, inLoop bool) {
 			return
 		}
 		g.line("%s = %s", g.event(), g.origin())
+	case 10:
+		// A return that skips what comes after it, for a deferred
+		// terminator.
+		g.line("if %s {", g.cond())
+		g.line("\treturn")
+		g.line("}")
 	case 9:
 		// An event that gets its context in a branch, and another
 		// variable that holds it only there, and nil or another event
@@ -155,6 +162,12 @@ func inPlaceProgram(name string) *rapid.Generator[string] {
 			g.line("_ = %s", v)
 		}
 		for range rapid.IntRange(1, 6).Draw(t, "top statements") {
+			// A terminator deferred where every path to a return after it
+			// passes it, which is where Prog.silentDeferred reads it as
+			// the analyzer does (outsideDeferred).
+			if rapid.IntRange(0, 2).Draw(t, "defer") == 2 {
+				g.line("defer %s.%s", g.event(), rapid.SampledFrom([]string{"Msg(\"d\")", "Send()"}).Draw(t, "deferred terminator"))
+			}
 			g.statement(0, false)
 		}
 		g.line("%s.Msg(\"end\")", g.event())
@@ -168,10 +181,13 @@ func inPlaceProgram(name string) *rapid.Generator[string] {
 	})
 }
 
-// programInPlaceAnswer is what the Lean model answers for a terminator.
+// programInPlaceAnswer is what the Lean model answers for a terminator. For
+// a deferred one, Silent is Prog.silentDeferred, and AtPoint is the answer
+// where it is deferred, which the analyzer must not give.
 type programInPlaceAnswer struct {
-	Silent bool     `json:"silent"`
-	Met    []string `json:"met"`
+	Silent  bool     `json:"silent"`
+	AtPoint bool     `json:"atPoint"`
+	Met     []string `json:"met"`
 }
 
 // checkProgramsInPlace runs the exporter, the analyzer and the Lean model on sources,
@@ -189,9 +205,15 @@ func checkProgramsInPlace(outer *testing.T, t *rapid.T, sources []string, shapes
 				res.ir.OutsideInPlace, numberedProgram(res.source))
 		}
 		asked = append(asked, res)
+		deferred := []int{}
+		for k, d := range res.ir.TermDeferred {
+			if d {
+				deferred = append(deferred, res.ir.TermCalls[k])
+			}
+		}
 		requests = append(requests, map[string]any{
 			"fn": "inPlace", "ops": res.ir.Ops, "blocks": res.ir.Blocks, "made": res.ir.Made,
-			"terms": res.ir.TermCalls,
+			"terms": res.ir.TermCalls, "deferred": deferred,
 		})
 	}
 	answers := leanmodel.Ask(outer, requests)
@@ -209,6 +231,10 @@ func checkProgramsInPlace(outer *testing.T, t *rapid.T, sources []string, shapes
 				t.Fatalf("line %d: the analyzer is silent: %v, but the Lean model says silent: %v\n%s",
 					line, silent, a.Silent, numberedProgram(res.source))
 			}
+			if res.ir.TermDeferred[k] {
+				deferredShapes(shapes, res.ir, res.ir.TermCalls[k], a)
+				continue
+			}
 			shapes["terminators"]++
 			if a.Silent {
 				shapes["terminator silent"]++
@@ -222,6 +248,38 @@ func checkProgramsInPlace(outer *testing.T, t *rapid.T, sources []string, shapes
 				}
 			}
 		}
+	}
+}
+
+// deferredShapes counts what a deferred terminator, the call id, has: its
+// answer at the returns after it against the one where it is deferred, and
+// whether more than one return is after it, one of which can skip what the
+// others pass.
+func deferredShapes(shapes map[string]int, ir *exportedProgram, id int, a programInPlaceAnswer) {
+	answer := map[bool]string{true: "silent", false: "reported"}
+	shapes["deferred"]++
+	shapes["deferred "+answer[a.Silent]]++
+	if a.Silent != a.AtPoint {
+		shapes["deferred "+answer[a.Silent]+", "+answer[a.AtPoint]+" where it is deferred"]++
+	}
+	from := slices.IndexFunc(ir.Blocks, func(b exportedBlock) bool { return slices.Contains(b.Instrs, id) })
+	seen := map[int]bool{from: true}
+	work, returns := []int{from}, 0
+	for len(work) > 0 {
+		b := work[len(work)-1]
+		work = work[:len(work)-1]
+		if len(ir.Blocks[b].Succs) == 0 {
+			returns++
+		}
+		for _, s := range ir.Blocks[b].Succs {
+			if !seen[s] {
+				seen[s] = true
+				work = append(work, s)
+			}
+		}
+	}
+	if returns > 1 {
+		shapes["deferred "+answer[a.Silent]+", returns after it"]++
 	}
 }
 
@@ -295,6 +353,26 @@ func TestCtxInPlaceAgreesWithLean(t *testing.T) {
 	} {
 		if float64(shapes[name]) < share*float64(terms) {
 			t.Errorf("%d of %d terminators had %s, want at least %.1f%%", shapes[name], terms, name, share*100)
+		}
+	}
+	// A deferred terminator is answered at the returns after it. Where that
+	// answer is not the one where it is deferred, a Ctx call after the defer
+	// decides, or a return that skips one. The shares are of the deferred
+	// terminators, about half of what 100 cases of rapid give.
+	deferred := shapes["deferred"]
+	if float64(deferred) < 0.4*float64(shapes["programs"]) {
+		t.Errorf("%d deferred terminators in %d programs, want at least 40%%", deferred, shapes["programs"])
+	}
+	for name, share := range map[string]float64{
+		"deferred silent":   0.2,
+		"deferred reported": 0.25,
+		"deferred silent, reported where it is deferred": 0.025,
+		"deferred reported, silent where it is deferred": 0.015,
+		"deferred silent, returns after it":              0.02,
+		"deferred reported, returns after it":            0.04,
+	} {
+		if float64(shapes[name]) < share*float64(deferred) {
+			t.Errorf("%d of %d deferred terminators had %s, want at least %.1f%%", shapes[name], deferred, name, share*100)
 		}
 	}
 	for name, share := range map[string]float64{"loop": 0.15, "phi": 0.1, "phi with a nil edge": 0.04} {

@@ -746,7 +746,8 @@ func (q *eventQuery) ctxSetAfterDefer(src eventSource, d *ssa.Defer, set bool) b
 // given the context in scope, or there is none, and set tells that src has
 // context at from. A path that makes src again, in a loop, has another event
 // after, so what src has there holds. A walk reached again while it is in
-// progress, through a loop, adds nothing.
+// progress, through a loop, adds nothing. The walk carries the receiver, so
+// a fresh Ctx call on the Phi it is counts (see eventQuery.freshOnCarried).
 func (q *eventQuery) ctxSetAtReturns(src eventSource, from ssaflow.WalkPoint, set bool, walks map[eventReturnWalk]bool) bool {
 	key := eventReturnWalk{from: from, set: set}
 	if done, ok := walks[key]; ok {
@@ -763,7 +764,7 @@ func (q *eventQuery) ctxSetAtReturns(src eventSource, from ssaflow.WalkPoint, se
 		if instr == def {
 			return end // The event is made again, so a Ctx call after is on another one
 		}
-		if found := q.ctxCallOn(instr, src, nil, false); found != eventCtxNone {
+		if found := q.ctxCallOn(instr, src, q.carriedValue(nil), false); found != eventCtxNone {
 			after := ssaflow.WalkPointAfter(instr, q.ix.positions)
 			if q.ctxSetAtReturns(src, after, found == eventCtxSet, walks) {
 				return ssaflow.WalkStop

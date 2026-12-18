@@ -336,9 +336,9 @@ walk that is silent with it, so the nil edge has a floor there too.
   event parameter (`resolve` refuses a `Parameter`).
 * Memory, closures and func literals next to a `Ctx` call. The exporter
   refuses them.
-* A deferred terminator in a loop, or with memory or closures next to it:
-  the exporter refuses a `defer`, so no differential test holds
-  `Prog.silentDeferred` to `ctxSetAfterDefer` yet (the next section).
+* A deferred terminator in a loop, in a branch, with no return after it, or
+  with memory or closures next to it. The exporter refuses it
+  (`outsideDeferred`, `outsideInPlace`), and the next section says why.
 
 ## The chain statement: a deferred terminator (`Chain.lean`, `internal/chain/event.go`)
 
@@ -353,8 +353,8 @@ walk back from the end of each of those returns.
 
 | Claim | Theorem | Go check |
 | --- | --- | --- |
-| **The chain statement**: when `Prog.silentDeferred` holds, every run that gets to a return after the `defer` logs an event with context, or a nil event | `deferred_sound` | |
-| Checked where it is deferred, the terminator is a false alarm: every return has context | `deferredAtReturns_needed` | "a deferred terminator is checked where it is deferred" (`TestZerolog/deferred`) |
+| **The chain statement**: when `Prog.silentDeferred` holds, every run that gets to a return after the `defer` logs an event with context, or a nil event | `deferred_sound` | `TestCtxInPlaceAgreesWithLean`, both ways |
+| Checked where it is deferred, the terminator is a false alarm: every return has context | `deferredAtReturns_needed` | "a deferred terminator is checked where it is deferred" (`TestZerolog/deferred`), and "... against Chain.lean" (`TestCtxInPlaceAgreesWithLean`) |
 
 `deferred_sound` asks what `inPlace_sound` asks, and that the run gets to a
 return: each call before it returned.
@@ -363,10 +363,31 @@ return: each call before it returned.
 | --- | --- | --- | --- |
 | The run gets to a return | `defer e.Msg("x"); e.Object("k", obj); e.Ctx(ctx)` is silent, and a panic in the marshaler runs `Msg` with no context | `deferred_returns_needed` | The LIMITATION fixtures under `// ===== PANICS =====` in `testdata/src/zerolog/deferred` (the known limitation "Panics") |
 
-No differential test holds `Prog.silentDeferred` to `ctxSetAfterDefer`, which
-walks forward from the `defer`: the exporter of `lean_inplace_test.go`
-refuses a `defer`. The fixtures in `testdata/src/zerolog/deferred` hold the
-programs of the theorems.
+`TestCtxInPlaceAgreesWithLean` holds `ctxSetAfterDefer`, which walks forward
+from the `defer`, to `Prog.silentDeferred`, which walks back from each
+return. Its generator defers terminators with no branch or loop around the
+`defer`, and adds returns in branches. The exporter gives a deferred
+terminator as a call where it is deferred, which reads its receiver there.
+Each shape has a floor, a share of the deferred terminators: silent and
+reported, an answer that is not the one where it is deferred, each way, and
+more than one return after the `defer`.
+
+The test found #427: the walk to the returns did not carry the receiver, so
+a fresh `Ctx` call on a Phi of two events after the `defer` was passed over.
+It is fixed, with the fixture `badDeferredMsgFreshCtxOnPhiAfterDefer`.
+
+| Guard | Control |
+| --- | --- |
+| The walk from the `defer` carries the receiver, so a fresh `Ctx` call on its Phi counts (`event.go:767`) | "the walk to the returns after a defer drops the receiver" |
+
+The exporter refuses the shapes where the two walks need not agree
+(`outsideDeferred`):
+
+| Shape | Why |
+| --- | --- |
+| A `defer` in a loop | Each iteration defers a call of its own, and `deferred_sound` asks for no loop (`Prog.wfPlace`) |
+| A `defer` in a branch, or a return after it that a path reaches without passing it | The model walks back along that path too, so it can report where the analyzer is silent. `deferred_sound` still holds: the model is the coarser one |
+| No return after the `defer` | The model is silent, since no run gets to a return, and the analyzer reports (`badDeferredMsgNeverReturns`) |
 
 ## The trace state (`ZerologLintCtx/State.lean`, `internal/chain/tracing.go`)
 

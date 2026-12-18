@@ -82,6 +82,18 @@ func badDeferredMsgCtxOnOneBranch(ctx context.Context, log zerolog.Logger, cond 
 	}
 }
 
+// The receiver is a Phi of two events, and the fresh Ctx call after the defer
+// runs on whichever it is, as a walk back from a terminator that is not
+// deferred has it (#427).
+func badDeferredMsgFreshCtxOnPhiAfterDefer(ctx context.Context, log zerolog.Logger, cond bool) {
+	e := log.Info().Ctx(ctx)
+	if cond {
+		e = log.Warn().Ctx(ctx)
+	}
+	defer e.Msg("deferred, fresh ctx after defer") // want `zerolog call chain missing .Ctx\(ctx\)`
+	e.Ctx(context.Background())
+}
+
 func goodDeferredChainCtxOnEachBranch(ctx context.Context, other context.Context, log zerolog.Logger, cond bool) {
 	e := log.Info()
 	defer e.Str("k", "v").Msg("deferred chain, ctx on each branch") // OK - .Ctx() runs on every path to the return

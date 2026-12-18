@@ -83,6 +83,8 @@ type exportedProgram struct {
 	// TermCalls are the ids of the calls of the terminators, which are
 	// calls of the catalog in their blocks, and give no value.
 	TermCalls []int `json:"-"`
+	// TermDeferred tells, for each terminator, that a defer runs it.
+	TermDeferred []bool `json:"-"`
 	// OutsideInPlace says why the program is not one that the Lean model of
 	// Ctx in place reads (proof/ZerologLintCtx/InPlace.lean), when it has a
 	// call of Event.Ctx and is not. Empty when it is.
@@ -120,7 +122,7 @@ type exporter struct {
 
 	stores    map[*ssa.Store]int
 	defers    map[*ssa.Defer]int
-	recvLoads map[*ssa.Call]int
+	recvLoads map[ssa.CallInstruction]int
 
 	onces map[*ssa.Parameter]int
 
@@ -151,7 +153,7 @@ var exportAnalyzer = &analysis.Analyzer{
 			e := &exporter{
 				fn: fn, catalog: exportCatalog, fset: pass.Fset,
 				ids: map[ssa.Value]int{}, nilIDs: map[*ssa.Const]int{}, stores: map[*ssa.Store]int{}, defers: map[*ssa.Defer]int{},
-				recvLoads: map[*ssa.Call]int{}, onces: map[*ssa.Parameter]int{},
+				recvLoads: map[ssa.CallInstruction]int{}, onces: map[*ssa.Parameter]int{},
 				offChain: map[ssa.Value]bool{},
 			}
 			return e.export()
@@ -212,7 +214,7 @@ func (e *exporter) export() (*exportedProgram, error) {
 			return nil, err
 		}
 	}
-	prog := &exportedProgram{Terms: []int{}, Made: []int{}, TermCalls: []int{}}
+	prog := &exportedProgram{Terms: []int{}, Made: []int{}, TermCalls: []int{}, TermDeferred: []bool{}}
 	for _, fn := range e.funcs {
 		first := e.firstBlock[fn]
 		for _, b := range fn.Blocks {
@@ -279,6 +281,15 @@ func (e *exporter) outsideInPlace() string {
 		}
 	}
 	for _, b := range e.fn.Blocks {
+		for _, in := range b.Instrs {
+			if _, ok := in.(*ssa.Defer); ok {
+				if why := e.outsideDeferred(b); why != "" {
+					return why
+				}
+			}
+		}
+	}
+	for _, b := range e.fn.Blocks {
 		if !e.inLoop(b) {
 			continue
 		}
@@ -291,6 +302,42 @@ func (e *exporter) outsideInPlace() string {
 				return "an event made in a loop"
 			}
 		}
+	}
+	return ""
+}
+
+// outsideDeferred says why a deferred terminator in b is not one that
+// Prog.silentDeferred reads as the analyzer does: the model walks back from
+// each return after b along every path, and the analyzer walks forward from
+// the defer. The two agree when every path to such a return passes the
+// defer once, which a defer in a loop or in a branch breaks, and when there
+// is such a return. Empty when b is none of those.
+func (e *exporter) outsideDeferred(b *ssa.BasicBlock) string {
+	if e.inLoop(b) {
+		return "a deferred terminator in a loop"
+	}
+	seen := map[*ssa.BasicBlock]bool{b: true}
+	work, returns := []*ssa.BasicBlock{b}, 0
+	for len(work) > 0 {
+		x := work[len(work)-1]
+		work = work[:len(work)-1]
+		switch {
+		case len(x.Succs) > 0:
+		case !b.Dominates(x):
+			return "a deferred terminator that a path to a return after it does not pass"
+		default:
+			returns++
+		}
+		for _, s := range x.Succs {
+			if !seen[s] {
+				seen[s] = true
+				work = append(work, s)
+			}
+		}
+	}
+	if returns == 0 {
+		// The model is silent on no return, and the analyzer reports it.
+		return "a deferred terminator with no return after it"
 	}
 	return ""
 }
@@ -362,37 +409,22 @@ func (e *exporter) emit(prog *exportedProgram, blk *exportedBlock, in ssa.Instru
 			}
 			return e.allowedForeignCall(in)
 		}
-		recv, err := e.receiverOf(in)
-		if err != nil {
-			return err
-		}
-		if load, ok := e.recvLoads[in]; ok {
-			addr, err := e.address(in.Call.Args[0])
-			if err != nil {
-				return err
-			}
-			e.ops[load].Addr = addr
-			blk.Instrs = append(blk.Instrs, load)
-		}
-		id := e.ids[in]
-		if ce.kind == "terminator" {
-			if recv == nil {
-				return fmt.Errorf("%w: terminator without a receiver", errExportUnsupported)
-			}
-			prog.Terms = append(prog.Terms, *recv)
-			prog.TermLines = append(prog.TermLines, e.fset.Position(in.Common().Pos()).Line)
-			prog.TermCalls = append(prog.TermCalls, id)
-		}
-		e.ops[id].Recv = recv
-		e.ops[id].Fresh = e.lastArgIsFreshContext(in)
-		blk.Instrs = append(blk.Instrs, id)
+		return e.emitCatalogCall(prog, blk, in, ce, e.ids[in])
 	case *ssa.MakeClosure:
 		blk.Instrs = append(blk.Instrs, e.ids[in])
 	case *ssa.Defer:
-		if _, ok := e.closureDeferred(in); !ok {
+		if _, ok := e.closureDeferred(in); ok {
+			blk.Instrs = append(blk.Instrs, e.defers[in])
+			return nil
+		}
+		ce, ok, err := e.catalogOf(in)
+		if err != nil {
+			return err
+		}
+		if !ok || ce.kind != "terminator" {
 			return fmt.Errorf("%w: instruction %s", errExportUnsupported, in)
 		}
-		blk.Instrs = append(blk.Instrs, e.defers[in])
+		return e.emitCatalogCall(prog, blk, in, ce, e.defers[in])
 	case *ssa.Go:
 		// A closure started with go escapes, which Prog.escapes says.
 		if mc, ok := in.Call.Value.(*ssa.MakeClosure); !ok || !e.escapes[mc.Fn.(*ssa.Function)] {
@@ -482,6 +514,38 @@ func (e *exporter) emit(prog *exportedProgram, blk *exportedBlock, in ssa.Instru
 	return nil
 }
 
+// emitCatalogCall writes the call of zerolog in, whose op is id, into blk.
+// A deferred terminator is a call where it is deferred, which reads its
+// receiver there, as Prog.silentDeferred has it.
+func (e *exporter) emitCatalogCall(prog *exportedProgram, blk *exportedBlock, in ssa.CallInstruction, ce exportCatalogEntry, id int) error {
+	recv, err := e.receiverOf(in)
+	if err != nil {
+		return err
+	}
+	if load, ok := e.recvLoads[in]; ok {
+		addr, err := e.address(in.Common().Args[0])
+		if err != nil {
+			return err
+		}
+		e.ops[load].Addr = addr
+		blk.Instrs = append(blk.Instrs, load)
+	}
+	if ce.kind == "terminator" {
+		if recv == nil {
+			return fmt.Errorf("%w: terminator without a receiver", errExportUnsupported)
+		}
+		_, deferred := in.(*ssa.Defer)
+		prog.Terms = append(prog.Terms, *recv)
+		prog.TermLines = append(prog.TermLines, e.fset.Position(in.Common().Pos()).Line)
+		prog.TermCalls = append(prog.TermCalls, id)
+		prog.TermDeferred = append(prog.TermDeferred, deferred)
+	}
+	e.ops[id].Recv = recv
+	e.ops[id].Fresh = e.lastArgIsFreshContext(in.Common())
+	blk.Instrs = append(blk.Instrs, id)
+	return nil
+}
+
 func (e *exporter) assign(in ssa.Instruction) error {
 	add := func(v ssa.Value, op string) {
 		e.ids[v] = len(e.ops)
@@ -495,7 +559,15 @@ func (e *exporter) assign(in ssa.Instruction) error {
 		if g, ok := e.closureDeferred(in); ok {
 			e.defers[in] = len(e.ops)
 			e.ops = append(e.ops, exportedOp{Op: "deferFn", ClosureEntry: e.firstBlock[g], Edges: []int{}})
+			return nil
 		}
+		ce, ok, err := e.catalogOf(in)
+		if err != nil || !ok {
+			return err
+		}
+		e.addRecvLoad(in)
+		e.defers[in] = len(e.ops)
+		e.ops = append(e.ops, exportedOp{Op: "call", Entry: ce.index, Edges: []int{}})
 	case *ssa.Call:
 		if g, ok := e.closureCalled(in); ok {
 			e.ids[in] = len(e.ops)
@@ -518,10 +590,7 @@ func (e *exporter) assign(in ssa.Instruction) error {
 		if !ok {
 			return nil
 		}
-		if in.Call.StaticCallee().Signature.Recv() != nil && len(in.Call.Args) > 0 && e.isAddress(in.Call.Args[0]) {
-			e.recvLoads[in] = len(e.ops)
-			e.ops = append(e.ops, exportedOp{Op: "load", Edges: []int{}})
-		}
+		e.addRecvLoad(in)
 		e.ids[in] = len(e.ops)
 		e.ops = append(e.ops, exportedOp{Op: "call", Entry: ce.index, Edges: []int{}})
 	case *ssa.Phi:
@@ -567,6 +636,16 @@ func (e *exporter) assign(in ssa.Instruction) error {
 		add(in, "load")
 	}
 	return nil
+}
+
+// addRecvLoad adds the load of the receiver of a method called on a variable
+// in memory.
+func (e *exporter) addRecvLoad(in ssa.CallInstruction) {
+	c := in.Common()
+	if c.StaticCallee().Signature.Recv() != nil && len(c.Args) > 0 && e.isAddress(c.Args[0]) {
+		e.recvLoads[in] = len(e.ops)
+		e.ops = append(e.ops, exportedOp{Op: "load", Edges: []int{}})
+	}
 }
 
 func (e *exporter) isCapturingClosure(g *ssa.Function) bool {
@@ -736,8 +815,8 @@ func (e *exporter) literalOf(call *ssa.Call) *ssa.Function {
 
 // catalogOf finds the Lean port's entry for a call of zerolog. ok is false
 // for a call of anything else, which is allowed for a few functions only.
-func (e *exporter) catalogOf(call *ssa.Call) (exportCatalogEntry, bool, error) {
-	callee := call.Call.StaticCallee()
+func (e *exporter) catalogOf(call ssa.CallInstruction) (exportCatalogEntry, bool, error) {
+	callee := call.Common().StaticCallee()
 	if callee == nil {
 		return exportCatalogEntry{}, false, fmt.Errorf("%w: dynamic call %s", errExportUnsupported, call)
 	}
@@ -786,8 +865,8 @@ func (e *exporter) allowedForeignCall(call *ssa.Call) error {
 // lastArgIsFreshContext reports whether a call is given context.Background()
 // or TODO(), which a Ctx call must not be given in place of the context in
 // scope.
-func (e *exporter) lastArgIsFreshContext(call *ssa.Call) bool {
-	args := call.Call.Args
+func (e *exporter) lastArgIsFreshContext(call *ssa.CallCommon) bool {
+	args := call.Args
 	if len(args) == 0 {
 		return false
 	}
@@ -804,18 +883,18 @@ func (e *exporter) lastArgIsFreshContext(call *ssa.Call) bool {
 
 // receiverOf is the id of the receiver of a call of a method, and nil for a
 // function.
-func (e *exporter) receiverOf(call *ssa.Call) (*int, error) {
-	callee := call.Call.StaticCallee()
-	if callee.Signature.Recv() == nil {
+func (e *exporter) receiverOf(call ssa.CallInstruction) (*int, error) {
+	c := call.Common()
+	if c.StaticCallee().Signature.Recv() == nil {
 		return nil, nil
 	}
-	if len(call.Call.Args) == 0 {
+	if len(c.Args) == 0 {
 		return nil, fmt.Errorf("%w: method call without a receiver", errExportUnsupported)
 	}
 	if load, ok := e.recvLoads[call]; ok {
 		return &load, nil
 	}
-	id, err := e.resolve(call.Call.Args[0])
+	id, err := e.resolve(c.Args[0])
 	if err != nil {
 		return nil, err
 	}
