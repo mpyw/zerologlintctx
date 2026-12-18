@@ -379,9 +379,11 @@ control "a deferred terminator is checked where it is deferred" internal/chain/e
 control "a deferred terminator is checked where it is deferred, against Chain.lean" internal/chain/event.go \
     's/\t\tif deferred \{\n\t\t\tset = q\.ctxSetAfterDefer/\t\tif deferred \&\& false {\n\t\t\tset = q.ctxSetAfterDefer/' \
     "${inplace[@]}"
+# The generator meets the program of #427 on some seeds only, so its fixture
+# is the check.
 control "the walk to the returns after a defer drops the receiver" internal/chain/event.go \
     's/q\.ctxCallOn\(instr, src, q\.carriedValue\(nil\), false\)/q.ctxCallOn(instr, src, nil, false)/' \
-    "${inplace[@]}"
+    go test -count=1 -run 'TestZerolog/deferred' .
 
 # The library table: zerologapi.go against Zerolog.lean, on zerolog itself.
 control "Logger.Output keeps every source" internal/zerologapi/zerologapi.go \
