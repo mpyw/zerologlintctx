@@ -95,6 +95,8 @@ jobs:
   proof:
     name: ${{ matrix.name }}
     runs-on: ubuntu-latest
+    # A hang must fail the job, not hold the runner for GitHub's six hours.
+    timeout-minutes: 45
     strategy:
       fail-fast: false
       matrix:
@@ -105,9 +107,13 @@ jobs:
           # Go code computes, and say what zerolog's source says.
           - name: Proof
             run: ./proof/verify.sh && go test -tags leanmodel -count=1 ./...
-          # Each seeded bug must make a check fail.
-          - name: Controls
-            run: ./scripts/controls.sh
+          # Each seeded bug must make a check fail. A control on a Lean file
+          # edits it in place, so each shard needs a checkout of its own,
+          # which a job is.
+          - name: Controls 1/2
+            run: ZLC_CONTROLS_SHARD=1/2 ./scripts/controls.sh
+          - name: Controls 2/2
+            run: ZLC_CONTROLS_SHARD=2/2 ./scripts/controls.sh
 
     steps:
       - name: Checkout code
