@@ -232,7 +232,7 @@ func checkProgramsInPlace(outer *testing.T, t *rapid.T, sources []string, shapes
 					line, silent, a.Silent, numberedProgram(res.source))
 			}
 			if res.ir.TermDeferred[k] {
-				deferredShapes(shapes, res.ir, res.ir.TermCalls[k], a)
+				programDeferredShapes(shapes, res.ir, res.ir.TermCalls[k], a)
 				continue
 			}
 			shapes["terminators"]++
@@ -251,11 +251,11 @@ func checkProgramsInPlace(outer *testing.T, t *rapid.T, sources []string, shapes
 	}
 }
 
-// deferredShapes counts what a deferred terminator, the call id, has: its
+// programDeferredShapes counts what a deferred terminator, the call id, has: its
 // answer at the returns after it against the one where it is deferred, and
 // whether more than one return is after it, one of which can skip what the
 // others pass.
-func deferredShapes(shapes map[string]int, ir *exportedProgram, id int, a programInPlaceAnswer) {
+func programDeferredShapes(shapes map[string]int, ir *exportedProgram, id int, a programInPlaceAnswer) {
 	answer := map[bool]string{true: "silent", false: "reported"}
 	shapes["deferred"]++
 	shapes["deferred "+answer[a.Silent]]++

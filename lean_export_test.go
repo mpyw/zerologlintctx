@@ -56,6 +56,7 @@ type exportedOp struct {
 	ClosureEntry int `json:"target"`
 }
 
+//declscope:shared // the program tests read the blocks of what the exporter gives
 type exportedBlock struct {
 	Preds     []int `json:"preds"`
 	Phis      []int `json:"phis"`
