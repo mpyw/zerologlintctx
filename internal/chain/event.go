@@ -103,6 +103,9 @@ type eventStep struct {
 	// Phis the value loaded is taken through, as ssaflow.LoadedRead has them.
 	load    ssa.Instruction
 	through []ssaflow.LoadedEdge
+	// nilable reports that the value can be nil here: it is nil, a Phi with
+	// a nil edge, or a read that can see nil stored.
+	nilable bool
 }
 
 // eventCtxCall is a call of Event.Ctx, and the events it can run on.
@@ -114,6 +117,12 @@ type eventCtxCall struct {
 	fresh bool
 	// recv is the step back from the receiver.
 	recv eventStep
+	// mayNil reports that the receiver can be nil on some run (see
+	// eventIndex.mayNil), when the call writes no event.
+	mayNil bool
+	// memory reports that the receiver is read from memory on the way back
+	// to its events.
+	memory bool
 	// inner is the Ctx call in a func literal that this one runs, for one
 	// made at a call of the func literal (see eventIndex.addClosureCtxCalls).
 	inner *eventCtxCall
@@ -314,9 +323,12 @@ type eventQuery struct {
 	graph *eventRunGraph
 	// calls are the Ctx calls of the function.
 	calls *eventCtxCalls
-	// within holds, for each Ctx call looked at, whether it runs on no event
-	// the receiver cannot be.
-	within map[*eventCtxCall]bool
+	// withinOf holds, for each Ctx call looked at, whether it runs on no
+	// event the receiver cannot be.
+	withinOf map[*eventCtxCall]bool
+	// freshCan holds, for each event asked about, whether a Ctx call given a
+	// fresh context can run on it.
+	freshCan map[eventSource]bool
 	// sources are the events the receiver can be.
 	sources *eventSources
 	// values are the values the receiver is the same event as, back to the
@@ -394,16 +406,17 @@ type eventPath struct {
 // queryOf finds the events that c, the terminator at, can run on.
 func (ix *eventIndex) queryOf(c callee, at ssa.Instruction, hasCtx func(ssa.Value) bool, calls *eventCtxCalls) *eventQuery {
 	q := &eventQuery{
-		ix:     ix,
-		fn:     at.Parent(),
-		hasCtx: hasCtx,
-		at:     at,
-		recv:   ix.calleeStep(c, at),
-		runs:   make(map[eventSource]*eventRuns),
-		calls:  calls,
-		within: make(map[*eventCtxCall]bool),
-		values: make(map[ssa.Value]bool),
-		reads:  make(map[ssaflow.PlaceKey]bool),
+		ix:       ix,
+		fn:       at.Parent(),
+		hasCtx:   hasCtx,
+		at:       at,
+		recv:     ix.calleeStep(c, at),
+		runs:     make(map[eventSource]*eventRuns),
+		calls:    calls,
+		withinOf: make(map[*eventCtxCall]bool),
+		freshCan: make(map[eventSource]bool),
+		values:   make(map[ssa.Value]bool),
+		reads:    make(map[ssaflow.PlaceKey]bool),
 	}
 	q.sources = ix.expand(q.recv, q.values, q.reads)
 	q.picks = ix.picksIn(q.values)
@@ -412,47 +425,68 @@ func (ix *eventIndex) queryOf(c callee, at ssa.Instruction, hasCtx func(ssa.Valu
 	return q
 }
 
-// ctxCallOn tells what instr does to src as a Ctx call:
+// ctxCallOn tells what instr does to src as a Ctx call, on a path that
+// carries carried in place of the receiver there, as eventQuery.carriedValue
+// has it:
 //
-//   - eventCtxSet, for a call given the context in scope that runs on a value
-//     that can be src, and on no event the receiver cannot be. Unless anyRun
-//     is set, the value must also be able to hold the same run of src as the
+//   - eventCtxSet, for a call given the context in scope that runs on src on
+//     every run that gets there (see eventQuery.counts). Unless anyRun is
+//     set, the value must also be able to hold the same run of src as the
 //     receiver.
-//   - eventCtxFresh, for a call given a fresh context that runs on src alone,
-//     and on the same run of src as the receiver, or on carried, a Phi that
-//     a walk back carries in place of the receiver there, as
-//     eventQuery.carriedValue has it (see eventQuery.freshOnCarried). With
-//     anyRun set, none is.
+//   - eventCtxFresh, for a call given a fresh context that can run on src,
+//     on the same run of src as the receiver, or on carried, a Phi (see
+//     eventQuery.onCarried). With anyRun set, none is.
 //
 // Otherwise, it is eventCtxNone.
 func (q *eventQuery) ctxCallOn(instr ssa.Instruction, src eventSource, carried ssa.Value, anyRun bool) eventCtxFound {
 	for _, cc := range q.calls.at[instr] {
 		switch {
 		case cc.fresh:
-			if !anyRun && (q.freshOn(cc, src) || q.freshOnCarried(cc, carried)) {
+			if !anyRun && (q.freshOn(cc, src, carried) || q.onCarried(cc, carried)) {
 				return eventCtxFresh
 			}
-		case q.counts(cc, src) && (anyRun || q.runsOf(src).sameRun(q.ix.ctxRunsOf(cc, src))):
+		case q.counts(cc, src, carried) && (anyRun || q.runsOf(src).sameRun(q.ix.ctxRunsOf(cc, src))):
 			return eventCtxSet
 		}
 	}
 	return eventCtxNone
 }
 
-// freshOn reports whether cc, a Ctx call given a fresh context, runs on src
-// and on no other event, and on the same run of src as the receiver. A call
-// that may run on another event may leave the context of src as it was.
-func (q *eventQuery) freshOn(cc *eventCtxCall, src eventSource) bool {
+// freshOn reports whether cc, a Ctx call given a fresh context, can run on
+// src, on the same run of src as the receiver. A call that can run on
+// another event, or on nil, may replace the context of src or not, so it
+// counts as one that does (#416):
+//
+//	o := logger.Info()
+//	e := o
+//	if cond {
+//	    e = logger.Warn()
+//	}
+//	o.Ctx(ctx)
+//	e.Ctx(context.Background()) // replaces the context of o when cond is false
+//	o.Msg("x")                  // reported
+//
+// A call or a receiver read from memory (see eventQuery.byMemory), or a walk
+// that carries no value in place of the receiver (see
+// eventQuery.ctxSetAfterDefer), keeps to a call on src alone.
+func (q *eventQuery) freshOn(cc *eventCtxCall, src eventSource, carried ssa.Value) bool {
 	q.ix.work++
-	return len(cc.sources.list) == 1 && cc.sources.has(src) &&
+	return cc.sources.has(src) && (len(cc.sources.list) == 1 || carried != nil && !q.byMemory(cc)) &&
 		q.runsOf(src).alwaysSameRun(q.ix.ctxRunsOf(cc, src))
 }
 
-// freshOnCarried reports whether cc, a Ctx call given a fresh context, runs
-// on carried, the value a walk back carries in place of the receiver, as
-// eventQuery.carriedValue has it, and carried is a Phi (see
-// eventIndex.phiOf). Whichever event the Phi is on the path, the call
-// replaces its context:
+// byMemory reports whether cc, or the receiver, is read from memory on the
+// way back to its events. A Ctx call then counts for each event it can run
+// on, and that the receiver can be (see eventQuery.within), and a fresh one
+// only for the event it runs on alone: the "Events stored back" limitation.
+func (q *eventQuery) byMemory(cc *eventCtxCall) bool {
+	return cc.memory || len(q.reads) != 0
+}
+
+// onCarried reports whether cc, a Ctx call, runs on carried, the value a walk
+// back carries in place of the receiver, as eventQuery.carriedValue has it,
+// and carried is a Phi (see eventIndex.phiOf). Whichever event the Phi is on
+// the path, the call sets or replaces its context:
 //
 //	e := logger.Info().Ctx(ctx)
 //	if cond {
@@ -463,13 +497,21 @@ func (q *eventQuery) freshOn(cc *eventCtxCall, src eventSource) bool {
 //
 // A path takes an edge of the Phi at the top of its block, so carries the
 // edge before it, and the Phi there is the one the call runs on.
-func (q *eventQuery) freshOnCarried(cc *eventCtxCall, carried ssa.Value) bool {
+func (q *eventQuery) onCarried(cc *eventCtxCall, carried ssa.Value) bool {
 	phi, ok := q.ix.phiOf(carried)
 	if !ok || len(cc.recv.next) != 1 || cc.recv.read != nil || len(cc.recv.more) != 0 {
 		return false
 	}
 	on, ok := q.ix.phiOf(cc.recv.next[0])
 	return ok && on == phi
+}
+
+// onCarriedPhi reports whether the receiver of cc is the Phi that carried is
+// (see eventQuery.onCarried), that Phi itself, not a value of its chain: a
+// method on the way, such as Event.Discard, may give nil.
+func (q *eventQuery) onCarriedPhi(cc *eventCtxCall, carried ssa.Value) bool {
+	phi, ok := q.ix.phiOf(carried)
+	return ok && len(cc.recv.next) == 1 && cc.recv.read == nil && len(cc.recv.more) == 0 && cc.recv.next[0] == phi
 }
 
 // phiOf returns the Phi of events that v is, back through the methods that
@@ -571,26 +613,52 @@ func (q *eventQuery) runsOf(src eventSource) *eventRuns {
 }
 
 // hasCtxCallOn reports whether some Ctx call of the function given the
-// context in scope runs on src.
+// context in scope runs on src, on a path that carries the receiver.
 func (q *eventQuery) hasCtxCallOn(src eventSource) bool {
+	carried := q.carriedValue(nil)
 	for _, cc := range q.calls.on[src] {
-		if q.counts(cc, src) {
+		if q.counts(cc, src, carried) {
 			return true
 		}
 	}
 	return false
 }
 
-// counts reports whether cc runs on src, and on no event the receiver
-// cannot be. It compares the events of each call once.
-func (q *eventQuery) counts(cc *eventCtxCall, src eventSource) bool {
+// counts reports whether cc, a Ctx call given the context in scope, runs on
+// src on every run that gets to it, on a path that carries carried in place
+// of the receiver there: its receiver is src alone and is never nil, or it
+// is the Phi carried is, which is the event of the path (see
+// eventQuery.onCarriedPhi).
+// A call on a value that can be src, or another event, or nil, may write
+// nothing to src (#416). A call or a receiver read from memory counts when
+// it runs on no event the receiver cannot be (see eventQuery.byMemory):
+//
+//	var e *zerolog.Event
+//	if cond {
+//	    e = o
+//	}
+//	e.Ctx(ctx)              // nil when cond is false
+//	o.Msg("x")              // reported
+func (q *eventQuery) counts(cc *eventCtxCall, src eventSource, carried ssa.Value) bool {
+	q.ix.work++
 	if !cc.sources.has(src) {
 		return false
 	}
-	if len(cc.sources.list) == 1 {
+	switch {
+	case len(cc.sources.list) == 1 && !cc.mayNil:
 		return true // src alone, which may be one a path picks (see eventPath)
+	case q.onCarriedPhi(cc, carried):
+		return true
+	case q.byMemory(cc):
+		return q.within(cc)
 	}
-	within, ok := q.within[cc]
+	return false
+}
+
+// within reports whether cc runs on no event the receiver cannot be. It
+// compares the events of each call once.
+func (q *eventQuery) within(cc *eventCtxCall) bool {
+	within, ok := q.withinOf[cc]
 	if !ok {
 		within = true
 		for _, s := range cc.sources.list {
@@ -600,7 +668,7 @@ func (q *eventQuery) counts(cc *eventCtxCall, src eventSource) bool {
 				break
 			}
 		}
-		q.within[cc] = within
+		q.withinOf[cc] = within
 	}
 	return within
 }
@@ -742,7 +810,7 @@ func (q *eventQuery) freshCtxLastBefore(src eventSource, before ssaflow.WalkPoin
 // reached after a panic, is not looked at, as it has no path from d.
 //
 // The walk carries the receiver while it holds the deferred event, so a fresh
-// Ctx call on its Phi counts (see eventQuery.freshOnCarried and
+// Ctx call on its Phi counts (see eventQuery.onCarried and
 // eventQuery.carriedOn).
 func (q *eventQuery) ctxSetAfterDefer(src eventSource, d *ssa.Defer, set bool) bool {
 	if !set && !q.hasCtxCallOn(src) {
@@ -1084,8 +1152,24 @@ func (q *eventQuery) sourcePicked(b *ssa.BasicBlock, i int, src eventSource, car
 //	    e.Msg("x")          // reported: e2 on the later iterations
 //	    e = e2
 //	}
+//
+// A carried value that is one value, not read from memory, is the event of
+// the Phi it is (see eventIndex.phiOf), and of no other: a Phi of b that an
+// edge of that Phi leads back to gets its value on this run after carried
+// does, in a loop, so its edges say nothing of carried (#423):
+//
+//	e := o
+//	for cond {
+//	    var g *zerolog.Event
+//	    if c1 {
+//	        o.Ctx(ctx)
+//	        g = e
+//	    }
+//	    e.Msg("x")          // reported: phi [o, g], and g is phi [e, nil]
+//	    e = g
+//	}
 func (q *eventQuery) edgeCarries(b *ssa.BasicBlock, i int, src eventSource, carried ssa.Value, fresh bool) bool {
-	values := q.carriedBy(carried).current
+	values := q.phisOf(carried)
 	for _, instr := range b.Instrs {
 		phi, ok := instr.(*ssa.Phi)
 		if !ok {
@@ -1102,9 +1186,37 @@ func (q *eventQuery) edgeCarries(b *ssa.BasicBlock, i int, src eventSource, carr
 	return true
 }
 
+// phisOf returns the values whose Phis decide the edges a path takes while it
+// carries carried, as eventQuery.edgeCarries has them: the Phi carried is, for
+// a carried value that is one value with no read from memory on its way back
+// to its events, and otherwise what eventIndex.currentIn finds.
+func (q *eventQuery) phisOf(carried ssa.Value) map[ssa.Value]bool {
+	v := q.carriedValue(carried)
+	if v == nil || len(q.carriedBy(carried).reads) != 0 {
+		return q.carriedBy(carried).current
+	}
+	if phi, ok := q.ix.phiOf(v); ok {
+		return map[ssa.Value]bool{phi: true}
+	}
+	return nil
+}
+
 // isOther reports whether v, a value the receiver is read through, is another
 // event than src, or has context of its own. A value that leads back to
 // itself, as an update in a loop does, can be any of them.
+//
+// Context of its own counts only when no Ctx call given a fresh context can
+// run on src: one before the edge, on the path, replaces that context (#414):
+//
+//	e1 := e0.Ctx(ctx)       // context of its own
+//	if cond {
+//	    e1.Ctx(context.Background())
+//	    r = e1              // the walk goes on back from here
+//	} else {
+//	    e0.Ctx(ctx)
+//	    r = e0
+//	}
+//	r.Msg("x")              // reported
 //
 // With fresh, for a walk back to a Ctx call given a fresh context, a value
 // whose only source is src is src, even with context of its own: a fresh
@@ -1127,7 +1239,26 @@ func (q *eventQuery) isOther(v ssa.Value, src eventSource, fresh bool) bool {
 			return false
 		}
 	}
-	return (len(sources.list) > 0 && !sources.has(src)) || q.hasCtx(v)
+	return (len(sources.list) > 0 && !sources.has(src)) || q.hasCtx(v) && !q.freshCallCanRunOn(src)
+}
+
+// freshCallCanRunOn reports whether a Ctx call of the function given a fresh
+// context can run on src, which it finds once for each src.
+func (q *eventQuery) freshCallCanRunOn(src eventSource) bool {
+	if !q.calls.fresh {
+		return false
+	}
+	can, ok := q.freshCan[src]
+	if !ok {
+		for _, ccs := range q.calls.at {
+			for _, cc := range ccs {
+				q.ix.work++
+				can = can || cc.fresh && cc.sources.has(src)
+			}
+		}
+		q.freshCan[src] = can
+	}
+	return can
 }
 
 // ctxCallsIn returns the calls of Event.Ctx in fn, with the events each runs
@@ -1166,7 +1297,36 @@ func (ix *eventIndex) ctxCallOf(call *ssa.Call) (*eventCtxCall, bool) {
 	args := call.Call.Args
 	fresh := len(args) > 0 && isFreshContext(args[len(args)-1], ix.positions, ix.closures)
 	recv := ix.calleeStep(c, call)
-	return &eventCtxCall{call: call, sources: ix.expand(recv, make(map[ssa.Value]bool), nil), fresh: fresh, recv: recv}, true
+	reads := make(map[ssaflow.PlaceKey]bool)
+	sources := ix.expand(recv, make(map[ssa.Value]bool), reads)
+	return &eventCtxCall{
+		call: call, sources: sources, fresh: fresh, recv: recv,
+		mayNil: ix.mayNil(recv), memory: len(reads) != 0,
+	}, true
+}
+
+// mayNil reports whether a value with the step start back from it can be nil
+// on some run: a value it is the same event as is nil, a Phi with a nil edge,
+// or a read that can see nil stored (see eventStep.nilable).
+func (ix *eventIndex) mayNil(start eventStep) bool {
+	values := make(map[ssa.Value]bool)
+	var walk func(step eventStep) bool
+	walk = func(step eventStep) bool {
+		ix.work++
+		if step.nilable {
+			return true
+		}
+		for _, next := range step.next {
+			if !values[next] {
+				values[next] = true
+				if walk(ix.stepOf(next)) {
+					return true
+				}
+			}
+		}
+		return slices.ContainsFunc(step.more, walk)
+	}
+	return walk(start)
 }
 
 // addClosureCtxCalls adds to calls the Ctx calls given a context that is not
@@ -1206,7 +1366,12 @@ func (ix *eventIndex) addClosureCtxCalls(calls *eventCtxCalls, mc *ssa.MakeClosu
 			continue
 		}
 		for _, site := range sites {
-			calls.add(site, &eventCtxCall{call: site, sources: ix.sourcesAtRun(cc.sources, mc, site), recv: ix.recvAtRun(cc, mc, site), inner: cc})
+			recv := ix.recvAtRun(cc, mc, site)
+			calls.add(site, &eventCtxCall{
+				call: site, sources: ix.sourcesAtRun(cc.sources, mc, site), recv: recv, inner: cc,
+				// A call in a func literal reads what it captures
+				mayNil: cc.mayNil || ix.mayNil(recv), memory: true,
+			})
 		}
 	}
 }
@@ -1569,7 +1734,7 @@ func (ix *eventIndex) findStep(v ssa.Value) eventStep {
 	switch val := v.(type) {
 	case *ssa.Const:
 		if ssaflow.IsNilConst(val) {
-			return eventStep{} // A nil event logs nothing
+			return eventStep{nilable: true} // A nil event logs nothing
 		}
 	case *ssa.Call:
 		if c, ok := calleeOf(&val.Call, ix.closures); ok && c.Recv != nil && c.returnsSameEvent() {
@@ -1578,7 +1743,9 @@ func (ix *eventIndex) findStep(v ssa.Value) eventStep {
 	case *ssa.Phi:
 		var step eventStep
 		for _, edge := range ssaflow.LiveEdges(val) {
-			if !ssaflow.IsNilConst(edge) {
+			if ssaflow.IsNilConst(edge) {
+				step.nilable = true
+			} else {
 				step.next = append(step.next, edge)
 			}
 		}
@@ -1646,7 +1813,9 @@ func (ix *eventIndex) resolvedStep(sources iter.Seq[ssaflow.Resolved], at ssaflo
 			step.sources = append(step.sources, eventSource{at: unknown})
 		case src.Pointer:
 			step.sources = append(step.sources, eventSource{at: ssaflow.PlaceAt(src.V).Key()})
-		case !ssaflow.IsNilConst(src.V):
+		case ssaflow.IsNilConst(src.V):
+			step.nilable = true
+		default:
 			step.next = append(step.next, src.V)
 		}
 	}

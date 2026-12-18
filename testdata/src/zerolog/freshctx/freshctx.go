@@ -315,9 +315,9 @@ func goodEventCtxBackgroundOnAnotherEvent(ctx context.Context, log zerolog.Logge
 	e.Msg("Background on another event") // OK - e keeps ctx
 }
 
-// A Ctx call that may run on another event may leave the context as it was,
-// so a fresh one only counts when it runs on the event alone.
-func goodEventCtxBackgroundOnEitherEvent(ctx context.Context, log zerolog.Logger, cond bool) {
+// A fresh Ctx call on a value that can be the event replaces its context on
+// the runs where it is that event (#416).
+func badEventCtxBackgroundOnEitherEvent(ctx context.Context, log zerolog.Logger, cond bool) {
 	e := log.Info().Ctx(ctx)
 	other := log.Warn().Ctx(ctx)
 	either := e
@@ -325,7 +325,7 @@ func goodEventCtxBackgroundOnEitherEvent(ctx context.Context, log zerolog.Logger
 		either = other
 	}
 	either.Ctx(context.Background())
-	e.Msg("Background on e or another event") // OK - either may be the other
+	e.Msg("Background on e or another event") // want `zerolog call chain missing .Ctx\(ctx\)`
 }
 
 // A fresh context given to Ctx on a Phi of events replaces the context of

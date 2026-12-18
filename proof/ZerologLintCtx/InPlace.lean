@@ -103,6 +103,25 @@ def Prog.phiOf (p : Prog) (v : Nat) : Option Nat :=
   | some (.phi _) => some o
   | _ => none
 
+/-- The closure of `v` under `next`, as `Prog.closedUnder` checks it. -/
+def Prog.reach (p : Prog) (next : Nat → List Nat) (v : Nat) : List Nat :=
+  closeIter next (p.ops.length + 1) [v]
+
+/-- One step back from `v` that may give nil: the receiver of a method that
+returns it, or each edge of a Phi, nil included. -/
+def Prog.nilNext (p : Prog) (v : Nat) : List Nat :=
+  match p.sameRecv v with
+  | some r => [r]
+  | none =>
+    match p.ops[v]? with
+    | some (.phi edges) => edges
+    | _ => []
+
+/-- `v` may be a nil event on some run: a nil event, or a call that returns
+nil, is one of the values it is back through methods and Phis. -/
+def Prog.mayNil (p : Prog) (v : Nat) : Bool :=
+  (p.reach p.nilNext v).any fun w => p.isNil w || p.givesNil w
+
 /-! ## The calls of `Event.Ctx` -/
 
 /-- The receiver of `x`, and whether its context is fresh, when `x` is a call
@@ -119,6 +138,12 @@ def Prog.ctxCallOf (p : Prog) (x : Nat) : Option (Nat × Bool) :=
 /-- The calls of `Event.Ctx` of the program (`ctxCallsIn`, `event.go:1074`). -/
 def Prog.ctxCalls (p : Prog) : List Nat :=
   (List.range p.ops.length).filter fun x => (p.ctxCallOf x).isSome
+
+/-- The `Ctx` calls of the program given a fresh context, by their receiver,
+or given the context in scope. -/
+def Prog.ctxRecvs (p : Prog) (fresh : Bool) : List Nat :=
+  (List.range p.ops.length).filterMap fun x =>
+    (p.ctxCallOf x).bind fun yf => if yf.2 = fresh then some yf.1 else none
 
 /-- What a walk is for: the receiver `r` of the terminator, the origin `a`,
 and `inChain`, that the chain of the receiver has context of its own, which
@@ -137,21 +162,25 @@ inductive CtxOn where
   | fresh
   deriving DecidableEq, Repr
 
-/-- `counts` (`event.go:582`): a `Ctx` call on `rv` counts for `a` when `rv`
-can be `a`, and is `a` alone or no event the receiver cannot be. -/
-def Prog.counts (p : Prog) (r rv a : Nat) : Bool :=
+/-- `counts` (`event.go`), for a walk that carries `c`: a `Ctx` call on `rv`
+counts for `a` when `rv` can be `a`, and on every run that gets to it is `a`:
+it is `a` alone and never nil, or it is the Phi that `c` is
+(`onCarriedPhi`). A call on a value that can be another event, or nil, may
+write nothing to `a` (#416). With no memory, the analyzer's other case, a call
+or a receiver read from memory (`byMemory`), does not occur. -/
+def Prog.counts (p : Prog) (rv a c : Nat) : Bool :=
   let s := p.sources rv
-  a ∈ s && (s.length == 1 || s.all (· ∈ p.sources r))
+  a ∈ s && ((s == [a] && !p.mayNil rv) || p.phiOf c == some rv)
 
-/-- `ctxCallOn` (`event.go:424`), for a walk that carries `c` at `x`: a `Ctx`
-call given a fresh context replaces the context of `a` when it runs on `a`
-alone (`freshOn`) or on the Phi that the path carries (`freshOnCarried`). One
+/-- `ctxCallOn` (`event.go`), for a walk that carries `c` at `x`: a `Ctx` call
+given a fresh context replaces the context of `a` when it can run on `a`
+(`freshOn`, #416) or runs on the Phi that the path carries (`onCarried`). One
 given the context in scope sets it when it counts. -/
 def Prog.ctxCallOn (p : Prog) (w : WalkFor) (x c : Nat) : CtxOn :=
   match p.ctxCallOf x with
   | some (rv, true) =>
-    if p.sources rv == [w.a] || ((p.phiOf c).isSome && p.phiOf c == p.phiOf rv) then .fresh else .none
-  | some (rv, false) => if p.counts w.r rv w.a then .set else .none
+    if w.a ∈ p.sources rv || ((p.phiOf c).isSome && p.phiOf c == p.phiOf rv) then .fresh else .none
+  | some (rv, false) => if p.counts rv w.a c then .set else .none
   | none => .none
 
 /-! ## The walk back -/
@@ -187,20 +216,27 @@ def Prog.scanDown (p : Prog) (w : WalkFor) (c : Nat) (instrs : List Nat) : Nat �
       | s => s
     | none => p.scanDown w c instrs k
 
-/-- `isOther` (`event.go:1058`): the edge `v` is another event than `a`, or has
+/-- A `Ctx` call given a fresh context can run on `a` (`freshCallCanRunOn`). -/
+def Prog.freshCanRun (p : Prog) (a : Nat) : Bool := (p.ctxRecvs true).any fun y => a ∈ p.sources y
+
+/-- `isOther` (`event.go`): the edge `v` is another event than `a`, or has
 context of its own. A walk with context in the chain takes an edge that can
-only be `a`, or is a Phi that can be `a`, as `a`, with its context replaced. -/
+only be `a`, or is a Phi that can be `a`, as `a`, with its context replaced.
+Context of its own counts only when no fresh `Ctx` call can run on `a`, which
+may have replaced it before the edge (#414). -/
 def Prog.isOther (p : Prog) (w : WalkFor) (v : Nat) : Bool :=
   let s := p.sources v
   if w.inChain && w.a ∈ s && ((p.phiOf v).isSome || s.length == 1) then false
-  else (!s.isEmpty && w.a ∉ s) || w.hasCtx v
+  else (!s.isEmpty && w.a ∉ s) || (w.hasCtx v && !p.freshCanRun w.a)
 
-/-- `edgeCarries` (`event.go:1023`): a path that carries `c` at the top of `b`
-goes on into its `j`th predecessor when no Phi of `b` that `c` is the same
-event as takes there nil, or another event, or one with context of its own. -/
+/-- `edgeCarries` (`event.go`): a path that carries `c` at the top of `b` goes
+on into its `j`th predecessor unless the Phi that `c` is (`phiOf`, `phisOf`)
+is one of `b`, and takes there nil, or another event, or one with context of
+its own. Another Phi that `c` leads back to gets its value after `c` does, in
+a loop, so it says nothing of `c` (#423). -/
 def Prog.edgeCarries (p : Prog) (w : WalkFor) (b : Block) (j c : Nat) : Bool :=
   b.phis.all fun φ =>
-    !(p.evReach c).contains φ ||
+    p.phiOf c != some φ ||
       match p.ops[φ]? with
       | some (.phi edges) =>
         match edges[j]? with

@@ -2,16 +2,19 @@ import ZerologLintCtx.InPlaceSound
 import ZerologLintCtx.Guards
 
 /-!
-# What each hypothesis of `inPlace_sound` costs
+# The programs that #414, #416 and #423 found
 
-For each hypothesis of `inPlace_sound`, and for the programs with a loop that
-`Prog.wfPlace` leaves out, a program on which the analyzer's modeled answer is
-silent, and a run that gets to the terminator and logs an event with no
-context. Each program meets the other hypotheses, so the theorem cannot drop
-the one it breaks. `TestCtxInPlaceAgreesWithLean` holds the analyzer to
-`Prog.silentAt`, so the analyzer is silent on each of these too.
+`inPlace_sound` once asked three things of the events the receiver can be,
+and each had a program here on which the analyzer was silent, and a run that
+gets to the terminator and logs an event with no context. The walk now asks
+them of each `Ctx` call and each Phi edge itself, so the theorem asks nothing
+of the events. Each program stays as a theorem that the analyzer reports it,
+beside the run that shows the report is right. `TestCtxInPlaceAgreesWithLean`
+holds the analyzer to `Prog.silentAt`, so the analyzer reports each of these
+too.
 
-The Go form of each is in the issue the hypothesis names.
+The Go form of each is in the issue it names, and in
+`testdata/src/zerolog/inplace`.
 -/
 
 namespace ZerologLintCtx
@@ -68,7 +71,7 @@ if c {
     e = logger.Info()
 }
 e.Ctx(ctx)              // e is nil when c is false: no context for o
-o.Msg("x")              // silent
+o.Msg("x")              // reported
 ```
 
 Here the event is made before the branch, and the Phi is of it and nil. -/
@@ -76,13 +79,12 @@ def nilPhiProg : Prog where
   ops := [.nilConst, opNew, opOn .logger "Info" 1, .phi [2, 0], opOn .event "Ctx" 3, opOn .event "Msg" 2]
   blocks := [blk [] [] [0, 1, 2] [1, 2], blk [0] [] [] [3], blk [0] [] [] [3], blk [1, 2] [3] [4, 5] []]
 
-/-- **A `Ctx` call that may run on nil does not give the event context.** -/
-theorem inPlace_ctxAlone_needed_nil :
-    nilPhiProg.wfPlace = true ∧ nilPhiProg.termRecv 5 = some 2 ∧ nilPhiProg.silentAt 5 = true ∧
-      (∀ a ∈ nilPhiProg.sources 2, nilPhiProg.hypFreshAlone a = true ∧ nilPhiProg.hypFreshEdge a = true) ∧
+/-- **A `Ctx` call that may run on nil does not count.** -/
+theorem inPlace_ctxOnNil_reported :
+    nilPhiProg.wfPlace = true ∧ nilPhiProg.termRecv 5 = some 2 ∧ nilPhiProg.silentAt 5 = false ∧
       ∃ s g, GReach nilPhiProg s g ∧ nilPhiProg.pointOf 5 = some (s.blk, s.idx) ∧
         ¬ (g.logged 2).ok Sources.all :=
-  ⟨by decide +kernel, rfl, by decide +kernel, by decide +kernel,
+  ⟨by decide +kernel, rfl, by decide +kernel,
     Prog.bad_of_badGhostRun (picks := [0, 0, 0, 1, 0, 0]) (by decide +kernel)⟩
 
 /-- A `Ctx` call on a Phi of two events (#416): it counts for each, but on a
@@ -98,7 +100,7 @@ f := logger.Info()      // the same two events, on the other paths
 if d {
     f = ... Warn
 }
-f.Msg("x")              // silent
+f.Msg("x")              // reported
 ```
 -/
 def twoPhiProg : Prog where
@@ -107,13 +109,12 @@ def twoPhiProg : Prog where
   blocks := [blk [] [] [0, 1, 2] [1, 2], blk [0] [] [] [3], blk [0] [] [] [3], blk [1, 2] [3] [4] [4, 5],
     blk [3] [] [] [6], blk [3] [] [] [6], blk [4, 5] [5] [6] []]
 
-/-- **A `Ctx` call on a Phi of two events gives context to one of them.** -/
-theorem inPlace_ctxAlone_needed_two :
-    twoPhiProg.wfPlace = true ∧ twoPhiProg.termRecv 6 = some 5 ∧ twoPhiProg.silentAt 6 = true ∧
-      (∀ a ∈ twoPhiProg.sources 5, twoPhiProg.hypFreshAlone a = true ∧ twoPhiProg.hypFreshEdge a = true) ∧
+/-- **A `Ctx` call on a Phi of two events counts for neither.** -/
+theorem inPlace_ctxOnTwo_reported :
+    twoPhiProg.wfPlace = true ∧ twoPhiProg.termRecv 6 = some 5 ∧ twoPhiProg.silentAt 6 = false ∧
       ∃ s g, GReach twoPhiProg s g ∧ twoPhiProg.pointOf 6 = some (s.blk, s.idx) ∧
         ¬ (g.logged 5).ok Sources.all :=
-  ⟨by decide +kernel, rfl, by decide +kernel, by decide +kernel,
+  ⟨by decide +kernel, rfl, by decide +kernel,
     Prog.bad_of_badGhostRun (picks := [0, 0, 0, 0, 0, 0, 1, 0]) (by decide +kernel)⟩
 
 /-- A `Ctx` call given a fresh context on a Phi of two events (the mirror of
@@ -128,7 +129,7 @@ if c {
 }
 o.Ctx(ctx)
 e.Ctx(context.Background())   // replaces the context of o when c is false
-o.Msg("x")                    // silent
+o.Msg("x")                    // reported
 ```
 -/
 def freshPhiProg : Prog where
@@ -136,14 +137,13 @@ def freshPhiProg : Prog where
     opOn .event "Ctx" 3 true, opOn .event "Msg" 1]
   blocks := [blk [] [] [0, 1, 2] [1, 2], blk [0] [] [] [3], blk [0] [] [] [3], blk [1, 2] [3] [4, 5, 6] []]
 
-/-- **A fresh `Ctx` call on a Phi of two events may replace the context of
+/-- **A fresh `Ctx` call on a Phi of two events replaces the context of
 either.** -/
-theorem inPlace_freshAlone_needed :
-    freshPhiProg.wfPlace = true ∧ freshPhiProg.termRecv 6 = some 1 ∧ freshPhiProg.silentAt 6 = true ∧
-      (∀ a ∈ freshPhiProg.sources 1, freshPhiProg.hypCtxAlone a = true ∧ freshPhiProg.hypFreshEdge a = true) ∧
+theorem inPlace_freshOnTwo_reported :
+    freshPhiProg.wfPlace = true ∧ freshPhiProg.termRecv 6 = some 1 ∧ freshPhiProg.silentAt 6 = false ∧
       ∃ s g, GReach freshPhiProg s g ∧ freshPhiProg.pointOf 6 = some (s.blk, s.idx) ∧
         ¬ (g.logged 1).ok Sources.all :=
-  ⟨by decide +kernel, rfl, by decide +kernel, by decide +kernel,
+  ⟨by decide +kernel, rfl, by decide +kernel,
     Prog.bad_of_badGhostRun (picks := [0, 0, 0, 0, 0, 0, 0]) (by decide +kernel)⟩
 
 /-! ## #414: a Phi edge with context, and a fresh `Ctx` call -/
@@ -162,7 +162,7 @@ if c {
     o.Ctx(ctx)
     h = o
 }
-h.Msg("x")                       // silent
+h.Msg("x")                       // reported
 ```
 -/
 def freshEdgeProg : Prog where
@@ -170,14 +170,13 @@ def freshEdgeProg : Prog where
     .phi [2, 1], opOn .event "Msg" 5]
   blocks := [blk [] [] [0, 1] [1, 2], blk [0] [] [2, 3] [3], blk [0] [] [4] [3], blk [1, 2] [5] [6] []]
 
-/-- **An edge with context of its own may have lost it to a fresh `Ctx` call
-in place.** -/
-theorem inPlace_freshEdge_needed :
-    freshEdgeProg.wfPlace = true ∧ freshEdgeProg.termRecv 6 = some 5 ∧ freshEdgeProg.silentAt 6 = true ∧
-      (∀ a ∈ freshEdgeProg.sources 5, freshEdgeProg.hypCtxAlone a = true ∧ freshEdgeProg.hypFreshAlone a = true) ∧
+/-- **An edge with context of its own needs no `Ctx` call only when no fresh
+one can run on the event.** -/
+theorem inPlace_freshEdge_reported :
+    freshEdgeProg.wfPlace = true ∧ freshEdgeProg.termRecv 6 = some 5 ∧ freshEdgeProg.silentAt 6 = false ∧
       ∃ s g, GReach freshEdgeProg s g ∧ freshEdgeProg.pointOf 6 = some (s.blk, s.idx) ∧
         ¬ (g.logged 5).ok Sources.all :=
-  ⟨by decide +kernel, rfl, by decide +kernel, by decide +kernel,
+  ⟨by decide +kernel, rfl, by decide +kernel,
     Prog.bad_of_badGhostRun (picks := [0, 0, 0, 0, 0, 0]) (by decide +kernel)⟩
 
 /-! ## #423: a loop -/
@@ -193,7 +192,7 @@ for c {
         o.Ctx(ctx)
         g = e
     }
-    e.Msg("x")          // silent; no context on the first iteration when d is false
+    e.Msg("x")          // reported: no context on the first iteration when d is false
     e = g
 }
 ```
@@ -204,20 +203,19 @@ def loopProg : Prog where
   blocks := [blk [] [] [0, 1, 2] [1], blk [0, 4] [3] [] [2, 5], blk [1] [] [] [3, 4], blk [2] [] [4] [4],
     blk [3, 2] [5] [6] [1], blk [1] [] [] []]
 
-/-- **The walk drops a path around a loop.** The program meets every
-hypothesis and every part of `Prog.wfPlace` but the order of its blocks. -/
-theorem inPlace_loop_needed :
-    loopProg.wf = true ∧ loopProg.termRecv 6 = some 3 ∧ loopProg.silentAt 6 = true ∧
-      (∀ a ∈ loopProg.sources 3, loopProg.inPlaceHyp a = true) ∧
+/-- **The walk keeps a path around a loop.** The edge of a Phi that the
+receiver leads back to through the loop header is not one the path takes. -/
+theorem inPlace_loop_reported :
+    loopProg.wf = true ∧ loopProg.termRecv 6 = some 3 ∧ loopProg.silentAt 6 = false ∧
       ∃ s g, GReach loopProg s g ∧ loopProg.pointOf 6 = some (s.blk, s.idx) ∧
         ¬ (g.logged 3).ok Sources.all :=
-  ⟨by decide +kernel, rfl, by decide +kernel, by decide +kernel,
+  ⟨by decide +kernel, rfl, by decide +kernel,
     Prog.bad_of_badGhostRun (picks := [0, 0, 0, 0, 0, 1]) (by decide +kernel)⟩
 
 /-! ## The theorem says something -/
 
-/-- A program where the trace alone is not silent, the walk is, and every
-hypothesis holds: so `inPlace_sound` is about programs that need the walk.
+/-- A program where the trace alone is not silent, and the walk is: so
+`inPlace_sound` is about programs that need the walk.
 
 ```go
 o := logger.Info()
@@ -235,7 +233,7 @@ def bothPathsProg : Prog where
 
 theorem inPlace_sound_applies :
     bothPathsProg.wfPlace = true ∧ bothPathsProg.termRecv 4 = some 1 ∧ bothPathsProg.verdictAt 1 ≠ .yes ∧
-      bothPathsProg.silentAt 4 = true ∧ ∀ a ∈ bothPathsProg.sources 1, bothPathsProg.inPlaceHyp a = true :=
-  ⟨by decide +kernel, rfl, by decide +kernel, by decide +kernel, by decide +kernel⟩
+      bothPathsProg.silentAt 4 = true :=
+  ⟨by decide +kernel, rfl, by decide +kernel, by decide +kernel⟩
 
 end ZerologLintCtx

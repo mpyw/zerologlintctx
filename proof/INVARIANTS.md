@@ -318,20 +318,27 @@ terminator logs the state of its event, not the snapshot its value holds
 | At a point that the walk gets to with a value whose event is the origin `a`, `a` has context, or the chain has it and no fresh `Ctx` call has run on `a` | `FwdInv`, kept by `GReach.fwd` | |
 | **A silent answer for `Ctx` in place is right**: when `Prog.silentAt` holds for a terminator, every run that gets to it logs an event with context, or a nil event | `inPlace_sound` | `TestCtxInPlaceAgreesWithLean`, both ways |
 | The answer at any point is right for the event there, after every call that ran on it before the point | `inPlace_sound_at` | |
-| The hypotheses do not leave out every program that needs the walk | `inPlace_sound_applies` | |
+| The theorem is about programs that need the walk: one where the trace alone is not silent and the walk is | `inPlace_sound_applies` | |
 
 `inPlace_sound` asks for a program with no loop, each value defined once
-(`Prog.wfPlace`), and three hypotheses on each event the receiver can be
-(`Prog.inPlaceHyp`). For each, `InPlaceCosts.lean` has a program that meets
-the rest, on which the analyzer is silent, and a run that logs an event with
-no context.
+(`Prog.wfPlace`), and nothing of the events the receiver can be. It once
+asked three things of them, each with a program in `InPlaceCosts.lean` on
+which the analyzer was silent and a run logs an event with no context. The
+walk now asks each of `Ctx` calls and Phi edges itself, and each program is a
+theorem that the analyzer reports it, beside that run.
 
-| Hypothesis | Without it | Theorem | Issue |
+| What the walk asks | Before | Theorem | Issue |
 | --- | --- | --- | --- |
-| A `Ctx` call that can run on the event runs on it alone, and never on nil (`hypCtxAlone`) | `var e *Event; if c { e = o }; e.Ctx(ctx); o.Msg("x")` is silent, and a call on a Phi of two events counts for both | `inPlace_ctxAlone_needed_nil`, `inPlace_ctxAlone_needed_two` | #416 |
-| A fresh `Ctx` call that can run on the event runs on it alone (`hypFreshAlone`) | `o.Ctx(ctx); e.Ctx(context.Background()); o.Msg("x")`, with `e` a Phi of `o` and another event, is silent | `inPlace_freshAlone_needed` | #416 |
-| A Phi edge that can be the event and has context of its own has no fresh `Ctx` call on the event (`hypFreshEdge`) | The walk ends the path at the edge, before the fresh call | `inPlace_freshEdge_needed` | #414 |
-| No loop (`Prog.wfPlace`) | A Phi edge from the iteration before drops a path that the receiver does not take | `inPlace_loop_needed` | #423 |
+| A `Ctx` call given the context in scope counts only on the event alone, never nil, or on the Phi the path carries (`counts`) | `var e *Event; if c { e = o }; e.Ctx(ctx); o.Msg("x")` was silent, and a call on a Phi of two events counted for both | `inPlace_ctxOnNil_reported`, `inPlace_ctxOnTwo_reported` | #416 |
+| A fresh `Ctx` call that can run on the event counts (`ctxCallOn`) | `o.Ctx(ctx); e.Ctx(context.Background()); o.Msg("x")`, with `e` a Phi of `o` and another event, was silent | `inPlace_freshOnTwo_reported` | #416 |
+| An edge with context of its own ends a path only when no fresh `Ctx` call can run on the event (`isOther`, `freshCanRun`) | The walk ended the path at the edge, before the fresh call | `inPlace_freshEdge_reported` | #414 |
+| Only the Phi the path carries decides its edges (`edgeCarries`) | A Phi edge from the iteration before dropped a path that the receiver does not take | `inPlace_loop_reported` | #423 |
+
+No loop (`Prog.wfPlace`) stays a hypothesis: the ghost run enters each block
+once, so each value is defined once. No program is known that the analyzer
+gets wrong for want of it. The analyzer keeps the old count for a call or a
+receiver read from memory, which the model has none of: the known limitation
+"Events stored back".
 
 Each guard of the walk has a control. No guard needs a Lean counterexample:
 the differential test reaches each one.
@@ -341,10 +348,16 @@ the differential test reaches each one.
 | Without context in the chain, a path that gets to where the event is made fails the walk (`event.go:670`) | "a path that gets to where the event is made needs no Ctx call" |
 | A fresh `Ctx` call on the event ends the walk (`event.go:663`) | "a Ctx call given a fresh context in place is passed over" |
 | With context in the chain, the walk is skipped only when the function has no fresh `Ctx` call (`event.go:267`) | "a chain that has context keeps it past a fresh Ctx call in place" |
-| A nil Phi edge does not carry the event (`event.go:1034`) | "a nil edge of a Phi carries the event" |
-| An edge of another event does not carry it (`event.go:1066`) | "an edge of another event carries the event" |
-| An edge with context of its own does not carry it (`event.go:1066`) | "an edge with context of its own carries the event" |
-| A `Ctx` call on more than one event counts only when each is one the receiver can be (`event.go:586`) | "a Ctx call in place counts for every event it can run on" |
+| A nil Phi edge does not carry the event (`edgeCarries`) | "a nil edge of a Phi carries the event" |
+| An edge of another event does not carry it (`isOther`) | "an edge of another event carries the event" |
+| An edge with context of its own does not carry it (`isOther`) | "an edge with context of its own carries the event" |
+| ... unless a fresh `Ctx` call can run on the event (`isOther`, #414) | "an edge with context of its own ends a path before a fresh Ctx call" |
+| Only the Phi the path carries decides its edges (`phisOf`, #423) | "a Phi edge counts for every Phi the path can lead back to" |
+| A `Ctx` call counts only on one event (`counts`) | "a Ctx call in place counts for every event it can run on" |
+| ... that is never nil (`counts`, #416) | "a Ctx call in place counts on a value that may be nil" |
+| ... or on the Phi the path carries (`onCarriedPhi`) | "a Ctx call in place on the Phi the path carries does not count" |
+| A call on a Phi of events counts for none of them, unless read from memory (`byMemory`, #416) | "a Ctx call in place on a Phi counts for each event the receiver can be" |
+| A fresh `Ctx` call that can run on the event counts (`freshOn`, #416) | "a fresh Ctx call in place counts only on the event alone" |
 
 `TestCtxInPlaceAgreesWithLean` generates functions with `pgregory.net/rapid`:
 events made once, outside loops, held by aliases and chain calls, some

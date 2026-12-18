@@ -194,7 +194,7 @@ def ZerologLintCtx.Prog.inPlaceMet (p : Prog) (t : Nat) : List String :=
                   match p.ctxCallOn w x c with
                   | .set => some "set"
                   | .fresh =>
-                    if p.sources ((p.ctxCallOf x).map (·.1) |>.getD x) == [a] then some "fresh"
+                    if a ∈ p.sources ((p.ctxCallOf x).map (·.1) |>.getD x) then some "fresh"
                     else some "fresh on the carried Phi"
                   | .none => if x = a then some (if inChain then "origin in a chain with context" else "origin") else none
                 else none
@@ -202,7 +202,7 @@ def ZerologLintCtx.Prog.inPlaceMet (p : Prog) (t : Nat) : List String :=
               if blk.preds.isEmpty then ["entry"] else
               (List.range blk.preds.length).flatMap fun j =>
                 blk.phis.filterMap fun φ =>
-                  if !(p.evReach c).contains φ then none else
+                  if p.phiOf c != some φ then none else
                   match p.ops[φ]? with
                   | some (.phi edges) =>
                     match edges[j]? with
