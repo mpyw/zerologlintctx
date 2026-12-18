@@ -2,12 +2,15 @@ package zerologlintctx_test
 
 import (
 	"fmt"
+	"math"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
 
+	"golang.org/x/tools/go/analysis"
 	"golang.org/x/tools/go/analysis/analysistest"
 
 	"github.com/mpyw/zerologlintctx"
@@ -80,14 +83,36 @@ func TestManyCallsOnOneLogger(t *testing.T) {
 	}
 }
 
-// TestManyClosuresOverUpdatedLogger checks a function with hundreds of
-// closures, called on the spot and deferred, that log with a captured logger
-// updated hundreds of times. Each closure traced the updates of the function
-// again, with a search of the control flow for each store, which took time
-// over cubic in their number (#160): minutes for this function, against well
-// under a second now.
+// TestManyClosuresOverUpdatedLogger checks functions with many closures,
+// called on the spot and deferred, that log with a captured logger updated
+// as many times. Each closure traced the updates of the function again, with
+// a search of the control flow for each store, which took time over cubic in
+// their number (#160): minutes for 800 of each. Four times the closures must
+// take less than 32 times as long: quadratic gives 16, and the check takes
+// 13 to 15 times as long, with -race or not; a Checker for each function, as
+// before #160 was fixed, takes 48 times as long. A limit on the time itself
+// fails on a slow runner alone. The two sizes take turns, and each keeps its
+// least time, so that load from other tests slows both alike.
 func TestManyClosuresOverUpdatedLogger(t *testing.T) {
-	const closures = 800
+	const n = 50
+	checkSmall, checkLarge := analyzerClosuresOverUpdatedLogger(t, n), analyzerClosuresOverUpdatedLogger(t, 4*n)
+	small, large := time.Duration(math.MaxInt64), time.Duration(math.MaxInt64)
+	for range 5 {
+		small = min(small, checkSmall())
+		large = min(large, checkLarge())
+	}
+	t.Logf("%d closures: %v; %d closures: %v", n, small, 4*n, large)
+	if large > 32*small {
+		t.Errorf("checking %d closures takes %v, and %d takes %v: more than quadratic", n, small, 4*n, large)
+	}
+}
+
+// analyzerClosuresOverUpdatedLogger checks a package of n closures over a
+// logger updated n times, and returns a function that checks it again and
+// gives the time the check took. Loading the package is left out of that
+// time.
+func analyzerClosuresOverUpdatedLogger(t *testing.T, n int) func() time.Duration {
+	t.Helper()
 	dir := t.TempDir()
 	if err := os.CopyFS(filepath.Join(dir, "src"), os.DirFS(filepath.Join(analysistest.TestData(), "src"))); err != nil {
 		t.Fatal(err)
@@ -96,7 +121,7 @@ func TestManyClosuresOverUpdatedLogger(t *testing.T) {
 	src.WriteString("package manyclosures\n\nimport (\n\t\"context\"\n\n\t\"github.com/rs/zerolog\"\n)\n\n")
 	for _, kind := range []string{"", "defer "} {
 		fmt.Fprintf(&src, "func f%d(ctx context.Context, l zerolog.Logger, c []bool) {\n\tlc := l.With().Ctx(ctx).Logger()\n", len(kind))
-		for i := range closures {
+		for i := range n {
 			fmt.Fprintf(&src, "\t%sfunc() { lc.Info().Msg(\"x\") }()\n\tif c[%d] {\n\t\tlc = lc.With().Str(\"k\", \"v\").Logger()\n\t}\n", kind, i)
 		}
 		src.WriteString("}\n\n")
@@ -109,14 +134,25 @@ func TestManyClosuresOverUpdatedLogger(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	done := make(chan struct{})
-	go func() {
-		defer close(done)
-		analysistest.Run(t, dir, zerologlintctx.Analyzer, "manyclosures")
-	}()
-	select {
-	case <-done:
-	case <-time.After(30 * time.Second):
-		t.Fatalf("checking %d closures over an updated logger took over 30s", closures)
+	// The analyzer keeps the pass it ran on, to run on it again. The
+	// package has nothing to report, so a run after the first reports
+	// nothing either.
+	var pass *analysis.Pass
+	keep := *zerologlintctx.Analyzer
+	keep.Run = func(p *analysis.Pass) (any, error) {
+		pass = p
+		return zerologlintctx.Analyzer.Run(p)
+	}
+	analysistest.Run(t, dir, &keep, "manyclosures")
+	if pass == nil {
+		t.Fatalf("the analyzer did not run on %d closures", n)
+	}
+	return func() time.Duration {
+		runtime.GC()
+		start := time.Now()
+		if _, err := zerologlintctx.Analyzer.Run(pass); err != nil {
+			t.Fatal(err)
+		}
+		return time.Since(start)
 	}
 }
