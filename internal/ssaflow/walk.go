@@ -1,8 +1,8 @@
 // walk.go walks the paths of the control flow of a function, block by block:
 // backwards to a point with walkBack and walkBackWith, and forwards from one
-// with WalkFwd. The callers decide what each instruction means to a path;
-// the walk only takes each block once and in the same order. It takes only
-// the edges that control can take, which live.go tells.
+// with walkFwd and WalkFwdIn. The callers decide what each instruction means
+// to a path; the walk only takes each block once and in the same order. It
+// takes only the edges that control can take, which live.go tells.
 //
 // store.go walks back from a read to the stores that reach it, and
 // internal/chain walks to and from an Event.Ctx call. Every declaration is
@@ -181,23 +181,42 @@ func walkBackStates[S comparable](
 	return true
 }
 
-// WalkFwd walks every path that leads on from the point from. On each path it
+// walkFwd walks every path that leads on from the point from. On each path it
 // shows visit the instructions from the point, earliest first, then those of
 // each successor, and so on, until visit stops the path. A path ends with the
 // block that has no successors, at a return or a panic.
 //
 // Each block is walked into once from its top, even when it is also where the
-// walk starts. WalkFwd returns false when visit ended the walk.
-func WalkFwd(from WalkPoint, visit walkVisit) bool {
-	queue := []WalkPoint{from}
-	seen := make(map[*ssa.BasicBlock]bool)
+// walk starts. walkFwd returns false when visit ended the walk.
+func walkFwd(from WalkPoint, visit walkVisit) bool {
+	return WalkFwdIn(from, struct{}{}, func(instr ssa.Instruction, _ *struct{}) WalkStep { return visit(instr) }, nil)
+}
+
+// WalkFwdIn is walkFwd with a state on each path, which visit is shown and
+// may change, and which edge, when not nil, carries into each successor: a
+// path that leaves block b for its successor succ goes into succ, whose i-th
+// predecessor b is, in the state edge returns. A block is walked into once in
+// each state.
+func WalkFwdIn[S comparable](
+	from WalkPoint,
+	state S,
+	visit func(ssa.Instruction, *S) WalkStep,
+	edge func(succ *ssa.BasicBlock, i int, s S) S,
+) bool {
+	type entered struct {
+		block *ssa.BasicBlock
+		state S
+	}
+	queue := []WalkFrom[S]{{Point: from, State: state}}
+	seen := make(map[entered]bool)
 	flow := LiveFlowOf(from.block.Parent())
 	for len(queue) > 0 {
 		p := queue[len(queue)-1]
 		queue = queue[:len(queue)-1]
+		b := p.Point.block
 		step := WalkOn
-		for i := p.index; i < len(p.block.Instrs) && step == WalkOn; i++ {
-			step = visit(p.block.Instrs[i])
+		for i := p.Point.index; i < len(b.Instrs) && step == WalkOn; i++ {
+			step = visit(b.Instrs[i], &p.State)
 		}
 		if step == WalkAbort {
 			return false
@@ -205,10 +224,19 @@ func WalkFwd(from WalkPoint, visit walkVisit) bool {
 		if step == WalkStop {
 			continue
 		}
-		for _, succ := range flow.Succs(p.block) {
-			if !seen[succ] {
-				seen[succ] = true
-				queue = append(queue, WalkPoint{succ, 0})
+		for _, succ := range flow.Succs(b) {
+			for i, pred := range succ.Preds {
+				if pred != b {
+					continue
+				}
+				s := p.State
+				if edge != nil {
+					s = edge(succ, i, s)
+				}
+				if e := (entered{succ, s}); !seen[e] {
+					seen[e] = true
+					queue = append(queue, WalkFrom[S]{WalkPoint{succ, 0}, s})
+				}
 			}
 		}
 	}

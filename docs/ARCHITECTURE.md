@@ -275,10 +275,10 @@ progress below its own frame, `yes` or `no`, is kept for good.
 
 `ssaflow`'s `walk.go` walks the paths of a function block by block, from a
 point before an instruction. `walkBack` goes backwards, latest instruction
-first, and `WalkFwd` goes forwards. The caller's visit function tells what each path
-does at an instruction: go on, stop there, or end the whole walk. The walk
-takes each block once, and calls back when a path reaches the entry of the
-function.
+first, and `walkFwd` and `WalkFwdIn` go forwards. The caller's visit
+function tells what each path does at an instruction: go on, stop there, or
+end the whole walk. The walk takes each block once, and calls back when a
+path reaches the entry of the function.
 
 | Walk | Direction | A path stops at | Kept to |
 |------|-----------|-----------------|---------|
@@ -286,7 +286,7 @@ function.
 | `storeWalk.walkDeferred`: stores that reach the returns after a `defer` | Back | The same, or the `defer` | The blocks on a path through the `defer` (`walkThrough`) |
 | `storeWalk.addStoresAfter`: stores after an escape of a variable declared in a loop | Forward | Its declaration on the next iteration | All |
 | `eventQuery.ctxRunsBefore`: an `Event.Ctx` call before a terminator | Back | A `Ctx` call on the event, or a store of another event where it is read | Through a Phi it is read through, the edges that carry the event. Through a Phi of pointers it is loaded through, the edges whose place can hold it |
-| `eventQuery.ctxRunsAfterDefer`: an `Event.Ctx` call after a deferred terminator | Forward | A `Ctx` call on the event | All |
+| `eventQuery.ctxSetAfterDefer`: an `Event.Ctx` call after a deferred terminator | Forward | A return, or where the event is made | All |
 
 `WalkReachable` answers a narrower question: whether a path from a point
 reaches another without running a given instruction. The in-place `Ctx`
@@ -316,7 +316,7 @@ constant, and the block it never runs.
 | Who asks | What it takes |
 |----------|---------------|
 | `walkBackStates`, `matchStoresBeforeBy` | The live predecessors of each block (`LiveFlow.pred`) |
-| `WalkFwd`, `WalkReachable`, `Positions.following`, `runsOnEveryReturn` | The live successors of each block (`LiveFlow.Succs`) |
+| `walkFwd`, `WalkFwdIn`, `WalkReachable`, `Positions.following`, `runsOnEveryReturn` | The live successors of each block (`LiveFlow.Succs`) |
 | Each look at the edges of a Phi, in `ssaflow` and `chain` | The edges from live predecessors (`LiveEdges`, `LiveEdgeValues`) |
 
 Inside a dead block, every edge is still taken. A walk that starts there,
@@ -718,6 +718,12 @@ A deferred terminator runs at each return after the `defer` statement, so
 for one the last `Ctx` call on the source on each path from the `defer` to a
 return decides. A path with none keeps what the source had at the `defer`. A
 path that makes the source again, in a loop, has another event there.
+
+The walk carries the receiver while it holds the deferred event, so that a
+fresh `Ctx` call on its Phi counts (`carriedOn`). A path that runs the Phi
+again, in a loop, goes on without it, unless the edge it takes there still
+holds the deferred event: the receiver, a Phi that took the receiver on the
+path, or the source alone, made once in the function.
 
 #### Events made in a loop
 
