@@ -384,11 +384,46 @@ def Prog.wfClo (p : Prog) : Bool :=
       | _ => true)) &&
   (p.blocks[0]?.all (!·.clo))
 
+/-- The instruction `r` is among those of `blk` from the `j`th up to the `i`th,
+not included. -/
+def Block.makesIn (blk : Block) (r j i : Nat) : Bool := ((blk.instrs.take i).drop j).contains r
+
+def Prog.succsOf (p : Prog) (c : Nat) : List Nat := ((p.blocks[c]?).map (·.succs)).getD []
+
+/-- The block `c` makes the variable `r`. -/
+def Prog.blockMakes (p : Prog) (c r : Nat) : Bool := (p.blocks[c]?).any (·.instrs.contains r)
+
+/-- The block of the point `m` makes the variable `r` after `m`. -/
+def Prog.makesAfter (p : Prog) (m : Nat × Nat) (r : Nat) : Bool :=
+  (p.blocks[m.1]?).any fun blk => blk.makesIn r (m.2 + 1) blk.instrs.length
+
+/-- The blocks that a run enters after the point `m` before it makes the
+variable `r` again, in as many rounds as the program has blocks: a path stops
+at the block that makes it (`WalkFwd` in `addStoresAfter`, `store.go:2745`). -/
+def Prog.fwdBlocks (p : Prog) (m : Nat × Nat) (r : Nat) : List Nat :=
+  closeIter (fun c => if p.blockMakes c r then [] else p.succsOf c) (p.blocks.length + 1)
+    (if p.makesAfter m r then [] else p.succsOf m.1)
+
+/-- The point `(b, i)` can run after the point `m`, on a path that does not
+make the variable `r` again: later in the block of `m`, or in a block that
+`fwdBlocks` has, before `r` there. -/
+def Prog.fwdPt (p : Prog) (m : Nat × Nat) (r b i : Nat) : Bool :=
+  (b == m.1 && decide (m.2 < i) && !(p.blocks[b]?).any (fun blk => blk.makesIn r (m.2 + 1) i)) ||
+    ((p.fwdBlocks m r).contains b && !(p.blocks[b]?).any (fun blk => blk.makesIn r 0 i))
+
+/-- `Prog.fwdBlocks m r` has every block that a block before `r` in it leads
+to. -/
+def Prog.fwdClosed (p : Prog) (m : Nat × Nat) (r : Nat) : Bool :=
+  (p.makesAfter m r || (p.succsOf m.1).all (p.fwdBlocks m r).contains) &&
+    (p.fwdBlocks m r).all fun c => p.blockMakes c r || (p.succsOf c).all (p.fwdBlocks m r).contains
+
 /-- What the closures that escape must be, for the walk of the tracer to find
 what each store after one is made leaves: the blocks that follow where it is
-made are closed under the blocks they lead to (`Prog.followClosed`). -/
+made are closed under the blocks they lead to (`Prog.followClosed`), and so
+are those it reaches before each variable is made again (`Prog.fwdClosed`). -/
 def Prog.wfEsc (p : Prog) : Bool :=
-  (List.range p.blocks.length).all fun e => (p.makeSites e).all fun site => p.followClosed site.1
+  (List.range p.blocks.length).all fun e => (p.makeSites e).all fun site =>
+    p.followClosed site.1 && (List.range p.ops.length).all fun r => p.fwdClosed site r
 
 def Prog.wf (p : Prog) : Bool := p.wfCore && p.wfMem && p.wfClo && p.wfEsc
 
@@ -476,10 +511,21 @@ structure St where
   /-- The `defer` instructions that ran, the latest first: at the return, the
   body of each runs in turn, as Go runs deferred calls. -/
   defers : List Nat := []
-  /-- The closures made, by their `mkClosure` instruction, the latest first.
+  /-- The closures made, by their `mkClosure` instruction, the latest first,
+  each with the instance of each variable that was made last when it was made.
+  A closure captures those: a variable that a loop declares is a new one on
+  each run of the loop, and a closure made on an earlier run reads its own.
   The body of one that escapes may run at any point of the function after it. -/
-  esc : List Nat := []
+  esc : List (Nat × List (Nat × Nat)) := []
+  /-- The instances that the body of a closure that escaped reads, while it
+  runs: the ones it captured. None in the function, and in a body that a call
+  or a `defer` runs, which reads the variables as they are. -/
+  cap : Option (List (Nat × Nat)) := none
   deriving DecidableEq, Repr
+
+/-- The instances that a load reads: the captured ones, in the body of a
+closure that escaped, or else the latest. -/
+def St.einst (s : St) : List (Nat × Nat) := s.cap.getD s.inst
 
 /-- The pointer parameters of a program are there from the start, each in an
 instance of its own. -/
@@ -590,7 +636,7 @@ def Prog.execMem (p : Prog) (x : Nat) (s : St) : List St :=
     | _, _ => []
   | some (.load a) =>
     if p.pointOf x = some (s.blk, s.idx) then
-      match p.evalAddr s.iv s.inst p.ops.length a s.orc with
+      match p.evalAddr s.iv s.einst p.ops.length a s.orc with
       | none => []
       | some (l, orc') =>
         match lastWrite s.mem l with
@@ -632,7 +678,7 @@ def Prog.stepIn (p : Prog) (s : St) : List St :=
         else []
       | some (.mkClosure _) =>
         if p.pointOf x = some (s.blk, s.idx) ∧ s.ret = none then
-          [{ s with idx := s.idx + 1, esc := x :: s.esc }]
+          [{ s with idx := s.idx + 1, esc := (x, s.inst) :: s.esc }]
         else []
       | _ =>
         if (p.ops[x]?).any Op.isMem then
@@ -642,7 +688,7 @@ def Prog.stepIn (p : Prog) (s : St) : List St :=
     | none =>
       if b.succs.isEmpty then
         match s.ret with
-        | some f => [{ s with blk := f.blk, idx := f.idx, prev := f.prev, ret := none }]
+        | some f => [{ s with blk := f.blk, idx := f.idx, prev := f.prev, ret := none, cap := none }]
         | none =>
           match s.defers with
           | x :: rest =>
@@ -658,13 +704,15 @@ def Prog.stepIn (p : Prog) (s : St) : List St :=
           | none => none
 
 /-- The runs of the bodies of the closures made that escape, from a point of
-the function: each comes back to the same point. -/
+the function: each reads the variables it captured, and comes back to the same
+point. -/
 def Prog.escRuns (p : Prog) (s : St) : List St :=
   if s.ret = none then
-    s.esc.filterMap fun (x : Nat) =>
-      match p.ops[x]? with
+    s.esc.filterMap fun (c : Nat × List (Nat × Nat)) =>
+      match p.ops[c.1]? with
       | some (Op.mkClosure e) =>
-        if p.escaping e then some { s with blk := e, idx := 0, prev := s.blk, ret := some ⟨s.blk, s.idx, s.prev⟩ }
+        if p.escaping e then
+          some { s with blk := e, idx := 0, prev := s.blk, ret := some ⟨s.blk, s.idx, s.prev⟩, cap := some c.2 }
         else none
       | _ => none
   else []

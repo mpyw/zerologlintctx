@@ -57,8 +57,8 @@ theorem Prog.recvVal_some {log : Log Val} {y : Nat} {r : Val} (h : recvVal log (
 theorem Prog.escRuns_place (hwf : p.wfPlace = true) (s : St) : p.escRuns s = [] := by
   unfold Prog.escRuns
   split
-  · refine List.filterMap_eq_nil_iff.2 fun x _ => ?_
-    cases hop : p.ops[x]? with
+  · refine List.filterMap_eq_nil_iff.2 fun c _ => ?_
+    cases hop : p.ops[c.1]? with
     | none => rfl
     | some op => rcases p.wfPlace_op hwf hop with h | ⟨_, _, _, h⟩ | ⟨_, h⟩ <;> subst h <;> rfl
   · rfl

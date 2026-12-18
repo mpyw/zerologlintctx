@@ -727,6 +727,31 @@ theorem escFineWorld_fine : escFineWorld.verdictAt 6 = yes ∧ escFineWorld.AllF
   ⟨h, silent_sound escFineWorld (by decide +kernel) h⟩
 
 /-- ```go
+for c {
+    var e *zerolog.Event
+    e = l.Info()
+    e = l.Info().Ctx(ctx)
+    go func() { e.Msg("x") }()
+}
+```
+-/
+def escLoopWorld : Prog where
+  ops := [opNew, .root true, opOn .logger "Info" 0, .store 1 2, opOn .logger "Info" 0, opOn .event "Ctx" 4,
+          .store 1 5, .mkClosure 4, .load 1]
+  blocks := [blk [] [] [0] [1], blk [0, 2] [] [] [2, 3], blk [1] [] [1, 2, 3, 4, 5, 6, 7] [1], blk [1] [] [] [],
+             blk [] [] [8] [] true]
+  escapes := [4]
+
+/-- A closure that escapes reads the variable it captured, and a store after
+the loop makes the variable again is to the variable of the next run of the
+loop (`Prog.leftFwd`): `e = l.Info()` there is not one that the goroutine
+reads. Each goroutine logs with context, as `silent_sound` says of the tracer,
+which is silent. Without the guard, the tracer reports it. -/
+theorem loopStops_needed :
+    ({ Guards.real with loopStops := false }).FalseAlarm escLoopWorld 8 ∧ escLoopWorld.verdictAt 8 = yes :=
+  Guards.falseAlarm_of_silent (by decide +kernel) (by decide +kernel) (by decide +kernel)
+
+/-- ```go
 var e *zerolog.Event
 e = l.Info().Ctx(ctx)
 g := func() { e = l.Info() }

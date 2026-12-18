@@ -14,21 +14,35 @@ import (
 )
 
 var (
-	programClosureStart = regexp.MustCompile(`^\t(g\d+) := func\(\) \{$`)
+	programClosureStart = regexp.MustCompile(`^(\t+)(g\d+) := func\(\) \{$`)
 	programClosureCall  = regexp.MustCompile(`^\t+(g\d+)\(\)$`)
 	programClosureDefer = regexp.MustCompile(`^\t+defer (g\d+)\(\)$`)
 	programClosureGo    = regexp.MustCompile(`^\t+go (g\d+)\(\)$`)
 	programClosurePass  = regexp.MustCompile(`^\t+run\((g\d+)\)$`)
 	programClosureStore = regexp.MustCompile(`^\t+sink = (g\d+)$`)
-	programCapturedRead = regexp.MustCompile(`^\t\t_ = (e\d+)$`)
-	programEventWrite   = regexp.MustCompile(`^\t+(e\d+) = `)
-	programLoggerRead   = regexp.MustCompile(`\bl\d+\.(Info|Warn|Debug)\(\)`)
+	programCapturedRead = regexp.MustCompile(`^(\t+)_ = (e\d+)$`)
+	// An event declared deeper than the body of f is declared in a loop body,
+	// where genProgram declares one for a closure that escapes (loopClosure).
+	programLoopEvent  = regexp.MustCompile(`^\t\t+var (e\d+) \*zerolog\.Event$`)
+	programEventWrite = regexp.MustCompile(`^\t+(e\d+) = `)
+	programLoggerRead = regexp.MustCompile(`\bl\d+\.(Info|Warn|Debug)\(\)`)
 )
 
 type programClosureBody struct {
 	name               string
 	firstLine, endLine int
 	captured           map[string]bool
+}
+
+// capturesLoopEvent reports whether the closure captures an event of
+// loopEvents.
+func (c programClosureBody) capturesLoopEvent(loopEvents map[string]bool) bool {
+	for e := range c.captured {
+		if loopEvents[e] {
+			return true
+		}
+	}
+	return false
 }
 
 func programClosuresOf(lines []string) []programClosureBody {
@@ -38,14 +52,15 @@ func programClosuresOf(lines []string) []programClosureBody {
 		if m == nil {
 			continue
 		}
-		c := programClosureBody{name: m[1], firstLine: i + 1, captured: map[string]bool{}}
+		indent := m[1]
+		c := programClosureBody{name: m[2], firstLine: i + 1, captured: map[string]bool{}}
 		for j := i + 1; j < len(lines); j++ {
-			if lines[j] == "\t}" {
+			if lines[j] == indent+"}" {
 				c.endLine = j
 				break
 			}
-			if r := programCapturedRead.FindStringSubmatch(lines[j]); r != nil {
-				c.captured[r[1]] = true
+			if r := programCapturedRead.FindStringSubmatch(lines[j]); r != nil && r[1] == indent+"\t" {
+				c.captured[r[2]] = true
 			}
 		}
 		out = append(out, c)
@@ -137,7 +152,11 @@ func programClosureShapes(shapes map[string]int, res *programResult) {
 	callsOf := map[string][]int{}
 	defersOf := map[string][]int{}
 	escapes := map[string]bool{}
+	loopEvents := map[string]bool{}
 	for i, l := range lines {
+		if m := programLoopEvent.FindStringSubmatch(l); m != nil {
+			loopEvents[m[1]] = true
+		}
 		if m := programClosureCall.FindStringSubmatch(l); m != nil {
 			callsOf[m[1]] = append(callsOf[m[1]], i)
 		}
@@ -161,6 +180,12 @@ func programClosureShapes(shapes map[string]int, res *programResult) {
 		}
 	}
 	for _, c := range bodies {
+		if escapes[c.name] && c.capturesLoopEvent(loopEvents) {
+			has["closure that escapes captures a variable declared in a loop"] = true
+			if programWritesBefore(lines, c, loopEvents) >= 2 {
+				has["captured loop variable written twice before a closure that escapes is made"] = true
+			}
+		}
 		for i := c.firstLine; i < c.endLine; i++ {
 			if programLoggerRead.MatchString(lines[i]) {
 				has["closure reads a captured logger"] = true
@@ -174,6 +199,9 @@ func programClosureShapes(shapes map[string]int, res *programResult) {
 			has["captured event written after the closure is made"] = true
 			if escapes[c.name] {
 				has["captured event written after a closure that escapes is made"] = true
+				if loopEvents[m[1]] {
+					has["captured loop variable written after a closure that escapes is made"] = true
+				}
 			}
 			if defers := defersOf[c.name]; len(defers) > 0 && i > defers[0] {
 				has["captured event written after a defer"] = true
@@ -195,6 +223,9 @@ func programClosureShapes(shapes map[string]int, res *programResult) {
 			}
 			if escapes[b.name] {
 				shapes["terminator in a closure that escapes, "+v]++
+				if event, _, _ := strings.Cut(text, "."); loopEvents[event] {
+					shapes["terminator on a captured loop variable in a closure that escapes, "+v]++
+				}
 			}
 			if strings.HasPrefix(text, "e") {
 				shapes["terminator on a captured event in a closure, "+v]++
@@ -212,6 +243,21 @@ func programClosureShapes(shapes map[string]int, res *programResult) {
 	for name := range has {
 		shapes[name]++
 	}
+}
+
+// programWritesBefore counts the writes of an event of loopEvents that c
+// captures, from where the event is declared up to the closure.
+func programWritesBefore(lines []string, c programClosureBody, loopEvents map[string]bool) int {
+	writes := 0
+	for i := c.firstLine - 2; i >= 0; i-- {
+		if m := programLoopEvent.FindStringSubmatch(lines[i]); m != nil && c.captured[m[1]] {
+			return writes
+		}
+		if m := programEventWrite.FindStringSubmatch(lines[i]); m != nil && loopEvents[m[1]] && c.captured[m[1]] {
+			writes++
+		}
+	}
+	return writes
 }
 
 // programReturnsSkipping reports whether a return of the function is reached

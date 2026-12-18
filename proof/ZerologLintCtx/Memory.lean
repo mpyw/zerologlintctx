@@ -430,7 +430,7 @@ among what the walk back from the point `(b, i)` finds; or nothing was written
 there, and the zero value is. -/
 def MemAt (p : Prog) (s : St) (b i : Nat) : Prop :=
   ∀ (P : Place) (E : List (List Out)) (l : Loc), P ∈ p.loadPlaces →
-    p.table Guards.real P = some E → P.Denotes s.iv s.inst l →
+    p.table Guards.real P = some E → P.Denotes s.iv s.einst l →
     (∃ c, lastWrite s.mem l = some c ∧ Out.val c.src ∈ p.outAt Guards.real P E b i) ∨
     (lastWrite s.mem l = none ∧ p.zeroOf P ∈ p.outAt Guards.real P E b i)
 
@@ -438,7 +438,7 @@ structure MemInv (p : Prog) (s : St) : Prop where
   cell : MemAt p s s.blk s.idx
 
 theorem MemAt.congr {p : Prog} {s t : St} {b i : Nat} (h : MemAt p s b i) (hm : t.mem = s.mem)
-    (hi : t.inst = s.inst) (hv : t.iv = s.iv) : MemAt p t b i := by
+    (hi : t.einst = s.einst) (hv : t.iv = s.iv) : MemAt p t b i := by
   intro P E l hP hE hD
   rw [hm]
   rw [hv, hi] at hD
@@ -453,6 +453,19 @@ structure MemLog (p : Prog) (s : St) : Prop where
   memFresh : ∀ c ∈ s.mem, c.loc.obj < s.fresh
   instFresh : ∀ ro ∈ s.inst, ro.2 < s.fresh
 
+/-- The instances that the body of a closure that escaped reads: only in a body,
+and each variable in them was made, with a nil event. -/
+structure CapInv (p : Prog) (s : St) : Prop where
+  fn : s.ret = none → s.cap = none
+  roots : ∀ c, s.cap = some c → ∀ r o, instOf c r = some o → p.ops[r]? = some (.root true) →
+    ∃ j : Nat, s.log[j]? = some (r, Val.nil)
+
+theorem CapInv.keep {p : Prog} {s t : St} (h : CapInv p s) (hc : t.cap = s.cap) (hr : t.ret = s.ret)
+    {new : Log Val} (hl : t.log = s.log ++ new) : CapInv p t := by
+  refine ⟨fun h0 => by rw [hc]; exact h.fn (hr ▸ h0), fun c h1 r o h2 h3 => ?_⟩
+  obtain ⟨j, hj⟩ := h.roots c (hc ▸ h1) r o h2 h3
+  exact ⟨j, by rw [hl, List.getElem?_append_left (List.getElem?_eq_some_iff.1 hj).1]; exact hj⟩
+
 /-- What a run keeps, as it goes. A run is in the body of a closure exactly when
 it has a place to come back to, and that is where it was in the function, with
 memory as it is, since a body stores nothing. -/
@@ -461,7 +474,11 @@ structure RunInv (p : Prog) (s : St) : Prop where
   mem : MemInv p s
   log : MemLog p s
   clo : s.ret = none ↔ p.cloOf s.blk = false
-  frame : ∀ f, s.ret = some f → p.cloOf f.blk = false ∧ MemAt p s f.blk f.idx
+  frame : ∀ f, s.ret = some f → p.cloOf f.blk = false ∧ MemAt p { s with cap := none } f.blk f.idx
+  cap : CapInv p s
+
+theorem RunInv.einst {p : Prog} {s : St} (h : RunInv p s) (hret : s.ret = none) : s.einst = s.inst := by
+  simp [St.einst, h.cap.fn hret]
 
 theorem instOf_mem {inst : List (Nat × Nat)} {r o : Nat} (h : instOf inst r = some o) :
     ∃ ro ∈ inst, ro.2 = o := by
@@ -675,7 +692,7 @@ theorem MemLog.of_ext {p : Prog} {s t : St} (h : MemLog p s) (hm : t.mem = s.mem
     exact h.instFresh ro hro
 
 theorem MemInv.congr {p : Prog} {s t : St} (h : MemInv p s) (hm : t.mem = s.mem)
-    (hi : t.inst = s.inst) (hv : t.iv = s.iv)
+    (hi : t.einst = s.einst) (hv : t.iv = s.iv)
     (ho : ∀ P E, p.outAt Guards.real P E t.blk t.idx = p.outAt Guards.real P E s.blk s.idx) :
     MemInv p t := by
   refine ⟨fun P E l hP hE hD => ?_⟩
@@ -687,11 +704,11 @@ theorem MemInv.congr {p : Prog} {s t : St} (h : MemInv p s) (hm : t.mem = s.mem)
 the frame. -/
 theorem RunInv.frame_keep {p : Prog} {s t : St} (h : RunInv p s) (hm : t.mem = s.mem)
     (hi : t.inst = s.inst) (hv : t.iv = s.iv) (hr : t.ret = s.ret) :
-    ∀ f, t.ret = some f → p.cloOf f.blk = false ∧ MemAt p t f.blk f.idx := by
+    ∀ f, t.ret = some f → p.cloOf f.blk = false ∧ MemAt p { t with cap := none } f.blk f.idx := by
   intro f hf
   rw [hr] at hf
   obtain ⟨h1, h2⟩ := h.frame f hf
-  exact ⟨h1, h2.congr hm hi hv⟩
+  exact ⟨h1, h2.congr hm (by simp [St.einst, hi]) hv⟩
 
 theorem Prog.effG_real_skip {p : Prog} {P : Place} {x : Nat} (hx : (p.ops[x]?).any Op.isMem = false) :
     p.effG Guards.real P x = .skip := by
@@ -726,7 +743,7 @@ theorem RunInv.exec {p : Prog} {s : St} (hwf : p.wf = true) (h : RunInv p s) {b 
     RunInv p { s with idx := s.idx + 1, log := log' } := by
   obtain ⟨new, rfl⟩ := Prog.exec_ext hlog
   refine ⟨exec_prov hwf x h.prov hlog, ?_, h.log.of_ext rfl rfl rfl rfl, h.clo,
-    h.frame_keep rfl rfl rfl rfl⟩
+    h.frame_keep rfl rfl rfl rfl, h.cap.keep rfl rfl rfl⟩
   refine h.mem.congr rfl rfl rfl fun P E => ?_
   show p.outAt Guards.real P E s.blk (s.idx + 1) = _
   rw [Prog.outAt_succ hb hi, Prog.effG_real_skip hm]
@@ -741,7 +758,7 @@ theorem RunInv.block {p : Prog} {s : St} (hwf : p.wf = true) (h : RunInv p s) {b
     unfold Prog.cloOf
     simp [hb]
   refine ⟨h.prov.append (phiEntries_fit p bt s.blk s.log), ?_, h.log.of_ext rfl rfl rfl rfl,
-    by rw [hc]; exact h.clo, h.frame_keep rfl rfl rfl rfl⟩
+    by rw [hc]; exact h.clo, h.frame_keep rfl rfl rfl rfl, h.cap.keep rfl rfl rfl⟩
   refine ⟨fun P E l hP hE hD => ?_⟩
   have hs : p.stable Guards.real P E = true := by
     unfold Prog.table at hE
@@ -762,7 +779,8 @@ theorem RunInv.block {p : Prog} {s : St} (hwf : p.wf = true) (h : RunInv p s) {b
 
 theorem RunInv.init {p : Prog} (hwf : p.wf = true) (iv orc : List Nat) : RunInv p (p.initSt iv orc) := by
   obtain ⟨blk, hb, hp⟩ := Prog.wf_entry hwf
-  refine ⟨⟨?_, ?_, ?_, ?_⟩, ⟨fun P E l hP hE hD => ?_⟩, ⟨?_, ?_, ?_, ?_⟩, ?_, ?_⟩
+  refine ⟨⟨?_, ?_, ?_, ?_⟩, ⟨fun P E l hP hE hD => ?_⟩, ⟨?_, ?_, ?_, ?_⟩, ?_, ?_,
+    ⟨fun _ => rfl, fun c hc => by simp [Prog.initSt] at hc⟩⟩
   · intro k; simp [Prog.initSt]
   · intro k; simp [Prog.initSt]
   · intro k; simp [Prog.initSt]
@@ -864,11 +882,11 @@ theorem Prog.outsAt_spec {p : Prog} {x a : Nat} {outs : List Out}
 /-- What a load of a cell that holds `v` owes the graph. -/
 theorem load_fits {p : Prog} {s : St} (hI : RunInv p s) {x a : Nat} {l : Loc} {orc' : List Nat}
     (hop : p.ops[x]? = some (.load a)) (hpt : p.pointOf x = some (s.blk, s.idx))
-    (hev : p.evalAddr s.iv s.inst p.ops.length a s.orc = some (l, orc')) {v : Val}
+    (hev : p.evalAddr s.iv s.einst p.ops.length a s.orc = some (l, orc')) {v : Val}
     (hv : (∃ c, lastWrite s.mem l = some c ∧ v = c.val) ∨
       (lastWrite s.mem l = none ∧ (p.ops[l.root]? = some (.root true) → v = .nil))) :
     p.Fits s.log (x, v) := by
-  obtain ⟨P0, hP0, hD0⟩ := Prog.evalAddr_denotes p s.iv s.inst _ a s.orc l orc' hev
+  obtain ⟨P0, hP0, hD0⟩ := Prog.evalAddr_denotes p s.iv s.einst _ a s.orc l orc' hev
   have hpl : p.place a = some P0 := hP0
   have hLP : P0 ∈ p.loadPlaces := Prog.mem_loadPlaces hop hpl
   refine ⟨?_, ?_, ?_, ?_⟩
@@ -908,7 +926,10 @@ theorem load_fits {p : Prog} {s : St} (hI : RunInv p s) {x a : Nat} {l : Loc} {o
           · rw [hn0] at hc'; cases hc'
           · apply hn'
             rw [hD0.1]; exact hr
-        obtain ⟨j, hj⟩ := hI.log.roots P0.root l.obj hD0.2.1 hr
+        obtain ⟨j, hj⟩ : ∃ j : Nat, s.log[j]? = some (P0.root, Val.nil) := by
+          cases hc : s.cap with
+          | none => exact hI.log.roots P0.root l.obj (by simpa [St.einst, hc] using hD0.2.1) hr
+          | some c => exact hI.cap.roots c hc P0.root l.obj (by simpa [St.einst, hc] using hD0.2.1) hr
         refine ⟨_, List.mem_map.2 ⟨.zero P0.root, ho, rfl⟩, j, (List.getElem?_eq_some_iff.1 hj).1,
           .nil, ?_, ?_⟩
         · simpa [Prog.outNode, owner_nodeId] using hj
@@ -950,7 +971,8 @@ theorem RunInv.root {p : Prog} {s : St} (hwf : p.wf = true) (h : RunInv p s) {b 
     RunInv p { s with log := s.log ++ [(x, .nil)], inst := (x, s.fresh) :: s.inst, fresh := s.fresh + 1, idx := s.idx + 1 } := by
   have hret : s.ret = none :=
     h.clo.2 (Prog.wf_instr_main hwf hb hi (Or.inr (Or.inl hop)))
-  refine ⟨?_, ?_, ?_, h.clo, fun f hf => by simp [hret] at hf⟩
+  have hcap : s.cap = none := h.cap.fn hret
+  refine ⟨?_, ?_, ?_, h.clo, fun f hf => by simp [hret] at hf, ⟨fun _ => hcap, fun c hc => by simp [hcap] at hc⟩⟩
   · refine h.prov.append ?_
     intro e he
     simp only [List.mem_singleton] at he
@@ -972,6 +994,7 @@ theorem RunInv.root {p : Prog} {s : St} (hwf : p.wf = true) (h : RunInv p s) {b 
         (p.effG Guards.real P x).apply (p.outAt Guards.real P E s.blk s.idx) :=
       Prog.outAt_succ hb hi
     show _ ∨ _
+    replace hD : P.Denotes s.iv ((x, s.fresh) :: s.inst) l := by simpa [St.einst, hcap] using hD
     by_cases hr : P.root = x
     · obtain ⟨hlr, hio, hm⟩ := hD
       have hio' : instOf ((x, s.fresh) :: s.inst) P.root = some s.fresh := by rw [hr]; exact instOf_cons_self
@@ -991,7 +1014,8 @@ theorem RunInv.root {p : Prog} {s : St} (hwf : p.wf = true) (h : RunInv p s) {b 
       rw [hout, Prog.effG_real_root_self hop hr, hz, hr]
       simp [Eff.apply]
     · have hio : instOf ((x, s.fresh) :: s.inst) P.root = instOf s.inst P.root := instOf_cons_ne hr
-      have hD' : P.Denotes s.iv s.inst l := ⟨hD.1, hio ▸ hD.2.1, hD.2.2⟩
+      have hD' : P.Denotes s.iv s.einst l := by
+        rw [h.einst hret]; exact ⟨hD.1, hio ▸ hD.2.1, hD.2.2⟩
       rw [hout, Prog.effG_real_root_ne hop hr]
       exact h.mem.cell P E l hP hE hD'
   · refine ⟨?_, ?_, ?_, ?_⟩
@@ -1031,7 +1055,8 @@ theorem RunInv.store {p : Prog} {s : St} (hwf : p.wf = true) (h : RunInv p s) {b
   have hSP : S ∈ p.storePlaces := Prog.mem_storePlaces hop hpl
   have hret : s.ret = none :=
     h.clo.2 (Prog.wf_instr_main hwf hb hi (Or.inl ⟨a, v, hop⟩))
-  refine ⟨h.prov, ?_, ?_, h.clo, fun f hf => by simp [hret] at hf⟩
+  have hcap : s.cap = none := h.cap.fn hret
+  refine ⟨h.prov, ?_, ?_, h.clo, fun f hf => by simp [hret] at hf, ⟨fun _ => hcap, fun c hc => by simp [hcap] at hc⟩⟩
   · refine ⟨fun P E l' hP hE hD => ?_⟩
     have hout : p.outAt Guards.real P E s.blk (s.idx + 1) =
         (p.effG Guards.real P x).apply (p.outAt Guards.real P E s.blk s.idx) :=
@@ -1042,7 +1067,9 @@ theorem RunInv.store {p : Prog} {s : St} (hwf : p.wf = true) (h : RunInv p s) {b
       rw [hop]
       simp only [hpl]
       rfl
-    have hD' : P.Denotes s.iv s.inst l' := hD
+    have hD' : P.Denotes s.iv s.inst l' := by simpa [St.einst, hcap] using hD
+    have hcell : ∀ l', P.Denotes s.iv s.inst l' → _ := fun l' hD'' => h.mem.cell P E l' hP hE (by
+      rw [h.einst hret]; exact hD'')
     show _ ∨ _
     rw [hout, heff]
     by_cases hll : l' = l
@@ -1058,7 +1085,7 @@ theorem RunInv.store {p : Prog} {s : St} (hwf : p.wf = true) (h : RunInv p s) {b
     · have hlw : lastWrite (⟨l, w, v⟩ :: s.mem) l' = lastWrite s.mem l' := by
         simp [lastWrite, Ne.symm hll]
       rw [hlw]
-      have hold := h.mem.cell P E l' hP hE hD'
+      have hold := hcell l' hD'
       cases hc : Place.cover S P with
       | none => exact hold
       | may =>
@@ -1091,12 +1118,12 @@ theorem RunInv.store {p : Prog} {s : St} (hwf : p.wf = true) (h : RunInv p s) {b
 theorem RunInv.load {p : Prog} {s : St} (h : RunInv p s) {b : Block} {x a : Nat}
     (hb : p.blocks[s.blk]? = some b) (hi : b.instrs[s.idx]? = some x)
     (hop : p.ops[x]? = some (.load a)) (hpt : p.pointOf x = some (s.blk, s.idx))
-    {l : Loc} {orc' : List Nat} (hev : p.evalAddr s.iv s.inst p.ops.length a s.orc = some (l, orc'))
+    {l : Loc} {orc' : List Nat} (hev : p.evalAddr s.iv s.einst p.ops.length a s.orc = some (l, orc'))
     {v : Val}
     (hv : (∃ c, lastWrite s.mem l = some c ∧ v = c.val) ∨
       (lastWrite s.mem l = none ∧ (p.ops[l.root]? = some (.root true) → v = .nil))) :
     RunInv p { s with log := s.log ++ [(x, v)], orc := orc', idx := s.idx + 1 } := by
-  refine ⟨?_, ?_, ?_, h.clo, h.frame_keep rfl rfl rfl rfl⟩
+  refine ⟨?_, ?_, ?_, h.clo, h.frame_keep rfl rfl rfl rfl, h.cap.keep rfl rfl rfl⟩
   · refine h.prov.append ?_
     intro e he
     simp only [List.mem_singleton] at he
@@ -1121,7 +1148,9 @@ theorem RunInv.call {p : Prog} {s : St} (hwf : p.wf = true) (h : RunInv p s) {b 
     RunInv p { s with blk := e, idx := 0, prev := s.blk, ret := some ⟨s.blk, s.idx + 1, s.prev⟩ } := by
   obtain ⟨be, hbe, hcl, hpr⟩ := Prog.wf_call hwf hop
   have hnc : p.cloOf s.blk = false := h.clo.1 hret
-  refine ⟨h.prov, ⟨?_⟩, h.log.of_ext rfl rfl rfl (new := []) (by simp), ?_, ?_⟩
+  have hcap : s.cap = none := h.cap.fn hret
+  refine ⟨h.prov, ⟨?_⟩, h.log.of_ext rfl rfl rfl (new := []) (by simp), ?_, ?_,
+    ⟨fun hh => by simp at hh, fun c hc => by simp [hcap] at hc⟩⟩
   · intro P E l hP hE hD
     have carry : ∀ o, o ∈ p.outAt Guards.real P E s.blk s.idx → o ∈ p.outAt Guards.real P E e 0 := by
       intro o ho
@@ -1144,13 +1173,14 @@ theorem RunInv.call {p : Prog} {s : St} (hwf : p.wf = true) (h : RunInv p s) {b 
       · intro a v hh; rw [hop] at hh; cases hh
       · intro hh; rw [hop] at hh; cases hh
     rw [hout, hskip]
-    exact h.mem.cell P E l hP hE hD
+    exact h.mem.cell P E l hP hE (by simpa [St.einst, hcap] using hD)
 
 /-- The body of a closure returns, to where the run was. -/
 theorem RunInv.ret {p : Prog} {s : St} (h : RunInv p s) {f : Frame} (hf : s.ret = some f) :
-    RunInv p { s with blk := f.blk, idx := f.idx, prev := f.prev, ret := none } := by
+    RunInv p { s with blk := f.blk, idx := f.idx, prev := f.prev, ret := none, cap := none } := by
   obtain ⟨hc, hm⟩ := h.frame f hf
-  refine ⟨h.prov, ⟨hm⟩, h.log.of_ext rfl rfl rfl (new := []) (by simp), ?_, fun g hg => by simp at hg⟩
+  refine ⟨h.prov, ⟨hm.congr rfl rfl rfl⟩, h.log.of_ext rfl rfl rfl (new := []) (by simp), ?_,
+    fun g hg => by simp at hg, ⟨fun _ => rfl, fun c hc => by simp at hc⟩⟩
   simp [hc]
 
 end ZerologLintCtx

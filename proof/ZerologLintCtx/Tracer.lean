@@ -98,6 +98,11 @@ structure Guards where
   point that may write the place. When false, only what reaches where it is
   made. -/
   storesAfter : Bool
+  /-- `addStoresAfter`, `store.go:2737`: the stores after a closure that escapes
+  are those that a run reaches from it before the variable is made again. A
+  store after that is to another variable, which a loop declares again, and
+  not the one that the closure captured. When false, every store after it. -/
+  loopStops : Bool
 
 /-- The tracer. -/
 def Guards.real : Guards where
@@ -120,6 +125,7 @@ def Guards.real : Guards where
   deferAtReturns := true
   deferThrough := true
   storesAfter := true
+  loopStops := true
 
 /-! ## Naming the nodes
 
@@ -406,9 +412,8 @@ left (`walkEscape`, `addStoresAfter`, `store.go:1828`, `:2736`). -/
 /-- What the instruction `x` may leave in the place `P`, when it runs after a
 closure that escapes is made: the value of a store that may write it
 (`addStoreAfter`, `store.go:2761`), or the zero value of the variable when it
-is made again. go/ssa makes a variable that a closure captures before the
-closure, so a variable made after it is one declared in a loop, and the
-exporter refuses a read of one in the body (`declaredInLoop`). -/
+is made again. Without `loopStops`, it is what the walk takes after a closure
+that escapes. -/
 def Prog.leftOf (gd : Guards) (p : Prog) (P : Place) (x : Nat) : List Out :=
   match p.ops[x]? with
   | some (.store a v) =>
@@ -434,11 +439,65 @@ def Prog.leftIn (gd : Guards) (p : Prog) (P : Place) (m : Nat × Nat) (b : Nat) 
 def Prog.leftAfter (gd : Guards) (p : Prog) (P : Place) (m : Nat × Nat) : List Out :=
   (List.range p.blocks.length).foldr (fun b acc => Out.union (p.leftIn gd P m b) acc) []
 
+/-- What the store `x` may leave in the place `P` (`addStoreAfter`,
+`store.go:2761`). -/
+def Prog.leftStore (gd : Guards) (p : Prog) (P : Place) (x : Nat) : List Out :=
+  match p.ops[x]? with
+  | some (.store a v) =>
+    match p.place a with
+    | some S => if Place.coverWith gd.ixCover S P = .none then [] else [.val v]
+    | none => []
+  | _ => []
+
+/-- What the stores of the block `b` that run after the point `m`, before the
+variable of `P` is made again, may leave. -/
+def Prog.fwdIn (gd : Guards) (p : Prog) (P : Place) (m : Nat × Nat) (b : Nat) : List Out :=
+  match p.blocks[b]? with
+  | none => []
+  | some blk =>
+    (List.range blk.instrs.length).foldr (fun i acc =>
+      if p.fwdPt m P.root b i then
+        match blk.instrs[i]? with
+        | some x => Out.union (p.leftStore gd P x) acc
+        | none => acc
+      else acc) []
+
+/-- What the stores after the point `m` may leave in `P`, before its variable is
+made again. -/
+def Prog.leftFwd (gd : Guards) (p : Prog) (P : Place) (m : Nat × Nat) : List Out :=
+  (List.range p.blocks.length).foldr (fun b acc => Out.union (p.fwdIn gd P m b) acc) []
+
+/-- `Prog.leftFwd`, with `Prog.fwdBlocks` found once and not at each
+instruction (`Prog.fwdPt`). zlcmodel runs this one (`Prog.leftFwd_eq_once`):
+the table of a program reads `leftFwd` in each round, and finding the blocks
+at each instruction took most of the time of the differential test. -/
+def Prog.leftFwdOnce (gd : Guards) (p : Prog) (P : Place) (m : Nat × Nat) : List Out :=
+  let F := p.fwdBlocks m P.root
+  (List.range p.blocks.length).foldr (fun b acc => Out.union
+    (match p.blocks[b]? with
+      | none => []
+      | some blk =>
+        (List.range blk.instrs.length).foldr (fun i acc =>
+          if (b == m.1 && decide (m.2 < i) && !(p.blocks[b]?).any (fun blk => blk.makesIn P.root (m.2 + 1) i)) ||
+              (F.contains b && !(p.blocks[b]?).any (fun blk => blk.makesIn P.root 0 i)) then
+            match blk.instrs[i]? with
+            | some x => Out.union (p.leftStore gd P x) acc
+            | none => acc
+          else acc) []) acc) []
+
+theorem Prog.leftFwd_eq_once : @Prog.leftFwd = @Prog.leftFwdOnce := by
+  funext gd p P m
+  rfl
+
+attribute [csimp] Prog.leftFwd_eq_once
+
 /-- What a read in the body of a closure made at `m` sees, when it escapes: what
-the walk from `m` finds, and, with `storesAfter`, what is left after `m`. -/
+the walk from `m` finds, and, with `storesAfter`, what the stores after `m`
+left, up to where the variable is made again (`loopStops`). -/
 def Prog.escSite (gd : Guards) (p : Prog) (P : Place) (E : List (List Out)) (m : Nat × Nat) :
     List Out :=
-  Out.union (p.siteOut gd P E m) (if gd.storesAfter then p.leftAfter gd P m else [])
+  Out.union (p.siteOut gd P E m)
+    (if gd.storesAfter then (if gd.loopStops then p.leftFwd gd P m else p.leftAfter gd P m) else [])
 
 /-- What a walk finds at the top of the body of the closure `e`, when it escapes,
 from each place it is made. -/

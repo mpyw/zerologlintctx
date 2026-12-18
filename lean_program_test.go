@@ -246,11 +246,17 @@ func TestProgramAgreesWithLean(t *testing.T) {
 		requireProgramFloors(t, shapes, map[string]int{
 			"programs": 800, "terminators": 5400,
 			"closure started with go": 140, "closure passed to a call": 140, "closure stored": 165,
-			"closure called and deferred":                                 135,
-			"captured event written after a closure that escapes is made": 280,
-			"terminator in a closure that escapes, yes":                   330,
-			"terminator in a closure that escapes, neutral":               205,
-			"terminator in a closure that escapes, no":                    1200,
+			"closure called and deferred":                                                135,
+			"captured event written after a closure that escapes is made":                280,
+			"terminator in a closure that escapes, yes":                                  330,
+			"terminator in a closure that escapes, neutral":                              205,
+			"terminator in a closure that escapes, no":                                   1200,
+			"closure that escapes captures a variable declared in a loop":                180,
+			"captured loop variable written after a closure that escapes is made":        120,
+			"captured loop variable written twice before a closure that escapes is made": 80,
+			"terminator on a captured loop variable in a closure that escapes, yes":      40,
+			"terminator on a captured loop variable in a closure that escapes, neutral":  15,
+			"terminator on a captured loop variable in a closure that escapes, no":       100,
 		})
 	})
 	t.Run("with Ctx calls on events", func(t *testing.T) {

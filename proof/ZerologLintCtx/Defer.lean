@@ -84,9 +84,10 @@ theorem Cells.congr {p : Prog} {s t : St} {P : Place} {outs : List Out} (h : Cel
   rw [hv, hi] at hD
   exact h l hD
 
-theorem MemAt.cells {p : Prog} {s : St} {b i : Nat} (h : MemAt p s b i) {P : Place} {E : List (List Out)}
+theorem MemAt.cells {p : Prog} {s : St} {b i : Nat} (h : MemAt p s b i) (hei : s.einst = s.inst)
+    {P : Place} {E : List (List Out)}
     (hP : P ∈ p.loadPlaces) (hE : p.table Guards.real P = some E) : Cells p s P (p.outAt Guards.real P E b i) :=
-  fun l hD => h P E l hP hE hD
+  fun l hD => h P E l hP hE (by rw [hei]; exact hD)
 
 /-- A variable that is made: what the walk finds past it is what it finds from
 before it, with the walk ending there for the variable itself. -/
@@ -377,7 +378,7 @@ theorem DeferInv.defer {p : Prog} {s : St} (hwf : p.wf = true) (hR : RunInv p s)
       DAt p { s with idx := s.idx + 1, defers := x :: s.defers } s.blk s.idx s.blk (s.idx + 1) := by
     intro y e' hy hpy
     refine ⟨Prog.afterClosed_self (Prog.wf_afterClosed hwf hy hpy), fun P E D hP hE hD => ?_⟩
-    have hc := hR.mem.cell.cells hP hE
+    have hc := hR.mem.cell.cells (hR.einst hret) hP hE
     have heq : p.dOutAt P E D s.blk s.idx s.blk (s.idx + 1) = p.outAt Guards.real P E s.blk (s.idx + 1) := by
       simp [Prog.dOutAt, Prog.outAt, hb, Prog.topOf_main hb hbc]
     rw [heq, Prog.outAt_succ hb hi, hskip, Eff.apply]
@@ -455,8 +456,11 @@ theorem RunInv.pop {p : Prog} {s : St} (hwf : p.wf = true) (h : RunInv p s) (hd 
     unfold Prog.returnsAfter
     refine List.mem_filter.2 ⟨hA.1, ?_⟩
     simp [hb, hs, hbc]
-  refine ⟨⟨h.prov, ⟨?_⟩, h.log.of_ext rfl rfl rfl (new := []) (by simp), ?_, ?_⟩, ?_⟩
+  have hcap : s.cap = none := h.cap.fn hret
+  refine ⟨⟨h.prov, ⟨?_⟩, h.log.of_ext rfl rfl rfl (new := []) (by simp), ?_, ?_,
+    ⟨fun hh => by simp at hh, fun c hc => by simp [hcap] at hc⟩⟩, ?_⟩
   · intro P E l hP hE hD
+    replace hD : P.Denotes s.iv s.inst l := by simpa [St.einst, hcap] using hD
     have hcells : Cells p s P (p.deferOut Guards.real P E (bd, id)) := by
       unfold Prog.deferOut
       have hdt : Guards.real.deferThrough = true := rfl
@@ -476,7 +480,7 @@ theorem RunInv.pop {p : Prog} {s : St} (hwf : p.wf = true) (h : RunInv p s) (hd 
         have hs' : p.stable Guards.real P E = true := by
           unfold Prog.table at hE
           exact Prog.fixTable_stable _ _ _ hE
-        refine (h.mem.cell.cells hP hE).mono fun o ho => ?_
+        refine (h.mem.cell.cells (h.einst hret) hP hE).mono fun o ho => ?_
         exact mem_foldr_union hretb (Prog.outAt_end hs' hb s.idx hlen ho)
     have hin : ∀ o, o ∈ p.deferOut Guards.real P E (bd, id) → o ∈ p.outAt Guards.real P E e 0 := by
       intro o ho
@@ -490,7 +494,7 @@ theorem RunInv.pop {p : Prog} {s : St} (hwf : p.wf = true) (h : RunInv p s) (hd 
   · intro f hf
     simp only [Option.some.injEq] at hf
     subst hf
-    exact ⟨hnc, h.mem.cell.congr rfl rfl rfl⟩
+    exact ⟨hnc, h.mem.cell.congr rfl (by simp [St.einst, hcap]) rfl⟩
   · refine ⟨fun y hy => ?_⟩
     obtain ⟨e', bd', id', hop', hpt', hA'⟩ := hd.defers y (by rw [hdf]; exact List.mem_cons_of_mem _ hy)
     rw [hfs] at hA'
