@@ -348,7 +348,7 @@ They need no hypothesis about the calls before it.
 
 A deferred terminator logs at the end of the run, the event as the whole chain
 of calls on it left it. The analyzer checks it at each return after the
-`defer` (`ctxSetAfterDefer`, `event.go:737`). `Prog.silentDeferred` is the
+`defer` (`ctxSetAfterDefer`, `event.go:739`). `Prog.silentDeferred` is the
 walk back from the end of each of those returns.
 
 | Claim | Theorem | Go check |
@@ -378,7 +378,15 @@ It is fixed, with the fixture `badDeferredMsgFreshCtxOnPhiAfterDefer`.
 
 | Guard | Control |
 | --- | --- |
-| The walk from the `defer` carries the receiver, so a fresh `Ctx` call on its Phi counts (`event.go:767`) | "the walk to the returns after a defer drops the receiver" |
+| The walk from the `defer` carries the receiver, so a fresh `Ctx` call on its Phi counts (`event.go:800`) | "the walk to the returns after a defer drops the receiver" |
+| A path that runs the receiver's Phi again goes on without it, as the Phi holds the event of the next iteration there (`event.go:797`) | "the walk to the returns after a defer carries the receiver past its Phi" |
+
+The second guard acts only for a `defer` in a loop: the Phi's block
+dominates the `defer`, so a path from the `defer` back to the Phi goes
+around a loop. The exporter refuses that shape, so no differential test
+reaches it, and `deferred_sound` does not speak about it. The fixtures
+`goodDeferredMsgFreshCtxOnLoopPhiLaterIteration` and
+`badDeferredMsgFreshCtxOnLoopPhiSameIteration` hold it.
 
 The exporter refuses the shapes where the two walks need not agree
 (`outsideDeferred`):
