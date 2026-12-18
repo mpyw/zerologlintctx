@@ -318,6 +318,8 @@ the differential test reaches each one.
 | An edge of another event does not carry it (`event.go:1066`) | "an edge of another event carries the event" |
 | An edge with context of its own does not carry it (`event.go:1066`) | "an edge with context of its own carries the event" |
 | A `Ctx` call on more than one event counts only when each is one the receiver can be (`event.go:586`) | "a Ctx call in place counts for every event it can run on" |
+| A fresh `Ctx` call on a Phi that is an edge of the Phi the path carries counts, as the two are one event on the path that takes that edge (`event.go:491`, `Prog.feeds`, #431) | "a fresh Ctx call on an edge of the carried Phi is passed over", and "... in the model" |
+| Unless a path from the carried Phi to the call runs the edge's Phi again (`event.go:507`) | "an edge of the carried Phi that runs again still counts" |
 
 `TestCtxInPlaceAgreesWithLean` generates functions with `pgregory.net/rapid`:
 events made once, outside loops, held by aliases and chain calls, some
@@ -348,7 +350,7 @@ They need no hypothesis about the calls before it.
 
 A deferred terminator logs at the end of the run, the event as the whole chain
 of calls on it left it. The analyzer checks it at each return after the
-`defer` (`ctxSetAfterDefer`, `event.go:747`). `Prog.silentDeferred` is the
+`defer` (`ctxSetAfterDefer`, `event.go:783`). `Prog.silentDeferred` is the
 walk back from the end of each of those returns.
 
 | Claim | Theorem | Go check |
@@ -378,11 +380,12 @@ It is fixed, with the fixture `badDeferredMsgFreshCtxOnPhiAfterDefer`.
 
 | Guard | Control |
 | --- | --- |
-| The walk from the `defer` carries the receiver, so a fresh `Ctx` call on its Phi counts (`event.go:763`) | "the walk to the returns after a defer drops the receiver" |
-| A path that runs the receiver's Phi again with another event goes on without it, as the Phi holds the event of the next iteration there (`event.go:831`) | "the walk to the returns after a defer carries the receiver past its Phi" |
-| The Phi run again keeps the deferred event when its edge is a Phi that took the receiver on the path (`event.go:828`) | "the walk to the returns after a defer drops the receiver past a Phi that took it" |
-| Or when its edge is the source alone, made once (`event.go:831`) | "the walk to the returns after a defer drops the receiver at a Phi of its event made once" |
-| An event made in a loop is not taken for the deferred one there (`event.go:843`) | "the walk to the returns after a defer takes an event made in a loop for the deferred one" |
+| The walk from the `defer` carries the receiver, so a fresh `Ctx` call on its Phi counts (`event.go:799`) | "the walk to the returns after a defer drops the receiver" |
+| A path that runs the receiver's Phi again with another event goes on without it, as the Phi holds the event of the next iteration there (`event.go:867`) | "the walk to the returns after a defer carries the receiver past its Phi" |
+| The Phi run again keeps the deferred event when its edge is a Phi that took the receiver on the path (`event.go:864`) | "the walk to the returns after a defer drops the receiver past a Phi that took it" |
+| Or when its edge is the source alone, made once (`event.go:867`) | "the walk to the returns after a defer drops the receiver at a Phi of its event made once" |
+| An event made in a loop is not taken for the deferred one there (`event.go:879`) | "the walk to the returns after a defer takes an event made in a loop for the deferred one" |
+| After the receiver's Phi runs again, a fresh `Ctx` call on an edge of it does not count, as the edge it took there is known (`event.go:799`) | "an edge of the receiver's Phi counts after the Phi runs again" |
 
 Every guard but the first acts only for a `defer` in a loop: the Phi's
 block dominates the `defer`, so a path from the `defer` back to the Phi goes

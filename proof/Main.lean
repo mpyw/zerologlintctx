@@ -195,8 +195,10 @@ def ZerologLintCtx.Prog.inPlaceMet (p : Prog) (t : Nat) : List String :=
                   match p.ctxCallOn w x c with
                   | .set => some "set"
                   | .fresh =>
-                    if p.sources ((p.ctxCallOf x).map (·.1) |>.getD x) == [a] then some "fresh"
-                    else some "fresh on the carried Phi"
+                    let rv := (p.ctxCallOf x).map (·.1) |>.getD x
+                    if p.sources rv == [a] then some "fresh"
+                    else if p.phiOf rv == p.phiOf c then some "fresh on the carried Phi"
+                    else some "fresh on an edge of the carried Phi"
                   | .none => if x = a then some (if inChain then "origin in a chain with context" else "origin") else none
                 else none
             let edges := if p.scanDown w c blk.instrs k != .on then [] else

@@ -143,14 +143,45 @@ def Prog.counts (p : Prog) (r rv a : Nat) : Bool :=
   let s := p.sources rv
   a ∈ s && (s.length == 1 || s.all (· ∈ p.sources r))
 
-/-- `ctxCallOn` (`event.go:424`), for a walk that carries `c` at `x`: a `Ctx`
+/-- The block whose Phis hold `φ`. -/
+def Prog.phiBlock (p : Prog) (φ : Nat) : Option Nat :=
+  (List.range p.blocks.length).find? fun b => (p.blocks[b]?).any (·.phis.contains φ)
+
+/-- The blocks that a path enters after it leaves `b`, up to the first time
+it enters `wall`: `wall` is among them, but the path does not go on from it
+(`ssaflow.WalkReachable`, which avoids the Phi at the top of `wall`). -/
+def Prog.enteredBefore (p : Prog) (b wall : Nat) : List Nat :=
+  closeIter (fun c => if c = wall then [] else ((p.blocks[c]?).map (·.succs)).getD [])
+    (p.blocks.length + 1) (((p.blocks[b]?).map (·.succs)).getD [])
+
+/-- `feeds` (`event.go:499`): the Phi `ψ` is an edge of the Phi `φ`, of
+another block, and no path from `φ` to the instruction `x` runs `ψ` again
+before it runs `φ` again. A run that takes that edge at `φ` has the same event
+in both at `x`. -/
+def Prog.feeds (p : Prog) (ψ φ x : Nat) : Bool :=
+  match p.phiBlock φ, p.phiBlock ψ, p.pointOf x, p.ops[φ]? with
+  | some bφ, some bψ, some (bx, _), some (.phi edges) =>
+    bφ != bψ && edges.any (fun e => p.phiOf e == some ψ) &&
+      !((p.enteredBefore bφ bφ).contains bψ &&
+        (bx == bψ || (bx != bφ && (p.enteredBefore bψ bφ).contains bx)))
+  | _, _, _, _ => false
+
+/-- `freshOnCarried` (`event.go:485`): a fresh `Ctx` call at `x` on `rv` runs
+on the Phi that the path carries, `c`, or on a Phi that is an edge of it
+(`Prog.feeds`, #431). -/
+def Prog.freshOnCarried (p : Prog) (x c rv : Nat) : Bool :=
+  match p.phiOf c, p.phiOf rv with
+  | some φ, some ψ => ψ == φ || p.feeds ψ φ x
+  | _, _ => false
+
+/-- `ctxCallOn` (`event.go:428`), for a walk that carries `c` at `x`: a `Ctx`
 call given a fresh context replaces the context of `a` when it runs on `a`
-alone (`freshOn`) or on the Phi that the path carries (`freshOnCarried`). One
-given the context in scope sets it when it counts. -/
+alone (`freshOn`) or on the Phi that the path carries, or an edge of it
+(`freshOnCarried`). One given the context in scope sets it when it counts. -/
 def Prog.ctxCallOn (p : Prog) (w : WalkFor) (x c : Nat) : CtxOn :=
   match p.ctxCallOf x with
   | some (rv, true) =>
-    if p.sources rv == [w.a] || ((p.phiOf c).isSome && p.phiOf c == p.phiOf rv) then .fresh else .none
+    if p.sources rv == [w.a] || p.freshOnCarried x c rv then .fresh else .none
   | some (rv, false) => if p.counts w.r rv w.a then .set else .none
   | none => .none
 

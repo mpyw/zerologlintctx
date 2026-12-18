@@ -382,10 +382,23 @@ control "a deferred terminator is checked where it is deferred, against Chain.le
 # The generator meets the program of #427 on some seeds only, so its fixture
 # is the check.
 control "the walk to the returns after a defer drops the receiver" internal/chain/event.go \
-    's/q\.ctxCallOn\(instr, src, p\.carried, false\)/q.ctxCallOn(instr, src, nil, false)/' \
+    's/q\.ctxCallOn\(instr, src, p\.carried, !p\.ran, false\)/q.ctxCallOn(instr, src, nil, !p.ran, false)/' \
     go test -count=1 -run 'TestZerolog/deferred' .
 # A defer in a loop, which the generator does not write, so its fixtures are
 # the check (eventQuery.carriedOn).
+# A fresh Ctx call on a Phi that is an edge of the carried one (#431).
+control "a fresh Ctx call on an edge of the carried Phi is passed over" internal/chain/event.go \
+    's/on == phi \|\| fed \&\& q\.ix\.feeds\(on, phi, instr\)/on == phi/' \
+    go test -count=1 -run 'TestZerolog/(deferred|freshctx)' .
+control "an edge of the carried Phi that runs again still counts" internal/chain/event.go \
+    's/runsAgain := ix\.reaches/runsAgain := false \&\& ix.reaches/' \
+    go test -count=1 -run 'TestZerolog/deferred' .
+control "an edge of the receiver's Phi counts after the Phi runs again" internal/chain/event.go \
+    's/q\.ctxCallOn\(instr, src, p\.carried, !p\.ran, false\)/q.ctxCallOn(instr, src, p.carried, true, false)/' \
+    go test -count=1 -run 'TestZerolog/deferred' .
+control --lean "a fresh Ctx call on an edge of the carried Phi is passed over, in the model" proof/ZerologLintCtx/InPlace.lean \
+    's/\| some φ, some ψ => ψ == φ \|\| p\.feeds ψ φ x/| some φ, some ψ => ψ == φ || (false \&\& p.feeds ψ φ x)/' \
+    "${inplace[@]}"
 control "the walk to the returns after a defer carries the receiver past its Phi" internal/chain/event.go \
     's/phi\.Block\(\) == b \&\& !holds/false \&\& !holds/' \
     go test -count=1 -run 'TestZerolog/deferred' .

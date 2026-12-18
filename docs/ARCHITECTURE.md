@@ -671,6 +671,10 @@ the source alone, and on the same run of it (see below), or on the Phi of
 events that the path carries in place of the receiver there. Either of the
 two may be read back from memory, as `(&box{e}).v` is. Whichever event
 that Phi is, the call replaces its context (`eventQuery.freshOnCarried`).
+So does a call on a Phi that is an edge of it, as with `e = f` on a branch
+and the call on `f`: on the path that takes that edge, the two are one
+event. That holds unless a path from the carried Phi to the call runs the
+edge's Phi again, in a loop (`eventIndex.feeds`).
 A store of such a Phi after the call keeps the fresh context, as a store of
 the source alone does, since a path takes each edge of the Phi in turn.
 Any other call that may run on another event may leave the context as it

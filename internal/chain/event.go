@@ -151,11 +151,13 @@ const (
 // terminator to the returns (see eventQuery.ctxSetAfterDefer): whether the
 // event has context there, the receiver while it holds the deferred event
 // there, or else nil, and a Phi that took the receiver on the path, or nil
-// (see eventQuery.carriedOn).
+// (see eventQuery.carriedOn). ran tells that the receiver's Phi ran again on
+// the path, so the edge it took there is known.
 type eventReturnPath struct {
 	set     bool
 	carried ssa.Value
 	via     *ssa.Phi
+	ran     bool
 }
 
 // eventIndex finds the events each value of a chain can be, and keeps what it
@@ -420,16 +422,17 @@ func (ix *eventIndex) queryOf(c callee, at ssa.Instruction, hasCtx func(ssa.Valu
 //     receiver.
 //   - eventCtxFresh, for a call given a fresh context that runs on src alone,
 //     and on the same run of src as the receiver, or on carried, a Phi that
-//     a walk back carries in place of the receiver there, as
-//     eventQuery.carriedValue has it (see eventQuery.freshOnCarried). With
-//     anyRun set, none is.
+//     a walk carries in place of the receiver there, as
+//     eventQuery.carriedValue has it, or on an edge of it (see
+//     eventQuery.freshOnCarried). With anyRun set, none is.
 //
-// Otherwise, it is eventCtxNone.
-func (q *eventQuery) ctxCallOn(instr ssa.Instruction, src eventSource, carried ssa.Value, anyRun bool) eventCtxFound {
+// Otherwise, it is eventCtxNone. fed tells that carried may have taken any
+// edge of its Phi, as for freshOnCarried.
+func (q *eventQuery) ctxCallOn(instr ssa.Instruction, src eventSource, carried ssa.Value, fed, anyRun bool) eventCtxFound {
 	for _, cc := range q.calls.at[instr] {
 		switch {
 		case cc.fresh:
-			if !anyRun && (q.freshOn(cc, src) || q.freshOnCarried(cc, carried)) {
+			if !anyRun && (q.freshOn(cc, src) || q.freshOnCarried(instr, cc, carried, fed)) {
 				return eventCtxFresh
 			}
 		case q.counts(cc, src) && (anyRun || q.runsOf(src).sameRun(q.ix.ctxRunsOf(cc, src))):
@@ -463,13 +466,46 @@ func (q *eventQuery) freshOn(cc *eventCtxCall, src eventSource) bool {
 //
 // A path takes an edge of the Phi at the top of its block, so carries the
 // edge before it, and the Phi there is the one the call runs on.
-func (q *eventQuery) freshOnCarried(cc *eventCtxCall, carried ssa.Value) bool {
+//
+// With fed, carried may have taken any edge of its Phi, as a walk back has
+// it, so a call at instr on a Phi that is an edge of it counts too (see
+// eventIndex.feeds). On the path that takes that edge, the two are the same
+// event (#431):
+//
+//	f := logger.Info().Ctx(ctx)
+//	if a {
+//	    f = logger.Warn().Ctx(ctx)
+//	}
+//	e := logger.Error().Ctx(ctx)
+//	if b {
+//	    e = f
+//	}
+//	f.Ctx(context.Background()) // runs on the event e is, with b
+//	e.Msg("x")                  // reported
+func (q *eventQuery) freshOnCarried(instr ssa.Instruction, cc *eventCtxCall, carried ssa.Value, fed bool) bool {
 	phi, ok := q.ix.phiOf(carried)
 	if !ok || len(cc.recv.next) != 1 || cc.recv.read != nil || len(cc.recv.more) != 0 {
 		return false
 	}
 	on, ok := q.ix.phiOf(cc.recv.next[0])
-	return ok && on == phi
+	return ok && (on == phi || fed && q.ix.feeds(on, phi, instr))
+}
+
+// feeds reports whether edge, a Phi of events, is an edge of phi, and no path
+// from phi to at runs edge again without running phi again. A run that
+// takes that edge at phi then has the same event in both where at runs. Two
+// Phis of one block are left out, as an edge of one is the other as the
+// block was entered, before it ran again.
+func (ix *eventIndex) feeds(edge, phi *ssa.Phi, at ssa.Instruction) bool {
+	ix.work++
+	if edge.Block() == phi.Block() || !slices.ContainsFunc(phi.Edges, func(v ssa.Value) bool {
+		on, ok := ix.phiOf(v)
+		return ok && on == edge
+	}) {
+		return false
+	}
+	runsAgain := ix.reaches(ssaflow.WalkPointAfter(phi, ix.positions), phi)(ssaflow.WalkPointBefore(edge, ix.positions))
+	return !runsAgain || !ix.reaches(ssaflow.WalkPointAfter(edge, ix.positions), phi)(ssaflow.WalkPointBefore(at, ix.positions))
 }
 
 // phiOf returns the Phi of events that v is, back through the methods that
@@ -660,7 +696,7 @@ func (q *eventQuery) ctxRunsBefore(src eventSource, before ssaflow.WalkPoint) bo
 	var latest []ssaflow.WalkFrom[eventPath]
 	visit := func(instr ssa.Instruction, p *eventPath) ssaflow.WalkStep {
 		q.ix.work++
-		switch q.ctxCallOn(instr, p.src, q.carriedValue(p.carried), earlier) {
+		switch q.ctxCallOn(instr, p.src, q.carriedValue(p.carried), true, earlier) {
 		case eventCtxSet:
 			return ssaflow.WalkStop // Ctx runs on this path
 		case eventCtxFresh:
@@ -715,7 +751,7 @@ func (q *eventQuery) freshCtxLastBefore(src eventSource, before ssaflow.WalkPoin
 	def := q.defOf(src)
 	visit := func(instr ssa.Instruction, p *eventPath) ssaflow.WalkStep {
 		q.ix.work++
-		switch q.ctxCallOn(instr, p.src, q.carriedValue(p.carried), false) {
+		switch q.ctxCallOn(instr, p.src, q.carriedValue(p.carried), true, false) {
 		case eventCtxFresh:
 			return ssaflow.WalkAbort
 		case eventCtxSet:
@@ -760,7 +796,7 @@ func (q *eventQuery) ctxSetAfterDefer(src eventSource, d *ssa.Defer, set bool) b
 		if instr == def {
 			return end(p.set) // The event is made again, so a Ctx call after is on another one
 		}
-		if found := q.ctxCallOn(instr, src, p.carried, false); found != eventCtxNone {
+		if found := q.ctxCallOn(instr, src, p.carried, !p.ran, false); found != eventCtxNone {
 			p.set = found == eventCtxSet
 		}
 		if _, ok := instr.(*ssa.Return); ok {
@@ -831,7 +867,7 @@ func (q *eventQuery) carriedOn(b *ssa.BasicBlock, i int, src eventSource, p even
 	if phi.Block() == b && !holds(phi.Edges[i]) && !q.sameEventOn(phi.Edges[i], src) {
 		return eventReturnPath{set: p.set} // The Phi holds another event from here
 	}
-	return eventReturnPath{set: p.set, carried: p.carried, via: via}
+	return eventReturnPath{set: p.set, carried: p.carried, via: via, ran: p.ran || phi.Block() == b}
 }
 
 // sameEventOn reports whether v is src alone, and src is made at most once in

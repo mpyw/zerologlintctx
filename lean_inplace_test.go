@@ -74,7 +74,7 @@ func (g *programInPlaceGen) block(depth int, inLoop bool) {
 // programInPlaceStatements are the kinds of statement, some more than once to draw
 // them more often. Those that nest come last, so that rapid shrinks to a flat
 // function.
-var programInPlaceStatements = []int{0, 0, 1, 1, 2, 3, 4, 5, 6, 6, 10, 9, 7, 7, 8}
+var programInPlaceStatements = []int{0, 0, 1, 1, 2, 3, 4, 5, 6, 6, 10, 9, 11, 7, 7, 8}
 
 func (g *programInPlaceGen) statement(depth int, inLoop bool) {
 	kinds := programInPlaceStatements
@@ -115,6 +115,15 @@ func (g *programInPlaceGen) statement(depth int, inLoop bool) {
 		g.line("\t%s.Ctx(ctx)", v)
 		g.line("\t%s = %s", g.event(), v)
 		g.line("}")
+	case 11:
+		// A Phi that takes another variable on a branch, and a fresh Ctx
+		// call on that variable after it: when the variable is a Phi too,
+		// the call runs on an edge of the first (#431).
+		g.line("if %s {", g.cond())
+		v := g.event()
+		g.line("\t%s = %s", g.event(), v)
+		g.line("}")
+		g.line("%s.Ctx(context.Background())", v)
 	case 7:
 		g.line("if %s {", g.cond())
 		g.indent++
@@ -338,18 +347,19 @@ func TestCtxInPlaceAgreesWithLean(t *testing.T) {
 	// the event at each Phi it passes, so it gets to where the event is made
 	// first: no floor names it.
 	for name, share := range map[string]float64{
-		"terminator silent":                           0.25,
-		"terminator reported":                         0.25,
-		"walk met set":                                0.12,
-		"walk met set, silent":                        0.08,
-		"walk met fresh":                              0.05,
-		"walk met origin":                             0.14,
-		"walk met origin in a chain with context":     0.02,
-		"walk met fresh call in a chain with context": 0.07,
-		"walk met nil edge":                           0.01,
-		"walk met nil edge, silent":                   0.005,
-		"walk met edge of another event":              0.015,
-		"walk met edge with context of its own":       0.01,
+		"terminator silent":                            0.25,
+		"terminator reported":                          0.25,
+		"walk met set":                                 0.12,
+		"walk met set, silent":                         0.08,
+		"walk met fresh":                               0.05,
+		"walk met origin":                              0.14,
+		"walk met origin in a chain with context":      0.02,
+		"walk met fresh call in a chain with context":  0.07,
+		"walk met fresh on an edge of the carried Phi": 0.001,
+		"walk met nil edge":                            0.01,
+		"walk met nil edge, silent":                    0.005,
+		"walk met edge of another event":               0.015,
+		"walk met edge with context of its own":        0.01,
 	} {
 		if float64(shapes[name]) < share*float64(terms) {
 			t.Errorf("%d of %d terminators had %s, want at least %.1f%%", shapes[name], terms, name, share*100)
