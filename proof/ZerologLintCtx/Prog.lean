@@ -103,6 +103,9 @@ inductive Op where
   made: a call whose callee is the closure itself, not a `go` or `defer`
   statement. The body runs, then the run goes on after the call. -/
   | callFn (entry : Nat)
+  /-- A `defer` of the closure whose body starts at the block `entry`, where it
+  is made: the body runs at the return, after the bodies deferred after it. -/
+  | deferFn (entry : Nat)
   deriving DecidableEq, Repr
 
 /-- A basic block: the blocks that lead to it, its Phis, its other
@@ -225,6 +228,41 @@ def Prog.makeSites (p : Prog) (e : Nat) : List (Nat × Nat) :=
     | some (.mkClosure e') => if e' = e then p.pointOf x else none
     | _ => none
 
+/-- Where the closure whose body starts at the block `e` is deferred: each `defer`
+of it, in the order of the ids. -/
+def Prog.deferSites (p : Prog) (e : Nat) : List (Nat × Nat) :=
+  (List.range p.ops.length).filterMap fun (x : Nat) =>
+    match p.ops[x]? with
+    | some (.deferFn e') => if e' = e then p.pointOf x else none
+    | _ => none
+
+/-- `l` with each of `xs` that it has not got added at its end. -/
+def addNew (l xs : List Nat) : List Nat :=
+  xs.foldl (fun acc x => if x ∈ acc then acc else acc ++ [x]) l
+
+/-- `f` rounds of adding to `l` the steps `next` takes from what it holds,
+until a round adds nothing. -/
+def closeIter (next : Nat → List Nat) : Nat → List Nat → List Nat
+  | 0, l => l
+  | f + 1, l =>
+    let l' := addNew l (l.flatMap next)
+    if l'.length = l.length then l else closeIter next f l'
+
+/-- The blocks that `b` leads to, `b` included, in as many rounds as the
+program has blocks. -/
+def Prog.blocksAfter (p : Prog) (b : Nat) : List Nat :=
+  closeIter (fun c => ((p.blocks[c]?).map (·.succs)).getD []) (p.blocks.length + 1) [b]
+
+/-- The blocks after `b` that return: no successor, and not in a closure. -/
+def Prog.returnsAfter (p : Prog) (b : Nat) : List Nat :=
+  (p.blocksAfter b).filter fun c => (p.blocks[c]?).any fun blk => blk.succs.isEmpty && !blk.clo
+
+/-- `Prog.blocksAfter b` has `b`, and every block that a block of it leads to,
+which is what the walk for a deferred closure takes it to be. -/
+def Prog.afterClosed (p : Prog) (b : Nat) : Bool :=
+  (p.blocksAfter b).contains b &&
+    (p.blocksAfter b).all fun c => ((p.blocks[c]?).map (·.succs)).getD [] |>.all (p.blocksAfter b).contains
+
 def Prog.cloOf (p : Prog) (b : Nat) : Bool := (p.blocks[b]?).any (·.clo)
 
 /-- The places that the stores of `p` write, and the loads read. -/
@@ -282,7 +320,12 @@ and come back, and for the memory not to change while it runs.
 
 * The entry of a closure is a block of its body with no block before it, and the
   program calls it, as `closureRunsOf` finds.
-* A closure is made and called in the function, not in a closure. Its body
+* A closure is called, or it is deferred, and not both: the tracer reads a
+  closure that is both as one that escapes, which is not modeled. The blocks
+  after a `defer` are closed under the blocks they lead to
+  (`Prog.afterClosed`), which `Prog.blocksAfter` finds in as many rounds as
+  there are blocks.
+* A closure is made, called and deferred in the function, not in a closure. Its body
   makes no variable and stores nothing: the tracer does not look for what a
   call of a closure writes (the known limitation "Stores by a closure"). So a
   read after a call sees what it saw before.
@@ -293,10 +336,13 @@ def Prog.wfClo (p : Prog) : Bool :=
   p.ops.all (fun
     | .mkClosure e => (p.blocks[e]?).any fun b => b.clo && b.preds.isEmpty
     | .callFn e => (p.blocks[e]?).any fun b => b.clo && b.preds.isEmpty
+    | .deferFn e => (p.blocks[e]?).any fun b => b.clo && b.preds.isEmpty
     | _ => true) &&
   (List.range p.blocks.length).all (fun b =>
     (p.blocks[b]?).all fun blk =>
-      !(blk.clo && blk.preds.isEmpty) || !(p.callSites b).isEmpty) &&
+      !(blk.clo && blk.preds.isEmpty) ||
+        ((p.callSites b).isEmpty != (p.deferSites b).isEmpty)) &&
+  (List.range p.blocks.length).all (fun e => (p.deferSites e).all fun site => p.afterClosed site.1) &&
   p.blocks.all (fun blk =>
     blk.succs.all (fun t => (p.blocks[t]?).any (·.clo == blk.clo)) &&
     blk.instrs.all (fun x => match p.ops[x]? with
@@ -304,6 +350,7 @@ def Prog.wfClo (p : Prog) : Bool :=
       | some (.root true) => !blk.clo
       | some (.mkClosure _) => !blk.clo
       | some (.callFn _) => !blk.clo
+      | some (.deferFn _) => !blk.clo
       | _ => true)) &&
   (p.blocks[0]?.all (!·.clo))
 
@@ -390,6 +437,9 @@ structure St where
   /-- Where the run goes on after the closure that it is in, which is none in
   the function. A closure does not call one, so there is one at most. -/
   ret : Option Frame
+  /-- The `defer` instructions that ran, the latest first: at the return, the
+  body of each runs in turn, as Go runs deferred calls. -/
+  defers : List Nat := []
   deriving DecidableEq, Repr
 
 /-- The pointer parameters of a program are there from the start, each in an
@@ -465,6 +515,7 @@ def Prog.exec (p : Prog) (x : Nat) (log : Log Val) : List (Log Val) :=
   | some (.store _ _) => []
   | some (.load _) => []
   | some (.callFn _) => []
+  | some (.deferFn _) => []
   | some (.mkClosure _) => [log]
   | some (.litCall param arg) =>
     match lookup log arg with
@@ -520,7 +571,11 @@ def Op.isMem : Op → Bool
 /-- One step of a run: the next instruction of the block, or, at the end of
 it, any block it leads to, with that block's Phis. A call of a closure goes to
 its body, and `ret` keeps the place after the call. A block of a body that has
-no successor returns to that place. -/
+no successor returns to that place. A `defer` keeps the closure in `defers`.
+At the end of a block of the function that returns, the body of the latest
+runs, and comes back to the same place, where the next one runs. A run in the
+model returns from each call it makes: a panic, which runs the deferred bodies
+where it happens, is not a step (`deferredClosure_returns_needed`). -/
 def Prog.step (p : Prog) (s : St) : List St :=
   match p.blocks[s.blk]? with
   | none => []
@@ -532,6 +587,10 @@ def Prog.step (p : Prog) (s : St) : List St :=
         if p.pointOf x = some (s.blk, s.idx) ∧ s.ret = none then
           [{ s with blk := e, idx := 0, prev := s.blk, ret := some ⟨s.blk, s.idx + 1, s.prev⟩ }]
         else []
+      | some (.deferFn _) =>
+        if p.pointOf x = some (s.blk, s.idx) ∧ s.ret = none then
+          [{ s with idx := s.idx + 1, defers := x :: s.defers }]
+        else []
       | _ =>
         if (p.ops[x]?).any Op.isMem then
           (p.execMem x s).map fun t => { t with idx := s.idx + 1 }
@@ -541,7 +600,14 @@ def Prog.step (p : Prog) (s : St) : List St :=
       if b.succs.isEmpty then
         match s.ret with
         | some f => [{ s with blk := f.blk, idx := f.idx, prev := f.prev, ret := none }]
-        | none => []
+        | none =>
+          match s.defers with
+          | x :: rest =>
+            match p.ops[x]? with
+            | some (.deferFn e) =>
+              [{ s with blk := e, idx := 0, prev := s.blk, ret := some ⟨s.blk, s.idx, s.prev⟩, defers := rest }]
+            | _ => []
+          | [] => []
       else
         b.succs.filterMap fun t =>
           match p.blocks[t]? with

@@ -76,18 +76,6 @@ def Prog.isOrigin (p : Prog) (v : Nat) : Bool :=
     | some (.phi _) => false
     | _ => true
 
-/-- `l` with each of `xs` that it has not got added at its end. -/
-def addNew (l xs : List Nat) : List Nat :=
-  xs.foldl (fun acc x => if x ∈ acc then acc else acc ++ [x]) l
-
-/-- `f` rounds of adding to `l` the steps `next` takes from what it holds,
-until a round adds nothing. -/
-def closeIter (next : Nat → List Nat) : Nat → List Nat → List Nat
-  | 0, l => l
-  | f + 1, l =>
-    let l' := addNew l (l.flatMap next)
-    if l'.length = l.length then l else closeIter next f l'
-
 /-- The values that `v` is the same event as, back to its sources, `v`
 included: `expand` (`event.go:1363`) fills `values` with them. A path back is
 as long as the program at most, so that many rounds find them all, which

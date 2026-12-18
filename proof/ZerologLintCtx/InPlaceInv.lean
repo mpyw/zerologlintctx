@@ -68,20 +68,25 @@ theorem Prog.step_instr (hwf : p.wfPlace = true) {s t : St} {blk : Block} {x : N
       obtain ⟨log', h1, h2⟩ := ht <;> exact ⟨log', h1, h2.symm⟩
 
 /-- A step from the end of a block enters a block after it, with its Phis. -/
-theorem Prog.step_end {s t : St} {blk : Block} (hb : p.blocks[s.blk]? = some blk)
+theorem Prog.step_end (hwf : p.wfPlace = true) {s t : St} {blk : Block} (hb : p.blocks[s.blk]? = some blk)
     (hx : blk.instrs[s.idx]? = none) (hret : s.ret = none) (ht : t ∈ p.step s) :
     ∃ b' bt, b' ∈ blk.succs ∧ p.blocks[b']? = some bt ∧
       t = { s with blk := b', idx := 0, prev := s.blk, log := s.log ++ p.phiEntries bt s.blk s.log } := by
   simp only [Prog.step, hb, hx] at ht
-  rw [hret] at ht ⊢
+  simp only [hret] at ht
   split at ht
-  · simp at ht
+  · split at ht
+    · split at ht
+      · rename_i e hop
+        rcases p.wfPlace_op hwf hop with h | ⟨_, _, _, h⟩ | ⟨_, h⟩ <;> cases h
+      · simp at ht
+    · simp at ht
   · obtain ⟨b', hb', ht'⟩ := List.mem_filterMap.1 ht
     cases hbt : p.blocks[b']? with
     | none => simp [hbt] at ht'
     | some bt =>
       simp only [hbt, Option.some.injEq] at ht'
-      exact ⟨b', bt, hb', hbt, ht'.symm⟩
+      exact ⟨b', bt, hb', hbt, by rw [← ht', hret]⟩
 
 theorem Prog.gstep_instr {s t : St} {g : Ghost} {blk : Block} {x : Nat}
     (hb : p.blocks[s.blk]? = some blk) (hx : blk.instrs[s.idx]? = some x) :
@@ -937,7 +942,7 @@ theorem Prog.GInv.step (hwf : p.wfPlace = true) {s t : St} {g : Ghost} (hI : p.G
     rw [p.gstep_instr hb hx]
     exact hI.exec_step hwf hb hx hlog
   | none =>
-    obtain ⟨b', bt, hb', hbt, rfl⟩ := p.step_end hb hx hI.ret ht
+    obtain ⟨b', bt, hb', hbt, rfl⟩ := p.step_end hwf hb hx hI.ret ht
     rw [p.gstep_end hb hx hbt]
     exact hI.enter hwf hb hb' hbt
 

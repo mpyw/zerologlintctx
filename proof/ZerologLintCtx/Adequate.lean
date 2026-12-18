@@ -297,6 +297,7 @@ theorem exec_fits (p : Prog) (x : Nat) (log log' : Log Val)
     | store _ _ => simp at h
     | load _ => simp at h
     | callFn _ => simp at h
+    | deferFn _ => simp at h
     | mkClosure _ =>
       simp only [List.mem_singleton] at h
       exact ⟨[], by simp [h], by simp⟩
@@ -380,6 +381,7 @@ theorem phiEntries_fit (p : Prog) (b : Block) (prev : Nat) (log : Log Val) :
     | store _ _ => simp at hv
     | load _ => simp at hv
     | callFn _ => simp at hv
+    | deferFn _ => simp at hv
     | mkClosure _ => simp at hv
     | phi edges =>
       simp only at hv
