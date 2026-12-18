@@ -112,9 +112,14 @@ of writes through another reference (#115).
 A slice that `make` returns is `root true`, as a variable is: the walk ends
 where it is made, and a read that no store reaches finds its zero value, a nil
 event (`storesReachingPointer`, #411). The control is "a read of a slice that
-no store reaches is a no". A slice that is passed to a call is not in the
-model. The fixture `badSlicePassedToWriterOrWithCtx` holds the analyzer to
-reporting a read of one, which the walk does not take for a nil event.
+no store reaches is a no". That holds only while the stores of the function
+are the only writes of the slice, which the model takes for every program: the
+function only indexes it, to load or store an element, or passes it to `len`
+or `cap` (`storeMadeAndKept`). The exporter gives no other use of a slice. A
+read of one that is passed to a call, copied into, sub-sliced, captured by a
+closure, or has an element's address taken is a `no`, as before #411. The
+control "a slice from make that escapes holds nil events" seeds that, and the
+`memory` fixtures for a writer, `copy`, and a sub-slice catch it.
 
 ### What a closure sees
 
