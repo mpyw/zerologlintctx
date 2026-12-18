@@ -30,17 +30,25 @@ theorem nodeOf_unknown {p : Prog} {n : Nat} (h : p.ops[owner n]? = some .unknown
   simp [nodeOf, nodeOfG, nodeOfT, h]
 
 theorem nodeOf_nilConst {p : Prog} {n : Nat} (h : p.ops[owner n]? = some .nilConst) :
-    nodeOf p n = if n % 2 == 1 then .leaf neutral else .leaf no := by
-  simp [nodeOf, nodeOfG, nodeOfT, h]
+    nodeOf p n = if n % 2 == 1 then .leaf neutral
+      else if (stateOf n).typ = .event then .leaf yes else .leaf no := by
+  simp [nodeOf, nodeOfG, nodeOfT, h, Guards.real]
 
-/-- What a node of a call of `e` can be. -/
+/-- What a node of a call of `e` can be: a call that returns nil, which logs
+nothing, or one that sets the context. -/
 theorem nodeOf_call_yes {p : Prog} {n ei : Nat} {recv : Option Nat} {fresh : Bool} {e : Entry}
     (hop : p.ops[owner n]? = some (.call ei recv fresh)) (hcat : catalog[ei]? = some e)
     (h : nodeOf p n = .leaf yes) :
-    stateOf n ∈ TraceState.states ∧ e.result = (stateOf n).typ ∧
-      (stateOf n).setsCtx e.expected = true ∧ fresh = false := by
+    e.effect = .returnsNil ∨ (stateOf n ∈ TraceState.states ∧ e.result = (stateOf n).typ ∧
+      (stateOf n).setsCtx e.expected = true ∧ fresh = false) := by
   unfold nodeOf nodeOfG nodeOfT at h
   simp only [Guards.real, ↓reduceIte, hop, hcat] at h
+  split at h
+  · split at h <;> simp at h
+  split at h
+  · rename_i hn
+    exact Or.inl hn.2.1
+  right
   split at h
   · rename_i hg
     split at h
@@ -60,6 +68,10 @@ theorem nodeOf_call_phi {p : Prog} {n ei : Nat} {recv : Option Nat} {fresh : Boo
   unfold nodeOf nodeOfG nodeOfT at h
   simp only [Guards.real, ↓reduceIte, hop, hcat] at h
   split at h
+  · split at h <;> simp at h
+  split at h
+  · simp at h
+  split at h
   · rename_i hg
     split at h
     · simp at h
@@ -67,21 +79,38 @@ theorem nodeOf_call_phi {p : Prog} {n ei : Nat} {recv : Option Nat} {fresh : Boo
       split at h
       · rename_i st' r hr
         simp only [Node.phi.injEq] at h
-        exact ⟨hg.1, hg.2.1, by simpa using hs, st', r, hr, rfl, h.symm⟩
+        exact ⟨hg.1, hg.2, by simpa using hs, st', r, hr, rfl, h.symm⟩
       · simp at h
   · simp at h
 
+/-- A call is never an `alt`, and it is `neutral` only as a source that
+returns `nil`, `Event.Discard`. -/
 theorem nodeOf_call_ne {p : Prog} {n ei : Nat} {recv : Option Nat} {fresh : Bool} {e : Entry}
     (hop : p.ops[owner n]? = some (.call ei recv fresh)) (hcat : catalog[ei]? = some e) :
-    (∀ cs, nodeOf p n ≠ .alt cs) ∧ nodeOf p n ≠ .leaf neutral := by
+    (∀ cs, nodeOf p n ≠ .alt cs) ∧ (nodeOf p n = .leaf neutral → e.effect = .returnsNil) := by
   unfold nodeOf nodeOfG nodeOfT
   simp only [Guards.real, ↓reduceIte, hop, hcat]
-  refine ⟨fun cs => ?_, ?_⟩ <;>
+  refine ⟨fun cs => ?_, fun h => ?_⟩
   · split
+    · split <;> simp
+    split
+    · simp
+    split
     · split
       · cases fresh <;> simp [Verdict.ofBool]
       · split <;> simp
     · simp
+  · split at h
+    · split at h
+      · assumption
+      · simp at h
+    split at h
+    · simp at h
+    split at h
+    · split at h
+      · cases fresh <;> simp [Verdict.ofBool] at h
+      · split at h <;> simp at h
+    · simp at h
 
 theorem nodeOf_phi_phi {p : Prog} {n : Nat} {edges cs : List Nat}
     (hop : p.ops[owner n]? = some (.phi edges)) (h : nodeOf p n = .phi cs) :
@@ -124,7 +153,17 @@ theorem call_fits (p : Prog) {x ei : Nat} {recv : Option Nat} {fresh : Bool} {e 
     intro n hn hnode
     rw [Prog.graph_node] at hnode
     have hop' : p.ops[owner n]? = some (.call ei recv fresh) := by rw [hn, hent']; exact hop
-    obtain ⟨hst, hres, hset, hfresh⟩ := nodeOf_call_yes hop' hcat hnode
+    rcases nodeOf_call_yes hop' hcat hnode with heff | ⟨hst, hres, hset, hfresh⟩
+    · -- a call that returns nil, which is fine
+      have hw : e.results fresh r = some .nil := by simp [Entry.results, heff]
+      rcases hnew with ⟨w', hw', hnew'⟩ | ⟨hnone, _⟩
+      · subst hnew'
+        simp only [List.mem_singleton] at hent
+        subst hent
+        rw [hw] at hw'
+        cases hw'
+        simp [okAt, Val.ok]
+      · rw [hw] at hnone; cases hnone
     subst hfresh
     obtain ⟨w, hw, hok⟩ := entails_source e (List.mem_of_getElem? hcat) (stateOf n) hst hres hset r
       (Val.mem_all r)
@@ -140,7 +179,17 @@ theorem call_fits (p : Prog) {x ei : Nat} {recv : Option Nat} {fresh : Bool} {e 
   · intro n hn hnode
     rw [Prog.graph_node] at hnode
     have hop' : p.ops[owner n]? = some (.call ei recv fresh) := by rw [hn, hent']; exact hop
-    exact absurd hnode (nodeOf_call_ne hop' hcat).2
+    -- a call that returns nil, which is fine
+    have heff := (nodeOf_call_ne hop' hcat).2 hnode
+    have hw : e.results fresh r = some .nil := by simp [Entry.results, heff]
+    rcases hnew with ⟨w', hw', hnew'⟩ | ⟨hnone, _⟩
+    · subst hnew'
+      simp only [List.mem_singleton] at hent
+      subst hent
+      rw [hw] at hw'
+      cases hw'
+      simp [okAt, Val.ok]
+    · rw [hw] at hnone; cases hnone
   · -- the node of the receiver
     intro n cs hn hnode
     rw [Prog.graph_node] at hnode
@@ -313,22 +362,27 @@ theorem exec_fits (p : Prog) (x : Nat) (log log' : Log Val)
       intro e he
       simp only [List.mem_singleton] at he
       subst he
-      have hnode : ∀ n, owner n = x → p.graph.node n = (if n % 2 == 1 then .leaf neutral else .leaf no) :=
+      have hnode : ∀ n, owner n = x → p.graph.node n = (if n % 2 == 1 then .leaf neutral
+          else if (stateOf n).typ = .event then .leaf yes else .leaf no) :=
         fun n hn => by
           rw [Prog.graph_node]
           exact nodeOf_nilConst (by rw [hn]; exact hop)
+      -- a nil event is fine, whatever its node
       refine ⟨?_, ?_, ?_, ?_⟩
-      · intro n hn hy
-        rw [hnode n hn] at hy
-        split at hy <;> simp at hy
+      · intro n hn _
+        simp [okAt, Val.ok]
       · intro n hn _
         simp [okAt, Val.ok]
       · intro n cs hn hy
         rw [hnode n hn] at hy
-        split at hy <;> simp at hy
+        split at hy
+        · simp at hy
+        · split at hy <;> simp at hy
       · intro n cs hn hy
         rw [hnode n hn] at hy
-        split at hy <;> simp at hy
+        split at hy
+        · simp at hy
+        · split at hy <;> simp at hy
     | call ei recv fresh =>
       dsimp only at h
       split at h

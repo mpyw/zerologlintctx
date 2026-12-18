@@ -62,6 +62,7 @@ func (c Context) CreateArray() *Array         { return nil }
 func (e *Event) Str(key, val string) *Event   { return e }
 func (e *Event) Ctx(ctx context.Context) *Event { return e }
 func (e *Event) CreateDict() *Event           { return nil }
+func (e *Event) Discard() *Event              { return nil }
 func (e *Event) Dict(key string, dict *Event) *Event { return e }
 func (e *Event) CreateArray() *Array          { return nil }
 func (e *Event) Enabled() bool                { return true }
@@ -213,6 +214,7 @@ func TestClassify(t *testing.T) {
 		{zl, "Event", "Str", zerologapi.Method{Kind: zerologapi.KindChain, Recv: ev, Result: ev, Keeps: all, SameAsRecv: true}},
 		{zl, "Event", "Dict", zerologapi.Method{Kind: zerologapi.KindChain, Recv: ev, Result: ev, Keeps: all, SameAsRecv: true}},
 		{zl, "Event", "CreateDict", zerologapi.Method{Kind: zerologapi.KindChain, Recv: ev, Result: ev, Keeps: all}},
+		{zl, "Event", "Discard", zerologapi.Method{Kind: zerologapi.KindNil, Recv: ev, Result: ev}},
 		{zl, "Context", "Str", zerologapi.Method{Kind: zerologapi.KindChain, Recv: cx, Result: cx, Keeps: all}},
 		{zl, "Logger", "Level", zerologapi.Method{Kind: zerologapi.KindChain, Recv: lg, Result: lg, Keeps: all}},
 		{zl, "Logger", "Sample", zerologapi.Method{Kind: zerologapi.KindChain, Recv: lg, Result: lg, Keeps: all}},

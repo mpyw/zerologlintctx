@@ -129,7 +129,7 @@ def expected (e : Entry) : Method :=
                 source := Policy.sourceOf e.recv }
   | .dropsSlot => { base with kind := .chain, keeps := Policy.keepsAfterOutput }
   | .returnsStored => { base with kind := .source, source := Policy.stored }
-  | .returnsNil => { base with kind := .chain, keeps := Sources.all }
+  | .returnsNil => { base with kind := .nil }
   | .updatesInPlace => { base with kind := .inPlaceUpdate }
   | .emptySlot | .fromGlobal | .unrelated => base
 
@@ -246,7 +246,7 @@ def eventEntries : List Entry := [
 `return c`, a copy (`context.go:111`). `Ctx` stores `ctx` in the copy
 (`context.go:232`). `Logger` is `c.l` (`context.go:17`). `CreateDict` is a new
 event with `c.l.ctx` (`context.go:41-43`), which `Classify` does not follow
-(its limitation, `zerologapi.go:134-139`). `Reset` empties the fields and
+(its limitation, `zerologapi.go:141-145`). `Reset` empties the fields and
 keeps `ctx` (`context.go:456-459`). -/
 def contextEntries : List Entry := [
   cx "Logger" 17 .copiesSlot .logger,
@@ -442,12 +442,17 @@ theorem handoff_shapes :
         (e.recv = .context ∧ (e.result = .logger ∨ e.result = .event)) := by
   decide +kernel
 
-/-- The method of `Event` that returns an event but not the receiver itself:
-`CreateDict` returns a new event, and `Discard` returns `nil`. Every other
-returns the receiver. -/
+/-- The chain method of `Event` that returns an event but not the receiver
+itself: `CreateDict` returns a new event. Every other returns the receiver. -/
 theorem event_chain_returns_self :
     ∀ e ∈ catalog, e.recv = .event → e.expected.kind = .chain →
-      (e.expected.sameAsRecv = true ↔ e.name ≠ "CreateDict" ∧ e.name ≠ "Discard") := by
+      (e.expected.sameAsRecv = true ↔ e.name ≠ "CreateDict") := by
+  decide +kernel
+
+/-- The one call that `Classify` must say returns `nil` is `Event.Discard`, and
+it is the one that zerolog's source says does (`event.go:103-109`). -/
+theorem nil_is_discard :
+    ∀ e ∈ catalog, e.expected.kind = .nil ↔ (e.effect = .returnsNil ∧ e.recv = .event ∧ e.name = "Discard") := by
   decide +kernel
 
 end ZerologLintCtx

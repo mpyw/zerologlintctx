@@ -55,6 +55,9 @@ const (
 	// KindInPlaceUpdate changes the Logger it runs on in place:
 	// Logger.UpdateContext.
 	KindInPlaceUpdate
+	// KindNil returns nil, whatever it is called on: Event.Discard. A nil
+	// event logs nothing.
+	KindNil
 )
 
 // Sources is a set of the calls that give a value its context.
@@ -132,6 +135,9 @@ var exceptions = map[exception]Method{
 	{TypeEvent, "CreateDict"}: {
 		Kind: KindChain, Recv: TypeEvent, Result: TypeEvent, Keeps: AllSources,
 	},
+	// func (e *Event) Discard() *Event, event.go: disables e and returns nil,
+	// not e.
+	{TypeEvent, "Discard"}: {Kind: KindNil, Recv: TypeEvent, Result: TypeEvent},
 	// func (c Context) CreateDict() *Event, context.go: a new event for
 	// Context.Dict, with the stack, hooks and context of the Logger of c.
 	// LIMITATION: tracing does not follow it back to c, so a dict that carries
@@ -187,8 +193,9 @@ func Classify(fn *types.Func) Method {
 		// Logger, or a method that returns another type, such as GetLevel
 	case m.Result == m.Recv:
 		m.Kind, m.Keeps = KindChain, AllSources
-		// Every method of Event that returns an event returns e, and the
-		// methods of Logger and Context have a value receiver
+		// Every method of Event that returns an event returns e, but
+		// CreateDict and Discard, and the methods of Logger and Context have
+		// a value receiver
 		_, m.SameAsRecv = sig.Recv().Type().(*types.Pointer)
 	default:
 		m.Kind, m.Keeps = KindHandoff, AllSources

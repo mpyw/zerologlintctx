@@ -149,13 +149,12 @@ func askPrograms(t *testing.T, results []*programResult) {
 //
 // A program that calls Event.Ctx on its events is held to less. The analyzer
 // then also looks for a Ctx call that changes the event in place, which the
-// model has not got, and it may find context where the trace of the chain
-// finds none, such as for a method called on a nil event, which logs
-// nothing. So the trace being yes must still make the analyzer silent, and
-// the programs must have terminators that the analyzer is silent on and the
-// model is not, or the test no longer reaches that part of the analyzer.
-// Where the model of that search reads the program (Prog.silentAt), the
-// analyzer is held to it both ways.
+// model of the trace has not got, and it may find context where the trace of
+// the chain finds none. So the trace being yes must still make the analyzer
+// silent. Where the model of that search reads the program (Prog.silentAt),
+// the analyzer is held to it both ways, and the programs must have
+// terminators that it holds so, or the test no longer reaches that part of
+// the analyzer.
 func TestProgramAgreesWithLean(t *testing.T) {
 	setExportCatalog(t)
 	t.Run("without Ctx calls on events", func(t *testing.T) {
@@ -220,7 +219,7 @@ func TestProgramAgreesWithLean(t *testing.T) {
 			"captured event written between two calls":                95,
 			"terminator in a closure, yes":                            550,
 			"terminator in a closure, neutral":                        320,
-			"terminator in a closure, no":                             1800,
+			"terminator in a closure, no":                             1600,
 			"terminator on a captured event in a closure, yes":        280,
 			"terminator on a captured event in a closure, neutral":    270,
 			"terminator on a captured event in a closure, no":         690,
@@ -239,7 +238,7 @@ func TestProgramAgreesWithLean(t *testing.T) {
 			"captured event written after a defer":      120,
 			"terminator in a deferred closure, yes":     300,
 			"terminator in a deferred closure, neutral": 170,
-			"terminator in a deferred closure, no":      1050,
+			"terminator in a deferred closure, no":      800,
 		})
 	})
 	t.Run("through closures that escape", func(t *testing.T) {
@@ -251,7 +250,7 @@ func TestProgramAgreesWithLean(t *testing.T) {
 			"captured event written after a closure that escapes is made": 280,
 			"terminator in a closure that escapes, yes":                   330,
 			"terminator in a closure that escapes, neutral":               205,
-			"terminator in a closure that escapes, no":                    1400,
+			"terminator in a closure that escapes, no":                    1200,
 		})
 	})
 	t.Run("with Ctx calls on events", func(t *testing.T) {
@@ -261,8 +260,7 @@ func TestProgramAgreesWithLean(t *testing.T) {
 			"terminator yes": 500, "terminator no": 1500,
 			"loop": 300, "phi": 300, "phi with a nil edge": 150,
 			"Event.Ctx": 350, "Event.Ctx with a fresh context": 200,
-			"silent where the trace of the chain is no": 8,
-			"terminator held both ways by the walk":     400,
+			"terminator held both ways by the walk": 400,
 		})
 	})
 }
@@ -373,6 +371,7 @@ func countProgramShapes(shapes map[string]int, res *programResult) {
 	}
 	programMemoryShapes(shapes, res)
 	programClosureShapes(shapes, res)
+	programDiscardShapes(shapes, res)
 	has := map[string]bool{}
 	for _, op := range ir.Ops {
 		switch op.Op {

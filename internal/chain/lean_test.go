@@ -14,5 +14,5 @@ package chain
 var (
 	leanVerdicts = []string{"neutral", "yes", "no"}
 	leanTypes    = []string{"none", "event", "logger", "context"}
-	leanKinds    = []string{"other", "source", "handoff", "chain", "terminator", "directLog", "inPlaceUpdate"}
+	leanKinds    = []string{"other", "source", "handoff", "chain", "terminator", "directLog", "inPlaceUpdate", "nil"}
 )

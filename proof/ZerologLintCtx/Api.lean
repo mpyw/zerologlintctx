@@ -18,7 +18,7 @@ inductive ZType where
   | context
   deriving DecidableEq, Repr
 
-/-- `zerologapi.Kind`, `zerologapi.go:33-60`: what a call does in a chain. -/
+/-- `zerologapi.Kind`, `zerologapi.go:33-63`: what a call does in a chain. -/
 inductive Kind where
   /-- Does nothing the trace follows. -/
   | other
@@ -34,9 +34,11 @@ inductive Kind where
   | directLog
   /-- Changes the `Logger` it runs on in place. -/
   | inPlaceUpdate
+  /-- Returns `nil`, whatever it is called on: `Event.Discard`. -/
+  | nil
   deriving DecidableEq, Repr
 
-/-- `zerologapi.Sources`, `zerologapi.go:61-77`: a set of the calls that give
+/-- `zerologapi.Sources`, `zerologapi.go:64-80`: a set of the calls that give
 a value its context. -/
 structure Sources where
   /-- `Event.Ctx(ctx)`. -/
@@ -79,7 +81,7 @@ theorem inter_comm (a b : Sources) : inter a b = inter b a := by
 
 end Sources
 
-/-- `zerologapi.Method`, `zerologapi.go:79-100`: what `Classify` tells of a
+/-- `zerologapi.Method`, `zerologapi.go:82-103`: what `Classify` tells of a
 function or method. `sameAsRecv` is `SameAsRecv`. -/
 structure Method where
   kind : Kind

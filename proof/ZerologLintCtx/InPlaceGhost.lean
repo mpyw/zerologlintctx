@@ -152,10 +152,10 @@ theorem catalog_same_expected :
   decide +kernel
 
 /-- A method that `Classify` says returns the event it runs on returns its
-receiver, or nil (`Event.Discard`, `event.go:103-109`, #406). -/
+receiver. -/
 theorem catalog_expected_same :
     ∀ e ∈ catalog, e.expected.recv = .event → e.expected.sameAsRecv = true →
-      e.recv = .event ∧ (e.effect = .returnsSelf ∨ e.effect = .setsSlot true ∨ e.effect = .returnsNil) := by
+      e.recv = .event ∧ (e.effect = .returnsSelf ∨ e.effect = .setsSlot true) := by
   decide +kernel
 
 /-- A method of `Event` that sets a slot in place, as zerolog's source says, is
@@ -183,13 +183,6 @@ def Prog.nilNext (p : Prog) (v : Nat) : List Nat :=
     match p.ops[v]? with
     | some (.phi edges) => edges
     | _ => []
-
-/-- `x` is a call that returns nil, as zerolog's source says: `Event.Discard`
-(`event.go:103-109`). -/
-def Prog.givesNil (p : Prog) (x : Nat) : Bool :=
-  match p.ops[x]? with
-  | some (.call ei _ _) => (catalog[ei]?).any (·.effect == .returnsNil)
-  | _ => false
 
 /-- `v` may be a nil event on some run: a nil event, or a call that returns
 nil, is one of the values it is back through methods and Phis. -/

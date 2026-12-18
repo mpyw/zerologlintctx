@@ -51,7 +51,7 @@ A closure is blocks of its own that a call enters and leaves (`Op.callFn`, `St.r
 When a theorem as first stated is false, find the counterexample, prove the strongest true statement, and record the counterexample in the doc comment.
 
 - `Verdict.all_congr` first said that `all` answers from which verdicts occur. A `neutral` source is the counterexample: `[neutral]` and `[]` hold different verdicts and the same answer. The true statement does not see `neutral`.
-- `zerologapi.go` said that every method of `Event` that returns an event returns the receiver, except `CreateDict`. `Event.Discard` returns `nil` (`event.go:103-109`). `Zerolog.event_chain_returns_self` is the strongest true statement, and `knownGaps` in `internal/zerologapi/lean_test.go` records the gap.
+- `zerologapi.go` said that every method of `Event` that returns an event returns the receiver, except `CreateDict`. `Event.Discard` returns `nil` (`event.go:103-109`). The port found it, `knownGaps` in `internal/zerologapi/lean_test.go` held the gap, and #406 closed it: `Classify` now says `KindNil`, and `Zerolog.nil_is_discard` says it is the only one.
 
 ## Port the library apart from the analyzer
 
@@ -77,7 +77,7 @@ When the model takes a parameter that the code doesn't, say that it is free, and
 
 ## Make the model's cases match its words
 
-Each doc comment uses the model's own cases. `Effect.returnsSelf` says the body is `return e`, so every entry that carries it must be a method that ends so, and `Zerolog.event_chain_returns_self` is what says which. A case for "not known" must make the analyzer report, or stay silent, as the docs say, and a theorem must say so: `Verdict.reported_iff` says that only `yes` is silent at a terminator, so `neutral` is reported.
+Each doc comment uses the model's own cases. `Effect.returnsSelf` says the body is `return e`, so every entry that carries it must be a method that ends so, and `Zerolog.event_chain_returns_self` is what says which. A case for "not known" must make the analyzer report, or stay silent, as the docs say, and a theorem must say so: `Verdict.reported_iff` says that only `yes` is silent at a terminator, so `neutral` is reported. That is why a nil event that a method is called on is `yes`, not `neutral` (`nilDirect_needed`): a value with no source may be one whose stores the trace does not see.
 
 ## Test both sides of every theorem
 

@@ -30,10 +30,12 @@ context. A source that `st` does not accept is a method like any other. -/
 def setsCtx (st : TraceState) (m : Method) : Bool :=
   m.kind == .source && Sources.meets st.accepts m.source
 
-/-- `receiverState`, `tracing.go:66-78`: the state to trace the receiver of a
-call of `m` in, when the value `st` traces is made from that receiver. -/
+/-- `receiverState`, `tracing.go:66-80`: the state to trace the receiver of a
+call of `m` in, when the value `st` traces is made from that receiver. A call
+that returns `nil` makes nothing from it. -/
 def receiverState (st : TraceState) (m : Method) : Option TraceState :=
-  if m.recv == st.typ then
+  if m.kind == .nil then none
+  else if m.recv == st.typ then
     some { st with accepts := if m.kind == .chain then Sources.inter st.accepts m.keeps else st.accepts }
   else if m.kind == .handoff &&
       (m.result == st.typ || (st.typ == .event && m.result == .logger)) then

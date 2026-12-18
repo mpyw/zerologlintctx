@@ -53,7 +53,8 @@ func (c callee) readAtCall(call ssa.Instruction) callee {
 
 // returnsSameEvent reports whether c is a method of *zerolog.Event that
 // returns the event it runs on. Every one that returns an event does, except
-// Event.CreateDict, which returns a new event for a dict.
+// Event.CreateDict, which returns a new event for a dict, and Event.Discard,
+// which returns nil.
 //
 //declscope:shared // event.go follows a chain of methods on one event back by it
 func (c callee) returnsSameEvent() bool {

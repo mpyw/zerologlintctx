@@ -104,6 +104,8 @@ type genOptions struct {
 	// passed to a call, stored, or both called and deferred. It needs
 	// closures.
 	escapes bool
+	// discard lets a chain call be Event.Discard, which returns nil.
+	discard bool
 }
 
 // genRun is how a closure is run where it is called.
@@ -312,7 +314,11 @@ func (g *progGen) statement(depth int, inLoop bool) {
 		g.line("%s = %s", g.target(), g.source())
 	case k < 10:
 		e := g.target()
-		g.line("%s = %s.%s", e, g.pickEvent(e), g.pick("Str(\"k\", \"v\")", "Int(\"n\", 1)", "Bool(\"b\", true)"))
+		calls := []string{"Str(\"k\", \"v\")", "Int(\"n\", 1)", "Bool(\"b\", true)"}
+		if g.opts.discard {
+			calls = append(calls, "Discard()")
+		}
+		g.line("%s = %s.%s", e, g.pickEvent(e), g.pick(calls...))
 	case k < 11:
 		g.line("%s = nil", g.target())
 	case k < 12 && !g.opts.ctxCalls:

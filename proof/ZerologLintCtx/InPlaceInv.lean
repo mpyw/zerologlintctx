@@ -620,7 +620,7 @@ theorem Entry.keepsEvent_spec {e : Entry} (hk : e.keepsEvent = true) :
 
 theorem Prog.sameRecv_none_of {x ei : Nat} {recv : Option Nat} {fresh : Bool} {e : Entry}
     (hop : p.ops[x]? = some (.call ei recv fresh)) (he : catalog[ei]? = some e)
-    (hk : recv = none ∨ e.keepsEvent = false) (hn : e.effect ≠ .returnsNil) : p.sameRecv x = none := by
+    (hk : recv = none ∨ e.keepsEvent = false) : p.sameRecv x = none := by
   cases hs : p.sameRecv x with
   | none => rfl
   | some y =>
@@ -634,10 +634,7 @@ theorem Prog.sameRecv_none_of {x ei : Nat} {recv : Option Nat} {fresh : Bool} {e
     obtain ⟨hr, heff⟩ := catalog_expected_same e (mem_catalog he) h1 h2
     rcases hk with hk | hk
     · cases hk
-    · rcases heff with h | h | h
-      · simp [Entry.keepsEvent, hr, h] at hk
-      · simp [Entry.keepsEvent, hr, h] at hk
-      · exact hn h
+    · rcases heff with h | h <;> simp [Entry.keepsEvent, hr, h] at hk
 
 theorem Prog.isOrigin_call {x ei : Nat} {recv : Option Nat} {fresh : Bool}
     (hop : p.ops[x]? = some (.call ei recv fresh)) (hs : p.sameRecv x = none) : p.isOrigin x = true := by
@@ -681,7 +678,7 @@ theorem Prog.GInv.exec_step (hwf : p.wfPlace = true) {s : St} {g : Ghost} (hI : 
           exact hI.exec_org hwf hb hx (o := none) (by simp)
             (fun _ => p.mayNil_self (Or.inr (by simp [Prog.givesNil, hop, he, hn])))
         · simp only [hn, ↓reduceIte]
-          have hsr := p.sameRecv_none_of hop he hk hn
+          have hsr := p.sameRecv_none_of hop he hk
           by_cases hd : (lookup log' x).isSome
           · simp only [hd, ↓reduceIte]
             rcases hor with rfl | ⟨w, rfl⟩
