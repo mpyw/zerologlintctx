@@ -392,6 +392,21 @@ func goodEventCtxBackgroundInPlaceOnPhiOfLastIteration(ctx context.Context, log 
 // The same holds for a Phi of events read back from memory, on either side of
 // the fresh Ctx call (#325).
 
+// The fresh Ctx call runs on f, a Phi that is an edge of e. With b, e is the
+// event f is, so the call replaces its context (#431).
+func badEventCtxBackgroundInPlaceOnEdgePhi(ctx context.Context, log zerolog.Logger, a, b bool) {
+	f := log.Info().Ctx(ctx)
+	if a {
+		f = log.Warn().Ctx(ctx)
+	}
+	e := log.Error().Ctx(ctx)
+	if b {
+		e = f
+	}
+	f.Ctx(context.Background())
+	e.Msg("Background on an edge of the Phi") // want `zerolog call chain missing .Ctx\(ctx\)`
+}
+
 func badEventCtxBackgroundInPlaceOnPhiReadBack(ctx context.Context, log zerolog.Logger, cond bool) {
 	e := log.Info().Ctx(ctx)
 	if cond {

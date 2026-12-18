@@ -94,6 +94,55 @@ func badDeferredMsgFreshCtxOnPhiAfterDefer(ctx context.Context, log zerolog.Logg
 	e.Ctx(context.Background())
 }
 
+// The fresh Ctx call runs on f, a Phi that is an edge of the deferred e. With
+// b, e is the event f is (#431).
+func badDeferredMsgFreshCtxOnEdgePhiAfterDefer(ctx context.Context, log zerolog.Logger, a, b bool) {
+	f := log.Info().Ctx(ctx)
+	if a {
+		f = log.Warn().Ctx(ctx)
+	}
+	e := log.Error().Ctx(ctx)
+	if b {
+		e = f
+	}
+	defer e.Msg("deferred, fresh ctx on an edge of the Phi") // want `zerolog call chain missing .Ctx\(ctx\)`
+	f.Ctx(context.Background())
+}
+
+// f is an edge of the deferred e, but the loop runs f's Phi again before the
+// fresh Ctx call, so f is the Warn event of the last iteration by then.
+func goodDeferredMsgFreshCtxOnEdgePhiRunAgain(ctx context.Context, log zerolog.Logger, n int) {
+	f := log.Info().Ctx(ctx)
+	for attempt := 0; attempt < n; attempt++ {
+		e := log.Error().Ctx(ctx)
+		if attempt == 0 {
+			e = f
+		}
+		defer e.Msg("deferred, an edge run again") // OK - the Ctx call after the loop is on a Warn event
+		f = log.Warn().Ctx(ctx)
+	}
+	f.Ctx(context.Background())
+}
+
+// e's Phi runs again with a, and f, its other edge, is the Error event of the
+// iteration before by then, not one e can have been at the defer.
+func goodDeferredMsgFreshCtxOnEdgePhiAfterLoopPhiRunAgain(ctx context.Context, log zerolog.Logger, n int, cond bool) {
+	a := log.Info().Ctx(ctx)
+	f := log.Warn().Ctx(ctx)
+	for attempt := 0; attempt < n; attempt++ {
+		e := a
+		if cond {
+			e = f
+		}
+		if attempt == 0 {
+			defer e.Msg("deferred, the Phi run again") // OK - the Ctx call is on a later Error event
+		} else {
+			f.Ctx(context.Background())
+		}
+		f = log.Error().Ctx(ctx)
+	}
+}
+
 // The deferred receiver is the Phi of a loop, and the fresh Ctx call runs on
 // it on a later iteration, when it holds the Warn event of the iteration
 // before, not the deferred Info event.
