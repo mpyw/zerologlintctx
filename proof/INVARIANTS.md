@@ -42,7 +42,7 @@ hold it down until it is fixed.
 
 A function is a list of blocks with Phis, calls of zerolog, calls of a func
 literal that returns its parameter, stores and loads of memory, and closures
-that capture variables, made and called (`Prog`). A run keeps what each
+that capture variables, made and called or deferred (`Prog`). A run keeps what each
 instruction gave, and what each store left. `Tracer.lean`
 makes the graph that the tracer walks from it, and the claim is about every
 run, with any loops.
@@ -58,13 +58,14 @@ run, with any loops.
 | A load is a Phi of what the walk finds, and the value it gives was stored by one of them | `load_fits` | same |
 | A call of a closure goes to its body, and a read there that no store of the body reaches sees what the walk finds from each call: the walk from the call is among what the walk finds at the entry of the body | `Prog.topOf_call`, `RunInv.call` | `TestProgramAgreesWithLean` ("through closures") |
 | The body returns to the instruction after the call, with the memory that the call left, which is the memory it had | `RunInv.ret` | same |
-| Every run keeps `Prov`, `MemInv`, where each cell came from, and where the run is in a closure | `RunInv.step`, `Reach.inv`, `Reach.prov` | |
+| A closure that is only deferred runs at each return after the `defer`, and a read in its body that no store of the body reaches sees what the walk back from the return finds, along the paths that pass the `defer`. A run owes that walk what each cell holds from the `defer` on | `DeferInv`, kept by `DeferInv.instr`, `DeferInv.block`, `DeferInv.defer`; `RunInv.pop` | `TestProgramAgreesWithLean` ("through deferred closures") |
+| Every run keeps `Prov`, `MemInv`, where each cell came from, where the run is in a closure, and what it owes each `defer` | `RunInv.step`, `Reach.inv`, `Reach.prov` | |
 | **A silent terminator has context on every path**: when the trace of its receiver is `yes`, each value that any run gives it is nil or has a context, with events and Loggers held in fields, elements and behind pointers | `silent_sound` | `TestProgramAgreesWithLean` |
 
 `TestProgramAgreesWithLean` reads the SSA that go/ssa builds of generated
 functions into `Prog` and holds the analyzer to `verdictAt`, both ways, on
 branches, loops, nil events, Phis, Output narrowing, fresh contexts,
-`zerolog.Ctx`, func literals, closures that capture, and memory: a struct, an array, a slice made by
+`zerolog.Ctx`, func literals, closures that capture, called or deferred, and memory: a struct, an array, a slice made by
 `make` and what a pointer parameter points to, each holding events and
 Loggers, with elements at a constant, at a parameter and at the counter of a
 loop. A Logger that a variable holds is read the same way: a load, just before
@@ -128,6 +129,37 @@ closure writes (the known limitation "Stores by a closure", in
 `docs/ARCHITECTURE.md`). A captured context or counter holds nothing of the
 chain, and the exporter leaves it out.
 
+### What a deferred closure sees
+
+A closure that is only deferred (`Op.deferFn`) runs at the returns of the
+function: `Prog.step` keeps each `defer` that ran in `St.defers`, and at a
+block of the function with no successor, the body of the latest runs and comes
+back to the same place, where the next one runs. A read in the body walks back
+to the entry of the body, and from there to the end of each block after the
+`defer` that returns (`Prog.deferredOut`), as `walkToRuns` does with
+`walkDeferred`. That walk keeps to the paths that pass the `defer`
+(`Prog.dTable`): from the end of the block of the `defer`, it is the walk of
+the function, and from another block, it takes only the blocks before it that
+are after the `defer`. A path that gets to the entry skipped the `defer`, and
+carries nothing.
+
+`DeferInv` is why that is sound: from the `defer` on, what the last store to
+each cell left is among what that walk finds from where the run is in the
+function. Right after the `defer` it is `MemInv`, each step keeps it, and at
+the return `RunInv.pop` turns it into `MemInv` at the entry of the body.
+
+`wfClo` asks, of a deferred closure, what it asks of one that is called, and
+that it is not called too, and that the blocks after each `defer` are closed
+under the blocks they lead to (`Prog.afterClosed`). The exporter also refuses
+a deferred closure that captures a variable declared in a loop: the tracer
+reads it as one that escapes (`declaredInLoop`), which is not modeled, and a
+run of the model would read the latest instance of the variable, not the one
+the closure captured.
+
+| Hypothesis | Without it | Theorem | Go check |
+| --- | --- | --- | --- |
+| A run returns from each call it makes, so a deferred body runs at a return | `e = l.Info(); defer g(); e.Object("k", obj); e = l.Info().Ctx(ctx)` is silent, and a panic in the marshaler runs `g` with `e` holding an event with no context | `deferredClosure_returns_needed` | `limitationDeferredClosurePanicInCall`, under `// ===== PANICS =====` in `testdata/src/zerolog/deferred` (the known limitation "Panics") |
+
 ### Each guard of the tracer is needed (`Guards.lean`, `Cycle.lean`)
 
 `Guards` (`Tracer.lean`) names the choices that the tracer makes on a program.
@@ -166,6 +198,8 @@ catch it.
 | A variable that a closure captures holds what reaches its calls (`resolve.go:214`) | `FalseAlarm` for `e = ctxEvent; g := func() { e.Msg("x") }; g()` | `capturedKnown_needed` | "a variable that a closure captures is unknown to it" |
 | A closure that is only called reads what reaches each call, not where it is made (`store.go:1897`) | `Unsound` for `e = ctxEvent; g := func() { e.Msg("x") }; e = plain; g()` | `atCalls_needed` | "a closure that is only called reads what reaches where it is made" |
 | A closure that is called twice reads what reaches both calls (`store.go:1898`) | `Unsound` for `e = plain; g(); e = ctxEvent; g()` | `allCalls_needed` | "a closure that is called twice reads what reaches the last call only" |
+| A closure that is only deferred reads what reaches the returns after the `defer` (`store.go:1893`) | `FalseAlarm` for `e = plain; defer g(); e = ctxEvent` | `deferAtReturns_needed` | "a closure that is only deferred reads what reaches the defer" |
+| The walk back from a return keeps to the paths that pass the `defer` (`store.go:1955`) | `FalseAlarm` for `e = plain; if c { defer g(); e = ctxEvent }` | `deferThrough_needed` | "the walk back from a return after a defer takes every path" |
 
 The cycle section's hypothesis, that no `some` is on a cycle, is not a guard
 of the tracer. `alt_cycle_entry_matters` shows what it costs when it fails.
@@ -179,11 +213,11 @@ of the tracer. `alt_cycle_entry_matters` shows what it costs when it fails.
 * Struct values stored or copied whole (`copied`), composite literals, and
   anything that writes memory but a store: a call, a closure, or a callee
   (#115). A program that has one is refused by the exporter.
-* Closures that are deferred, started with `go`, passed on, stored, or called
-  by a variable, that have parameters or results, that write what they
+* Closures that are started with `go`, passed on, stored, called by a
+  variable, both called and deferred, or deferred with a captured variable
+  declared in a loop, that have parameters or results, that write what they
   capture, or that are nested, and func literals that return more than their
-  parameter. The exporter refuses them. For a deferred one the tracer walks
-  from the returns after the `defer` (`walkDeferred`), and for the rest it
+  parameter. The exporter refuses them. For each of the first, the tracer
   counts every store after the closure is made (`walkEscape`). Each waits for
   a model of its own.
 * `Ctx` calls in place, past what the section below covers: an origin in a
@@ -263,7 +297,7 @@ walk that is silent with it, so the nil edge has a floor there too.
 * A deferred terminator in a loop, or with memory or closures next to it:
   the exporter refuses a `defer`, so no differential test holds
   `Prog.silentDeferred` to `ctxSetAfterDefer` yet (the next section).
-* The closure forms that #413 left out.
+* The closure forms that #413 left out, but the deferred one.
 
 ## The chain statement: a deferred terminator (`Chain.lean`, `internal/chain/event.go`)
 

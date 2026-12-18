@@ -100,11 +100,15 @@ type genOptions struct {
 	stores bool
 
 	closures bool
+	// deferred lets a closure be deferred where it is called, at each of its
+	// calls. It needs closures.
+	deferred bool
 }
 
 type genClosure struct {
-	name   string
-	called int
+	name     string
+	called   int
+	deferred bool
 }
 
 type progGen struct {
@@ -382,6 +386,9 @@ func (g *progGen) statement(depth int, inLoop bool) {
 
 func (g *progGen) defineClosure() {
 	c := &genClosure{name: fmt.Sprintf("g%d", len(g.closures))}
+	if g.opts.deferred {
+		c.deferred = g.rng.IntN(2) == 0
+	}
 	g.closures = append(g.closures, c)
 	g.captured = nil
 	for i := range g.events {
@@ -416,6 +423,10 @@ func (g *progGen) defineClosure() {
 
 func (g *progGen) callClosure(c *genClosure) {
 	c.called++
+	if c.deferred {
+		g.line("defer %s()", c.name)
+		return
+	}
 	g.line("%s()", c.name)
 }
 

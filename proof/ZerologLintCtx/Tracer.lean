@@ -328,39 +328,40 @@ the walk of the function, and from any other block, the walk over it from what
 the blocks before it hold that are after the `defer`. A path that gets to the
 entry of the function skipped the `defer`, and carries nothing. -/
 
-/-- What a walk that keeps to the paths through the `defer` in the block `bd`
-finds at the top of `b`: what the blocks before it after the `defer` hold. -/
-def Prog.dTop (p : Prog) (bd : Nat) (D : List (List Out)) (b : Nat) : List Out :=
+/-- What a walk that keeps to the paths through a `defer` finds at the top of
+`b`: what the blocks before it that are after the `defer` (`F`) hold. -/
+def Prog.dTop (p : Prog) (F : List Nat) (D : List (List Out)) (b : Nat) : List Out :=
   match p.blocks[b]? with
   | none => []
   | some blk =>
-    blk.preds.foldr (fun q acc => if (p.blocksAfter bd).contains q then Out.union (D.getD q []) acc else acc) []
+    blk.preds.foldr (fun q acc => if F.contains q then Out.union (D.getD q []) acc else acc) []
 
-/-- What such a walk finds from the end of `b`. -/
-def Prog.dEnd (gd : Guards) (p : Prog) (P : Place) (E : List (List Out)) (bd : Nat)
+/-- What such a walk finds from the end of `b`, for a `defer` in the block `bd`,
+with `F` the blocks after it. -/
+def Prog.dEnd (gd : Guards) (p : Prog) (P : Place) (E : List (List Out)) (bd : Nat) (F : List Nat)
     (D : List (List Out)) (b : Nat) : List Out :=
   match p.blocks[b]? with
   | none => []
   | some blk =>
     if b = bd then p.walkFrom gd P blk.instrs blk.instrs.length (p.topMain gd E b)
-    else p.walkFrom gd P blk.instrs blk.instrs.length (p.dTop bd D b)
+    else p.walkFrom gd P blk.instrs blk.instrs.length (p.dTop F D b)
 
-def Prog.dStable (gd : Guards) (p : Prog) (P : Place) (E : List (List Out)) (bd : Nat)
+def Prog.dStable (gd : Guards) (p : Prog) (P : Place) (E : List (List Out)) (bd : Nat) (F : List Nat)
     (D : List (List Out)) : Bool :=
-  (List.range p.blocks.length).all fun b => (p.dEnd gd P E bd D b).all (· ∈ D.getD b [])
+  (List.range p.blocks.length).all fun b => (p.dEnd gd P E bd F D b).all (· ∈ D.getD b [])
 
-def Prog.dFix (gd : Guards) (p : Prog) (P : Place) (E : List (List Out)) (bd : Nat) :
+def Prog.dFix (gd : Guards) (p : Prog) (P : Place) (E : List (List Out)) (bd : Nat) (F : List Nat) :
     Nat → List (List Out) → Option (List (List Out))
   | 0, _ => none
   | f + 1, D =>
-    if p.dStable gd P E bd D then some D
-    else p.dFix gd P E bd f ((List.range p.blocks.length).map fun b => Out.union (D.getD b []) (p.dEnd gd P E bd D b))
+    if p.dStable gd P E bd F D then some D
+    else p.dFix gd P E bd F f ((List.range p.blocks.length).map fun b => Out.union (D.getD b []) (p.dEnd gd P E bd F D b))
 
 /-- What the walks along the paths through a `defer` in the block `bd` find from
 the end of each block. -/
 def Prog.dTable (gd : Guards) (p : Prog) (P : Place) (E : List (List Out)) (bd : Nat) :
     Option (List (List Out)) :=
-  p.dFix gd P E bd (p.blocks.length * (p.ops.length + 2) + 2) (List.replicate p.blocks.length [])
+  p.dFix gd P E bd (p.blocksAfter bd) (p.blocks.length * (p.ops.length + 2) + 2) (List.replicate p.blocks.length [])
 
 /-- What a walk finds at the returns after the `defer` at `site`, where the
 closure it defers runs. Without `deferThrough`, it is the walk of the function

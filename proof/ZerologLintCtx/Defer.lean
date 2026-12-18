@@ -176,7 +176,7 @@ def Prog.dOutAt (p : Prog) (P : Place) (E D : List (List Out)) (bd id b i : Nat)
   | none => []
   | some blk =>
     if b = bd ∧ id < i then p.walkFrom Guards.real P blk.instrs i (p.topMain Guards.real E b)
-    else p.walkFrom Guards.real P blk.instrs i (p.dTop bd D b)
+    else p.walkFrom Guards.real P blk.instrs i (p.dTop (p.blocksAfter bd) D b)
 
 theorem Prog.dOutAt_succ {p : Prog} {P : Place} {E D : List (List Out)} {bd id b i x : Nat} {blk : Block}
     (hb : p.blocks[b]? = some blk) (hx : blk.instrs[i]? = some x) (hne : ¬ (b = bd ∧ i = id)) :
@@ -191,16 +191,16 @@ theorem Prog.dOutAt_succ {p : Prog} {P : Place} {E D : List (List Out)} {bd id b
     simp only [h1, h2, ↓reduceIte]
     exact Prog.walkFrom_succ _ hx
 
-theorem Prog.dFix_stable {p : Prog} {P : Place} {E : List (List Out)} {bd : Nat} :
-    ∀ (f : Nat) (D D' : List (List Out)), p.dFix Guards.real P E bd f D = some D' →
-      p.dStable Guards.real P E bd D' = true := by
+theorem Prog.dFix_stable {p : Prog} {P : Place} {E : List (List Out)} {bd : Nat} {F : List Nat} :
+    ∀ (f : Nat) (D D' : List (List Out)), p.dFix Guards.real P E bd F f D = some D' →
+      p.dStable Guards.real P E bd F D' = true := by
   intro f
   induction f with
   | zero => intro D D' h; simp [Prog.dFix] at h
   | succ f ih =>
     intro D D' h
     unfold Prog.dFix at h
-    by_cases hs : p.dStable Guards.real P E bd D = true
+    by_cases hs : p.dStable Guards.real P E bd F D = true
     · simp only [hs, ↓reduceIte, Option.some.injEq] at h
       subst h; exact hs
     · simp only [hs, Bool.false_eq_true, ↓reduceIte] at h
@@ -213,7 +213,7 @@ theorem Prog.dOutAt_end {p : Prog} {P : Place} {E D : List (List Out)} {bd id b 
     (hid : b = bd → id < i) {o : Out} (ho : o ∈ p.dOutAt P E D bd id b i) : o ∈ D.getD b [] := by
   have hs := Prog.dFix_stable _ _ _ hD
   have hlt : b < p.blocks.length := (List.getElem?_eq_some_iff.1 hb).1
-  have hend : o ∈ p.dEnd Guards.real P E bd D b := by
+  have hend : o ∈ p.dEnd Guards.real P E bd (p.blocksAfter bd) D b := by
     unfold Prog.dOutAt at ho
     unfold Prog.dEnd
     simp only [hb] at ho ⊢
@@ -233,7 +233,7 @@ theorem Prog.dOutAt_end {p : Prog} {P : Place} {E D : List (List Out)} {bd id b 
 
 theorem Prog.mem_dTop {p : Prog} {bd t q : Nat} {D : List (List Out)} {bt : Block}
     (hbt : p.blocks[t]? = some bt) (hq : q ∈ bt.preds) (hqa : q ∈ p.blocksAfter bd)
-    {o : Out} (ho : o ∈ D.getD q []) : o ∈ p.dTop bd D t := by
+    {o : Out} (ho : o ∈ D.getD q []) : o ∈ p.dTop (p.blocksAfter bd) D t := by
   unfold Prog.dTop
   simp only [hbt]
   have hqa' : (p.blocksAfter bd).contains q = true := List.contains_iff_mem.2 hqa

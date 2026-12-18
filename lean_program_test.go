@@ -229,6 +229,19 @@ func TestProgramAgreesWithLean(t *testing.T) {
 			"terminator on an event that a closure captures, no":      870,
 		})
 	})
+	t.Run("through deferred closures", func(t *testing.T) {
+		shapes := checkPrograms(t, 800, 31, genOptions{closures: true, deferred: true}, false)
+		requireProgramFloors(t, shapes, map[string]int{
+			"programs": 800, "terminators": 5400,
+			"closure deferred": 440, "closure deferred twice": 125, "closure deferred in a loop": 75,
+			"closure called and closure deferred":       140,
+			"return on a path that skips a defer":       150,
+			"captured event written after a defer":      120,
+			"terminator in a deferred closure, yes":     300,
+			"terminator in a deferred closure, neutral": 170,
+			"terminator in a deferred closure, no":      1050,
+		})
+	})
 	t.Run("with Ctx calls on events", func(t *testing.T) {
 		shapes := checkPrograms(t, 1000, 13, genOptions{ctxCalls: true}, true)
 		requireProgramFloors(t, shapes, map[string]int{
