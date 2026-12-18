@@ -27,16 +27,24 @@ theorem uses an axiom beyond Lean's standard ones. The Go checks run with
 | Taking a trace in progress for `no` is wrong | `inProgress_no_wrong` | |
 | Taking a trace in progress for `yes` is wrong | `inProgress_yes_wrong` | |
 | The hypothesis is needed: with a `some` on the cycle, the answer depends on the entry point | `alt_cycle_entry_matters` | |
+| The graph of the tracer has no `some` merge, so the claims above hold for it: the answer for a terminator is a function of the sources its receiver reaches | `Prog.graph_phiOnly`, `Prog.verdictAt_eq_yes_iff` | `TestOrCycleAgreesWithLean`, `TestProgramAgreesWithLean` ("through func literals", with several terminators) |
 
-The tracer can build a cycle through `or`: `traceReturns` (`tracing.go:641`)
-joins the value a func literal returns with the argument that call passes,
-and a loop feeds the call's result back into that argument (#408). The claims
-above need every merge on a cycle to be `all`, so they say nothing of that
-shape. It is not unsound, only inconsistent: the next section holds for it, and
-the answer for a terminator depends on the node the trace enters at, and on
-which terminator the checker traced before. That is a false positive in the
-analyzer, and `TestOrCycleAgreesWithLean` and `TestTraceOrderMattersToAnalyzer`
-hold it down until it is fixed.
+A cycle through `or` was found in the tracer (#408): a func literal that
+returns its parameter, called in a loop on its own result. `traceReturns`
+joined the value the func literal returns, traced through every call of it,
+with the argument that this call passes, and the answer for a terminator
+depended on the node of the loop the trace entered at, and on which
+terminator the checker traced before. `traceResult` now takes a parameter
+returned, or a chain of event methods on one, for the argument that this call
+passes alone (`traceBoundChain`), so the model's graph has no `alt`.
+
+`tracing.go` still merges with `some` at five call sites, through
+`verdict.or`: a pointer parameter (`traceCommon`), a field or element address
+(`traceCommon`), a value in a result loaded from memory in a func literal
+(`traceBoundSources`, twice), and a result of a func literal that is not a
+parameter it returns (`traceResult`). The model has none of them. Whether a
+loop can close a cycle through one is open, and `Sound.Prov.sound` holds if
+one does: it would cost a false positive, not a missed report.
 
 ## A silent terminator has context on every path (`Sound.lean`, `Value.lean`, `Prog.lean`, `Tracer.lean`, `Adequate.lean`, `Memory.lean`, `Silent.lean`)
 
@@ -225,8 +233,8 @@ catch it.
 | A fresh context is no context (`tracing.go:188`) | `Unsound` for `.Ctx(context.Background())` | `freshNoCtx_needed` | "a fresh context counts as a context" |
 | `Logger.Output` keeps only the stored sources (`tracing.go:70`) | `Unsound` for a Logger with `Context.Ctx`, past `Output` | `narrow_needed` | "a chain call keeps every source" |
 | A source counts only when the state accepts it (`tracing.go:45`) | `Unsound`, the same program | `accepts_needed` | "a source counts in any state" |
-| A call of a func literal is what that call passes (`tracing.go:641`) | `FalseAlarm` for `id(ctxEvent)` when `id(plain)` is called too | `litAlt_needed` | "a func literal call is its returned parameter only" |
-| A func literal parameter has context when every call passes it (`tracing.go:414`) | `Unsound` for `id(plain)` when `id(ctxEvent)` is called too | `argsAll_needed` | "a func literal parameter has context when one call passes it" |
+| A call of a func literal is what that call passes (`traceBoundChain`) | `FalseAlarm` for `id(ctxEvent)` when `id(plain)` is called too | `litArg_needed` | "a func literal call is its returned parameter only" |
+| A func literal parameter has context when every call passes it (`tracing.go:414`) | `Unsound` for a terminator on the parameter, when `id(plain)` and `id(ctxEvent)` are called | `argsAll_needed` | "a func literal parameter has context when one call passes it" |
 | A store that writes the place on every run ends the walk (`store.go:2337`) | `FalseAlarm` for `h.a = plain; h.a = ctx; h.a.Msg()` | `mustStop_needed` | "a store that writes the place on every run does not end the walk" |
 | A store that may write the place does not end it (`store.go:2334`) | `Unsound` for `arr[0] = plain; arr[n] = ctx; arr[0].Msg()`, with `n` 1 | `mayContinues_needed` | "a store that may write the place ends the walk" |
 | A store to another field or element is not one of the values (`place.go:200`) | `FalseAlarm` for `h.a = ctx; h.b = plain; h.a.Msg()` | `disjoint_needed` | "a store to another field or element is one of the values the read sees" |

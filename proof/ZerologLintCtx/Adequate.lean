@@ -190,22 +190,23 @@ theorem nodeOf_litParam {p : Prog} {n : Nat} {args : List Nat}
     · simp at h
   · split <;> simp
 
-/-- The call of a func literal is an `alt` of its parameter and its argument,
-or no source. -/
+/-- The call of a func literal is a Phi of the argument it passes, or no
+source. -/
 theorem nodeOf_litCall {p : Prog} {n param arg : Nat}
     (hop : p.ops[owner n]? = some (.litCall param arg)) :
-    (∀ w, nodeOf p n = .leaf w → w = no) ∧ (∀ cs, nodeOf p n ≠ .phi cs) ∧
-    (∀ cs, nodeOf p n = .alt cs → cs = [nodeId param (stateOf n) false, nodeId arg (stateOf n) false]) := by
+    (∀ w, nodeOf p n = .leaf w → w = no) ∧
+    (∀ cs, nodeOf p n = .phi cs → cs = [nodeId arg (stateOf n) false]) ∧
+    (∀ cs, nodeOf p n ≠ .alt cs) := by
   unfold nodeOf nodeOfG nodeOfT
   simp only [Guards.real, ↓reduceIte, hop]
-  refine ⟨fun w h => ?_, fun cs => ?_, fun cs h => ?_⟩
+  refine ⟨fun w h => ?_, fun cs h => ?_, fun cs => ?_⟩
   · split at h
     · simp at h
     · simp only [Node.leaf.injEq] at h; exact h.symm
-  · split <;> simp
   · split at h
-    · simp only [Node.alt.injEq] at h; exact h.symm
+    · simp only [Node.phi.injEq] at h; exact h.symm
     · simp at h
+  · split <;> simp
 
 /-- What a func literal call leaves: its parameter bound to what it is passed,
 then its result. Each fits the graph as it stands then. -/
@@ -241,7 +242,6 @@ theorem litCall_prov (p : Prog) {x param arg : Nat} {args : List Nat} {log : Log
       rw [Prog.graph_node] at hy
       exact absurd hy ((nodeOf_litParam (p := p) (n := n) (by rw [hn]; exact hpar)).2.2 cs)
   have hlen : (log ++ [(param, v)]).length = log.length + 1 := by simp
-  have hat : (log ++ [(param, v)])[log.length]? = some (param, v) := by simp
   have hold : (log ++ [(param, v)])[j]? = some (arg, v) := by
     rw [List.getElem?_append_left hjl]; exact hj
   have h2 : Prov p.graph owner okAt (log ++ [(param, v)] ++ [(x, v)]) := by
@@ -260,22 +260,15 @@ theorem litCall_prov (p : Prog) {x param arg : Nat} {args : List Nat} {log : Log
       cases this
     · intro n cs hn hy
       rw [Prog.graph_node] at hy
-      exact absurd hy ((nodeOf_litCall (p := p) (n := n) (by rw [hn]; exact hop)).2.1 cs)
+      have hcs := (nodeOf_litCall (p := p) (n := n) (by rw [hn]; exact hop)).2.1 cs hy
+      subst hcs
+      refine ⟨nodeId arg (stateOf n) false, by simp, j, by omega, v, ?_, ?_⟩
+      · rw [owner_nodeId]; exact hold
+      · intro hok
+        simpa [okAt, stateOf_nodeId] using hok
     · intro n cs hn hy
       rw [Prog.graph_node] at hy
-      have hcs := (nodeOf_litCall (p := p) (n := n) (by rw [hn]; exact hop)).2.2 cs hy
-      subst hcs
-      refine ⟨by simp, fun c hc => ?_⟩
-      simp only [List.mem_cons, List.not_mem_nil, or_false] at hc
-      rcases hc with rfl | rfl
-      · refine ⟨log.length, by omega, v, ?_, ?_⟩
-        · rw [owner_nodeId]; exact hat
-        · intro hok
-          simpa [okAt, stateOf_nodeId] using hok
-      · refine ⟨j, by omega, v, ?_, ?_⟩
-        · rw [owner_nodeId]; exact hold
-        · intro hok
-          simpa [okAt, stateOf_nodeId] using hok
+      exact absurd hy ((nodeOf_litCall (p := p) (n := n) (by rw [hn]; exact hop)).2.2 cs)
   simpa using h2
 
 /-- An instruction that is not the call of a func literal leaves entries that

@@ -42,10 +42,10 @@ structure Guards where
   /-- `traceCommon`, `tracing.go:238-243`: every edge of a Phi must have
   context, so a Phi merges with `all`. When false, with `some`. -/
   phiAll : Bool
-  /-- `traceReturns`, `tracing.go:641`: the call of a func literal that
-  returns its parameter is the parameter, or else the argument that call
-  passes. When false, it is the parameter only. -/
-  litAlt : Bool
+  /-- `traceResult` and `traceBoundChain`, `tracing.go:650-690`: the call of a
+  func literal that returns its parameter is the argument that call passes.
+  When false, it is the parameter, which every call passes an argument for. -/
+  litArg : Bool
   /-- `traceArguments`, `tracing.go:405-415`: the parameter of a func literal
   has context when every call passes an argument that has. When false, when
   one does. -/
@@ -105,7 +105,7 @@ def Guards.real : Guards where
   nilNeutral := true
   freshNoCtx := true
   phiAll := true
-  litAlt := true
+  litArg := true
   argsAll := true
   ixCover := Ix.cover
   coverOf := id
@@ -560,12 +560,11 @@ def nodeOfT (gd : Guards) (p : Prog) (tbl : List (Option (List Out))) (n : Nat) 
     if src = false ∧ st ∈ TraceState.states ∧ args ≠ [] then
       (if gd.argsAll then Node.phi else Node.alt) (args.map fun a => nodeId a st false)
     else .leaf no
-  -- `traceReturns`, `tracing.go:641`: the parameter that it returns, or else
-  -- the argument that this call passes for it
+  -- `traceResult`, `tracing.go:650-690`: the argument that this call passes
+  -- for the parameter that it returns
   | some (.litCall param arg) =>
     if src = false ∧ st ∈ TraceState.states then
-      if gd.litAlt then .alt [nodeId param st false, nodeId arg st false]
-      else .phi [nodeId param st false]
+      .phi [nodeId (if gd.litArg then arg else param) st false]
     else .leaf no
   | some (.root known) => if src ∧ known then .leaf neutral else .leaf no
   | some (.fieldAddr _ _) => .leaf no
@@ -607,6 +606,19 @@ theorem Prog.graph_node (p : Prog) (n : Nat) : p.graph.node n = nodeOf p n := by
       omega
     simp [h, nodeOf, nodeOfG, nodeOfT, hx]
 
+/-- The tracer merges with `all` only: no node of its graph is an `alt`. -/
+theorem nodeOf_ne_alt (p : Prog) (n : Nat) (cs : List Nat) : nodeOf p n ≠ .alt cs := by
+  unfold nodeOf nodeOfG nodeOfT
+  simp only [Guards.real]
+  split <;> (repeat' split) <;> simp
+
+/-- The graph of the tracer is `PhiOnly`, so `Cycle.trace_eq_yes_iff` and
+`Cycle.trace_phi_eq` hold for it: the answer for a value is a function of
+the sources it reaches, whatever node of a loop the trace enters at (#408). -/
+theorem Prog.graph_phiOnly (p : Prog) : p.graph.PhiOnly := fun i cs => by
+  rw [Prog.graph_node]
+  exact nodeOf_ne_alt p i cs
+
 /-- What the trace answers for the value `x`, which is the receiver of a
 terminator: `receiverHasCtx` reads `traceEvent` (`tracing.go:568-571`). -/
 def Prog.verdictAtG (gd : Guards) (p : Prog) (x : Nat) : Verdict :=
@@ -614,5 +626,13 @@ def Prog.verdictAtG (gd : Guards) (p : Prog) (x : Nat) : Verdict :=
 
 /-- `verdictAtG` of the tracer. -/
 def Prog.verdictAt (p : Prog) (x : Nat) : Verdict := p.verdictAtG Guards.real x
+
+/-- What the tracer answers for a terminator is `yes` exactly when the
+sources its receiver reaches include a `yes` and no `no`. -/
+theorem Prog.verdictAt_eq_yes_iff (p : Prog) (x : Nat) :
+    p.verdictAt x = yes ↔
+      (∀ y, Reaches p.graph (nodeId x TraceState.event false) y → p.graph.node y ≠ Node.leaf no) ∧
+        ∃ y, Reaches p.graph (nodeId x TraceState.event false) y ∧ p.graph.node y = Node.leaf yes :=
+  trace_eq_yes_iff p.graph_phiOnly _
 
 end ZerologLintCtx

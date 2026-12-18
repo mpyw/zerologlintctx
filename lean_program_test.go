@@ -170,7 +170,7 @@ func TestProgramAgreesWithLean(t *testing.T) {
 		})
 	})
 	t.Run("through func literals", func(t *testing.T) {
-		shapes := checkPrograms(t, 1500, 17, genOptions{literals: true, oneTerminator: true}, false)
+		shapes := checkPrograms(t, 1500, 17, genOptions{literals: true}, false)
 		requireProgramFloors(t, shapes, map[string]int{
 			"programs": 1500, "terminators": 1500,
 			"terminator yes": 300, "terminator neutral": 10, "terminator no": 800,
@@ -487,8 +487,8 @@ func programCyclic(n int, next func(int) []int) bool {
 
 // programOrCycleHeaderFirst and programOrCycleAfterLoop are one event, which
 // has context on every path, and which a func literal that returns it is called
-// on twice: once for another event that has none. The trace answers differently
-// for the terminator in the loop and for the one after it. See #408.
+// on twice: once for another event that has none. The call in the loop is fed
+// its own result, which is a cycle through the call. See #408.
 const (
 	programOrCycleHeaderFirst = `package orcycle
 
@@ -540,11 +540,9 @@ func f(ctx context.Context, w io.Writer, c0, c1, c2 bool, n int) {
 `
 )
 
-// programOrderBoth and programOrderLoopOnly are the same loop with one
-// terminator in it. The analyzer is silent on it alone, as the model says. With
-// another terminator after the loop, which it traces first, it reports it: what
-// it kept of the loop's Phi when it traced the other one is a `no`, from the
-// entry it had there (#408).
+// programOrderBoth is a loop with one terminator in it, and another after the
+// loop, which the analyzer traces first. What it keeps of the loop's Phi then
+// must be what it finds for the loop terminator alone (#408).
 const (
 	programOrderBoth = `package order
 
@@ -571,108 +569,40 @@ func f(ctx context.Context, w io.Writer, c0, c1, c2 bool, n int) {
 	e.Msg("m") // after
 }
 `
-	programOrderLoopOnly = `package order
-
-import (
-	"context"
-	"io"
-
-	"github.com/rs/zerolog"
 )
-
-func f(ctx context.Context, w io.Writer, c0, c1, c2 bool, n int) {
-	id := func(e *zerolog.Event) *zerolog.Event { return e }
-	var e *zerolog.Event
-	if c1 {
-		e = zerolog.Ctx(ctx).Info()
-		for c0 {
-			e = id(e)
-			e.Msg("m") // loop
-		}
-		e = id(e)
-	} else {
-		e = id(e)
-	}
-	_ = e
-}
-`
-)
-
-// programLineOf is the line of src that has marker.
-func programLineOf(t *testing.T, src, marker string) int {
-	t.Helper()
-	for i, l := range strings.Split(src, "\n") {
-		if strings.HasSuffix(l, marker) {
-			return i + 1
-		}
-	}
-	t.Fatalf("no line ends with %q", marker)
-	return 0
-}
-
-// TestTraceOrderMattersToAnalyzer is the second way that a cycle through `or`
-// shows (#408): the answer for a terminator depends on which terminator the
-// analyzer traced before it, since it keeps what it found of a Phi that a
-// cycle was open on. The model answers for each terminator alone. It must
-// still differ from the analyzer here, or the gap is fixed and this row is
-// stale.
-func TestTraceOrderMattersToAnalyzer(t *testing.T) {
-	setExportCatalog(t)
-	results := runPrograms(t, []string{programOrderBoth, programOrderLoopOnly})
-	askPrograms(t, results)
-	for _, res := range results {
-		if res.err != nil {
-			t.Fatalf("the exporter refused a program: %v\n%s", res.err, res.source)
-		}
-	}
-	verdictAt := func(res *programResult, line int) string {
-		for i, l := range res.ir.TermLines {
-			if l == line {
-				return res.verdicts[i]
-			}
-		}
-		t.Fatalf("no terminator at line %d", line)
-		return ""
-	}
-	both, only := results[0], results[1]
-	loopBoth, loopOnly := programLineOf(t, programOrderBoth, "// loop"), programLineOf(t, programOrderLoopOnly, "// loop")
-	if got := verdictAt(both, loopBoth); got != "yes" {
-		t.Errorf("the model says %s for the loop terminator, want yes", got)
-	}
-	if got := verdictAt(only, loopOnly); got != "yes" {
-		t.Errorf("the model says %s for the loop terminator alone, want yes", got)
-	}
-	if only.reported[loopOnly] {
-		t.Errorf("the analyzer reports the loop terminator alone, which the model says is yes\n%s", numberedProgram(only.source))
-	}
-	if !both.reported[loopBoth] {
-		t.Errorf("the analyzer is silent on the loop terminator that it traces second: the gap of #408 is gone, so delete this test and its row\n%s", numberedProgram(both.source))
-	}
-}
 
 // TestOrCycleAgreesWithLean holds the analyzer to the Lean model on the
-// shape of #408, which the model has: the trace of an event that a func
-// literal is called on in a loop answers `no` for the terminator at the top
-// of the loop, and `yes` for the one after it, though both events have
-// context on every path (Adequate.silent_sound is why the `yes` is true, and
-// Cycle.alt_cycle_entry_matters is the same graph in miniature).
+// shape of #408: a func literal that returns its parameter, called in a loop
+// on its own result. Every terminator has context on every path, and the
+// model is silent on each (Prog.graph_phiOnly is why the answer does not
+// depend on the node of the loop that the trace enters at). In
+// programOrderBoth, the analyzer traces the terminator after the loop first,
+// and keeps what it found of the loop's Phi.
 func TestOrCycleAgreesWithLean(t *testing.T) {
 	setExportCatalog(t)
-	results := runPrograms(t, []string{programOrCycleHeaderFirst, programOrCycleAfterLoop})
+	sources := []string{programOrCycleHeaderFirst, programOrCycleAfterLoop, programOrderBoth}
+	results := runPrograms(t, sources)
 	askPrograms(t, results)
-	for i, want := range []struct {
-		verdict  string
-		reported bool
-	}{{"no", true}, {"yes", false}} {
-		res := results[i]
+	for i, res := range results {
 		if res.err != nil {
 			t.Fatalf("the exporter refused a program: %v\n%s", res.err, res.source)
 		}
-		if len(res.verdicts) != 1 || res.verdicts[0] != want.verdict {
-			t.Errorf("the Lean model says %v, want %s\n%s", res.verdicts, want.verdict, numberedProgram(res.source))
-		}
-		if got := res.reported[res.ir.TermLines[0]]; got != want.reported {
-			t.Errorf("the analyzer reports the terminator: %v, want %v\n%s", got, want.reported, numberedProgram(res.source))
+		lines := strings.Split(sources[i], "\n")
+		for k, line := range res.ir.TermLines {
+			// Each terminator has context on every path, but the one after
+			// the branch, which may log the nil event
+			want := "yes"
+			if strings.HasSuffix(lines[line-1], "// after") {
+				want = "no"
+			}
+			if res.verdicts[k] != want {
+				t.Errorf("the Lean model says %s for the terminator on line %d, want %s\n%s",
+					res.verdicts[k], line, want, numberedProgram(res.source))
+			}
+			if got := res.reported[line]; got != (want != "yes") {
+				t.Errorf("the analyzer reports the terminator on line %d: %v, want %v\n%s",
+					line, got, want != "yes", numberedProgram(res.source))
+			}
 		}
 	}
 }

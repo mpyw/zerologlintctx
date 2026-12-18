@@ -280,12 +280,17 @@ control "a fresh context counts as a context" internal/chain/tracing.go \
     's/return len\(cc\.Args\) > 0 && isFreshContext/return false \&\& isFreshContext/' \
     go test -tags leanmodel -count=1 -failfast -run TestProgramAgreesWithLean .
 control "a func literal call is its returned parameter only" internal/chain/tracing.go \
-    's/found = tr\.traceValue\(result, st\)\.or\(func\(\) verdict \{\n\t+return tr\.traceArgumentReturned\(result, fn, call, st\)\n\t+\}\)/found = tr.traceValue(result, st)/' \
+    's/return tr\.traceBoundArgument\(param, fn, call, st\)\n\}\n$/return tr.traceValue(param, st)\n}\n/' \
     go test -tags leanmodel -count=1 -failfast -run 'TestProgramAgreesWithLean|TestOrCycleAgreesWithLean' .
+control "a func literal call is its returned parameter, or else the argument" internal/chain/tracing.go \
+    's/if param, ok := origin\.\(\*ssa\.Parameter\); ok && /if param, ok := origin.(*ssa.Parameter); false \&\& ok \&\& /' \
+    go test -tags leanmodel -count=1 -failfast -run TestOrCycleAgreesWithLean .
 
+# The exporter does not give the body of a func literal, so a terminator on
+# its parameter is held to the fixtures.
 control "a func literal parameter has context when one call passes it" internal/chain/tracing.go \
     's/return all\(verdictsOf\(calls, func\(call ssa\.CallInstruction\) verdict \{/return some(verdictsOf(calls, func(call ssa.CallInstruction) verdict {/' \
-    go test -tags leanmodel -count=1 -failfast -run TestProgramAgreesWithLean .
+    go test -count=1 -run 'TestZerolog/^iife$' .
 
 control "a store that writes the place on every run does not end the walk" internal/ssaflow/store.go \
     's/(if cover == coverMay \{\n\t\t\treturn WalkOn\n\t\t\}\n\t\t)return WalkStop/$1return WalkOn/' \

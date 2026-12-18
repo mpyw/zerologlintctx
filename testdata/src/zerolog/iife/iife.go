@@ -802,6 +802,41 @@ func goodFuncLiteralReturnsParamWithCtx(ctx context.Context, logger zerolog.Logg
 	set(logger.Info()).Msg("returns its param with ctx") // OK - the func literal sets ctx
 }
 
+func badFuncLiteralReturnsParamWithFreshCtx(ctx context.Context, logger zerolog.Logger) {
+	reset := func(e *zerolog.Event) *zerolog.Event { return e.Ctx(context.Background()) }
+	reset(logger.Info().Ctx(ctx)).Msg("fresh ctx in the func literal") // want `zerolog call chain missing .Ctx\(ctx\)`
+}
+
+// The call in the loop is fed its own result. Every event it is given is the
+// one with ctx, whichever terminator the trace reaches first (#408).
+func goodFuncLiteralReturnsParamInLoop(ctx context.Context, logger zerolog.Logger, n int) {
+	id := func(e *zerolog.Event) *zerolog.Event { return e }
+	_ = id(logger.Info()) // another call, without ctx
+	l := logger.With().Ctx(ctx).Logger()
+	e := l.Info()
+	for range n {
+		e.Msg("before the call in the loop") // OK - every event here has ctx
+		e = id(e)
+	}
+	e.Msg("after the loop") // OK - every event here has ctx
+}
+
+func goodFuncLiteralReturnsParamInNestedLoop(ctx context.Context, c0, c1 bool) {
+	id := func(e *zerolog.Event) *zerolog.Event { return e }
+	var e *zerolog.Event
+	if c1 {
+		e = zerolog.Ctx(ctx).Info()
+		for c0 {
+			e = id(e)
+			e.Msg("in the loop") // OK - every event here has ctx
+		}
+		e = id(e)
+	} else {
+		e = id(e)
+	}
+	e.Msg("after the branch") // want `zerolog call chain missing .Ctx\(ctx\)`
+}
+
 func badIIFEEventParam(ctx context.Context, logger zerolog.Logger) {
 	func(e *zerolog.Event) {
 		e.Msg("iife param") // want `zerolog call chain missing .Ctx\(ctx\)`
