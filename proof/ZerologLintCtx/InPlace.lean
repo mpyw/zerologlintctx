@@ -164,13 +164,14 @@ inductive CtxOn where
 
 /-- `counts` (`event.go`), for a walk that carries `c`: a `Ctx` call on `rv`
 counts for `a` when `rv` can be `a`, and on every run that gets to it is `a`:
-it is `a` alone and never nil, or it is the Phi that `c` is
-(`onCarriedPhi`). A call on a value that can be another event, or nil, may
-write nothing to `a` (#416). With no memory, the analyzer's other case, a call
-or a receiver read from memory (`byMemory`), does not occur. -/
+it is `a` alone and never nil, or it is the Phi that `c` is, or a value of its
+chain, back through methods that return their receiver (`onCarriedPhi`). A
+call on a value that can be another event, or nil, may write nothing to `a`
+(#416). With no memory, the analyzer's other case, a call or a receiver read
+from memory (`byMemory`), does not occur. -/
 def Prog.counts (p : Prog) (rv a c : Nat) : Bool :=
   let s := p.sources rv
-  a ∈ s && ((s == [a] && !p.mayNil rv) || p.phiOf c == some rv)
+  a ∈ s && ((s == [a] && !p.mayNil rv) || ((p.phiOf c).isSome && p.phiOf c == p.phiOf rv))
 
 /-- `ctxCallOn` (`event.go`), for a walk that carries `c` at `x`: a `Ctx` call
 given a fresh context replaces the context of `a` when it can run on `a`

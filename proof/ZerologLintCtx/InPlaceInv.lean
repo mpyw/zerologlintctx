@@ -176,6 +176,7 @@ structure Prog.GInv (p : Prog) (s : St) (g : Ghost) : Prop where
   orgSome : ∀ v o, g.org v = some o → o ∈ p.sources v
   orgNone : ∀ v, Defined s.log v → g.org v = none → p.mayNil v = true
   agree : ∀ v o, g.org v = some o → p.den g v = some o
+  phiNone : ∀ v ψ, Defined s.log v → g.org v = none → p.phiOf v = some ψ → g.org ψ = none
   mono : ∀ v a u, g.clean a = true → g.org v = some a → lookup s.log v = some u → u.ok Sources.all →
     (g.heap a).ok Sources.all
   clean : ∀ a, g.clean a = false → ∃ x y, p.ctxCallOf x = some (y, true) ∧ a ∈ p.sources y
@@ -358,6 +359,7 @@ theorem Prog.GInv.init (hwf : p.wfPlace = true) (iv orc : List Nat) : p.GInv (p.
   orgSome := by intro v o h; simp [Ghost.init] at h
   orgNone := by intro v hv; simp [Defined, Prog.initSt, lookup] at hv
   agree := by intro v o h; simp [Ghost.init] at h
+  phiNone := by intro v ψ hv; simp [Defined, Prog.initSt, lookup] at hv
   mono := by intro v a u _ h; simp [Ghost.init] at h
   clean := by intro a h; simp [Ghost.init] at h
 
@@ -382,7 +384,8 @@ theorem Prog.GInv.exec_org (hwf : p.wfPlace = true) {s : St} {g : Ghost} (hI : p
     {w : Val} {o : Option Nat}
     (hsome : ∀ a, o = some a → Defined s.log a ∧ a ∈ p.sources x ∧ p.den g x = some a ∧
       (g.clean a = true → w.ok Sources.all → (g.heap a).ok Sources.all))
-    (hnone : o = none → p.mayNil x = true) :
+    (hnone : o = none → p.mayNil x = true)
+    (hphiNone : o = none → ∀ ψ, p.phiOf x = some ψ → g.org ψ = none) :
     p.GInv { s with idx := s.idx + 1, log := s.log ++ [(x, w)] } { g with org := upd g.org x o } := by
   have hxu := hI.undef hwf hb hx
   have hnp := p.instr_not_phi hwf hb (List.mem_of_getElem? hx)
@@ -407,6 +410,7 @@ theorem Prog.GInv.exec_org (hwf : p.wfPlace = true) {s : St} {g : Ghost} (hI : p
       orgSome := ?_
       orgNone := ?_
       agree := ?_
+      phiNone := ?_
       mono := ?_
       clean := hI.clean }
   · intro v hv
@@ -441,6 +445,17 @@ theorem Prog.GInv.exec_org (hwf : p.wfPlace = true) {s : St} {g : Ghost} (hI : p
     by_cases hv : v = x
     · simp only [upd, hv, ↓reduceIte] at h; subst hv; exact (hsome o' h).2.2.1
     · simp only [upd, hv, ↓reduceIte] at h; exact hI.agree v o' h
+  · intro v ψ hv h hψ
+    have hψx : ψ ≠ x := by
+      obtain ⟨_, edges, hop⟩ := p.phiOf_eq hψ
+      rintro rfl; exact hnp edges hop
+    simp only [upd, hψx, ↓reduceIte]
+    by_cases hvx : v = x
+    · simp only [upd, hvx, ↓reduceIte] at h; rw [hvx] at hψ; exact hphiNone h ψ hψ
+    · simp only [upd, hvx, ↓reduceIte] at h
+      rcases (hdef v).1 hv with h' | h'
+      · exact absurd h' hvx
+      · exact hI.phiNone v ψ h' h hψ
   · intro v a u hc h hu hok
     by_cases hv : v = x
     · simp only [upd, hv, ↓reduceIte] at h
@@ -470,6 +485,7 @@ theorem Prog.GInv.ctx_heap {s : St} {g : Ghost} (hI : p.GInv s g) {x y a ei : Na
       orgSome := hI.orgSome
       orgNone := hI.orgNone
       agree := hI.agree
+      phiNone := hI.phiNone
       mono := ?_
       clean := ?_ }
   · intro a' ha'
@@ -529,6 +545,7 @@ theorem Prog.GInv.exec_new (hwf : p.wfPlace = true) {s : St} {g : Ghost} (hI : p
       orgSome := ?_
       orgNone := ?_
       agree := ?_
+      phiNone := ?_
       mono := ?_
       clean := ?_ }
   · intro v hv
@@ -569,6 +586,17 @@ theorem Prog.GInv.exec_new (hwf : p.wfPlace = true) {s : St} {g : Ghost} (hI : p
       subst hv; subst h
       exact p.den_origin hsr hnp
     · simp only [upd, hv, ↓reduceIte] at h; exact hI.agree v o h
+  · intro v ψ hv h hψ
+    have hψx : ψ ≠ x := by
+      obtain ⟨_, edges, hop⟩ := p.phiOf_eq hψ
+      rintro rfl; exact hnp edges hop
+    simp only [upd, hψx, ↓reduceIte]
+    by_cases hvx : v = x
+    · simp [upd, hvx] at h
+    · simp only [upd, hvx, ↓reduceIte] at h
+      rcases (hdef v).1 hv with h' | h'
+      · exact absurd h' hvx
+      · exact hI.phiNone v ψ h' h hψ
   · intro v a u hc h hu hok
     by_cases hv : v = x
     · simp only [upd, hv, ↓reduceIte, Option.some.injEq] at h
@@ -605,6 +633,7 @@ theorem Prog.GInv.exec_same (hwf : p.wfPlace = true) {s : St} {g : Ghost} (hI : 
       orgSome := hI.orgSome
       orgNone := hI.orgNone
       agree := hI.agree
+      phiNone := hI.phiNone
       mono := hI.mono
       clean := hI.clean }
 
@@ -643,6 +672,24 @@ theorem Prog.isOrigin_call {x ei : Nat} {recv : Option Nat} {fresh : Bool}
 theorem Prog.lt_of_ops {x : Nat} {op : Op} (h : p.ops[x]? = some op) : x < p.ops.length :=
   (List.getElem?_eq_some_iff.1 h).1
 
+/-- A value that is not a Phi, and not a method that returns its receiver, is
+no Phi of events. -/
+theorem Prog.phiOf_none_of {x : Nat} (hs : p.sameRecv x = none)
+    (hnp : ∀ edges, p.ops[x]? ≠ some (.phi edges)) : p.phiOf x = none := by
+  cases h : p.phiOf x with
+  | none => rfl
+  | some ψ =>
+    obtain ⟨ho, edges, hψ⟩ := p.phiOf_eq h
+    rw [p.originOf_self hs] at ho
+    subst ho
+    exact absurd hψ (hnp edges)
+
+/-- A method that returns its receiver is the Phi of events its receiver is. -/
+theorem Prog.phiOf_same (hwf : p.wfPlace = true) {x y : Nat} (h : p.sameRecv x = some y) :
+    p.phiOf x = p.phiOf y := by
+  unfold Prog.phiOf
+  rw [p.originOf_same hwf h]
+
 /-- An instruction keeps `GInv`. -/
 theorem Prog.GInv.exec_step (hwf : p.wfPlace = true) {s : St} {g : Ghost} (hI : p.GInv s g)
     {blk : Block} {x : Nat} (hb : p.blocks[s.blk]? = some blk) (hx : blk.instrs[s.idx]? = some x)
@@ -657,6 +704,9 @@ theorem Prog.GInv.exec_step (hwf : p.wfPlace = true) {s : St} {g : Ghost} (hI : 
       rw [p.exec_nil hop hlog]
       simp only [Prog.ghostCall, hop]
       exact hI.exec_org hwf hb hx (o := none) (by simp) (fun _ => p.mayNil_self (Or.inl (by simp [Prog.isNil, hop])))
+        (fun _ ψ hψ => by
+          rw [p.phiOf_none_of (by simp [Prog.sameRecv, hop]) (by simp [hop])] at hψ
+          cases hψ)
     · obtain ⟨e, r, he, hr, hw, hor⟩ := p.exec_call hop hlog
       have hnew : (recv = none ∨ e.keepsEvent = false) →
           p.GInv { s with idx := s.idx + 1, log := log' } (p.ghostCall x log' g) := by
@@ -677,6 +727,9 @@ theorem Prog.GInv.exec_step (hwf : p.wfPlace = true) {s : St} {g : Ghost} (hI : 
           rw [hw _ this]
           exact hI.exec_org hwf hb hx (o := none) (by simp)
             (fun _ => p.mayNil_self (Or.inr (by simp [Prog.givesNil, hop, he, hn])))
+            (fun _ ψ hψ => by
+              rw [p.phiOf_none_of (p.sameRecv_none_of hop he hk) (by simp [hop])] at hψ
+              cases hψ)
         · simp only [hn, ↓reduceIte]
           have hsr := p.sameRecv_none_of hop he hk
           by_cases hd : (lookup log' x).isSome
@@ -712,6 +765,7 @@ theorem Prog.GInv.exec_step (hwf : p.wfPlace = true) {s : St} {g : Ghost} (hI : 
             rw [hg]
             exact hI.exec_org hwf hb hx (o := none) (by simp)
               (fun _ => p.mayNil_step hwf hxn (p.sameRecv_nilNext hsr) (hI.orgNone y hdy hya))
+              (fun _ ψ hψ => hI.phiNone y ψ hdy hya (by rwa [← p.phiOf_same hwf hsr]))
           | some a =>
             have hsa : a ∈ p.sources x := p.sources_step hwf hxn (p.sameRecv_evNext hsr) (hI.orgSome y a hya)
             have hda := hI.orgOrigin y a hya
@@ -723,7 +777,7 @@ theorem Prog.GInv.exec_step (hwf : p.wfPlace = true) {s : St} {g : Ghost} (hI : 
                 simp [Prog.ghostCall, hop, he, hk, hya, hs]
               rw [hg]
               have h1 := hI.ctx_heap hop he ⟨hrecv, hs⟩ hya
-              refine h1.exec_org hwf hb hx (o := some a) ?_ (by simp)
+              refine h1.exec_org hwf hb hx (o := some a) ?_ (by simp) (by simp)
               intro a' ha'
               cases ha'
               refine ⟨hda, hsa, ?_, ?_⟩
@@ -744,7 +798,7 @@ theorem Prog.GInv.exec_step (hwf : p.wfPlace = true) {s : St} {g : Ghost} (hI : 
               have hg : p.ghostCall x (s.log ++ [(x, w)]) g = { g with org := upd g.org x (some a) } := by
                 simp [Prog.ghostCall, hop, he, hk, hya, hs]
               rw [hg]
-              refine hI.exec_org hwf hb hx (o := some a) ?_ (by simp)
+              refine hI.exec_org hwf hb hx (o := some a) ?_ (by simp) (by simp)
               intro a' ha'
               cases ha'
               refine ⟨hda, hsa, ?_, ?_⟩
@@ -856,6 +910,7 @@ theorem Prog.GInv.enter (hwf : p.wfPlace = true) {s : St} {g : Ghost} (hI : p.GI
       orgSome := ?_
       orgNone := ?_
       agree := ?_
+      phiNone := ?_
       mono := ?_
       clean := hI.clean }
   · intro v hv
@@ -932,6 +987,21 @@ theorem Prog.GInv.enter (hwf : p.wfPlace = true) {s : St} {g : Ghost} (hI : p.GI
         simp only
         rw [hgo, ite_eq_right hψp]
         exact hag
+  · intro v ψ hv h hψ
+    by_cases hvp : v ∈ bt.phis
+    · obtain ⟨edges, hop, _⟩ := (p.wfPlace_block hwf hbt).2.2.2.2.1 v hvp
+      rw [p.phiOf_phi hop, Option.some.injEq] at hψ
+      subst hψ
+      exact h
+    · unfold Defined at hv
+      rw [hlk, ite_eq_right hvp] at hv
+      rw [hgo, ite_eq_right hvp] at h
+      have h1 := p.defBlk_phiOf hwf hψ
+      have h2 := p.before_le (hI.before v hv)
+      have hψp : ψ ∉ bt.phis := by
+        intro hm; have := hdbφ ψ hm; omega
+      rw [hgo, ite_eq_right hψp]
+      exact hI.phiNone v ψ hv h hψ
   · intro v a u hc h hu hok
     by_cases hvp : v ∈ bt.phis
     · obtain ⟨c, hcv, _, hca⟩ := hphi v a hvp h

@@ -151,10 +151,11 @@ theorem Prog.visit_stop {w : WalkFor} {c x : Nat} (h : p.visit w c x = .stop) :
   · cases h
 
 /-- A `Ctx` call where the walk stops runs on the origin on every run: on it
-alone, never nil, or on the Phi that the path carries. -/
+alone, never nil, or on the Phi that the path carries, or a value of its
+chain. -/
 theorem Prog.ctxCallOn_set {w : WalkFor} {x c : Nat} (h : p.ctxCallOn w x c = .set) :
     ∃ rv, p.ctxCallOf x = some (rv, false) ∧
-      ((p.sources rv = [w.a] ∧ p.mayNil rv = false) ∨ p.phiOf c = some rv) := by
+      ((p.sources rv = [w.a] ∧ p.mayNil rv = false) ∨ ∃ φ, p.phiOf c = some φ ∧ p.phiOf rv = some φ) := by
   unfold Prog.ctxCallOn at h
   split at h
   · split at h <;> cases h
@@ -164,7 +165,10 @@ theorem Prog.ctxCallOn_set {w : WalkFor} {x c : Nat} (h : p.ctxCallOn w x c = .s
       refine ⟨rv, hcc, ?_⟩
       unfold Prog.counts at hcnt
       simp only [Bool.and_eq_true, Bool.or_eq_true, beq_iff_eq, Bool.not_eq_true'] at hcnt
-      exact hcnt.2
+      rcases hcnt.2 with h1 | ⟨hs, he⟩
+      · exact Or.inl h1
+      · obtain ⟨φ, hφ⟩ := Option.isSome_iff_exists.1 hs
+        exact Or.inr ⟨φ, hφ, he.symm.trans hφ⟩
     · cases h
   · cases h
 
@@ -261,7 +265,15 @@ theorem Prog.FwdInv.exec (hwf : p.wfPlace = true) {w : WalkFor} {tb ti : Nat} {S
             have := hI.orgSome rv o hya
             rw [hsrc, List.mem_singleton] at this
             rw [this]
-        · simpa [Prog.den, hphi] using hden'
+        · obtain ⟨φ, hcφ, hrφ⟩ := hphi
+          have hφa : g.org φ = some w.a := by simpa [Prog.den, hcφ] using hden'
+          cases hya : g.org rv with
+          | none => rw [hI.phiNone rv φ hdr hya hrφ] at hφa; cases hφa
+          | some o =>
+            have := hI.agree rv o hya
+            simp only [Prog.den, hrφ] at this
+            rw [this] at hφa
+            exact hφa
       left
       have hg : (p.ghostCall x log' g).heap w.a = (e.results false (g.heap w.a)).getD (g.heap w.a) := by
         simp [Prog.ghostCall, hop, he, hk, hya, hs, upd]

@@ -865,7 +865,7 @@ func badEventCtxOnPhiWithNil(ctx context.Context, log zerolog.Logger, c bool) {
 	if c {
 		e = o
 	}
-	e.Ctx(ctx) // nil when c is false
+	e.Ctx(ctx)                                 // nil when c is false
 	o.Msg("ctx on a Phi of the event and nil") // want `zerolog call chain missing .Ctx\(ctx\)`
 }
 
@@ -904,7 +904,7 @@ func badEventCtxBackgroundOnPhiOfTwoEvents(ctx context.Context, log zerolog.Logg
 	} else {
 		e = b
 	}
-	e.Ctx(context.Background()) // replaces the context of a when c1 is true
+	e.Ctx(context.Background())                // replaces the context of a when c1 is true
 	a.Msg("Background on a Phi of two events") // want `zerolog call chain missing .Ctx\(ctx\)`
 }
 
@@ -926,6 +926,78 @@ func goodEventCtxOnPhiWithNilLogged(ctx context.Context, log zerolog.Logger, c b
 	}
 	e.Ctx(ctx)
 	e.Msg("ctx on the Phi with nil that is logged") // OK - nil logs nothing
+}
+
+func goodEventCtxOnChainOfPhiLogged(ctx context.Context, log zerolog.Logger, c bool) {
+	e := log.Info()
+	if c {
+		e = log.Warn()
+	}
+	e.Str("k", "v").Ctx(ctx)                          // Str returns e, whichever event it is
+	e.Msg("ctx on a chain of the Phi that is logged") // OK
+}
+
+func goodEventCtxOnPhiChainedLogged(ctx context.Context, log zerolog.Logger, c bool) {
+	var e *zerolog.Event
+	if c {
+		e = log.Info()
+	} else {
+		e = log.Warn()
+	}
+	e = e.Str("k", "v")
+	e.Ctx(ctx)
+	e.Msg("ctx on the chained Phi that is logged") // OK
+}
+
+func badEventCtxBackgroundOnPhiOfTwoEventsDeferred(ctx context.Context, log zerolog.Logger, c bool) {
+	a := log.Info().Ctx(ctx)
+	b := log.Warn().Ctx(ctx)
+	defer a.Msg("Background on a Phi of two events after the defer") // want `zerolog call chain missing .Ctx\(ctx\)`
+	e := a
+	if c {
+		e = b
+	}
+	e.Ctx(context.Background())        // replaces the context of a when c is false
+	e.Msg("the Phi, after Background") // want `zerolog call chain missing .Ctx\(ctx\)`
+}
+
+func badEventCtxBackgroundOnPhiWithDeferredEdge(ctx context.Context, log zerolog.Logger, c bool) {
+	a := log.Info().Ctx(ctx)
+	defer a.Msg("Background on a Phi with the deferred event as an edge") // want `zerolog call chain missing .Ctx\(ctx\)`
+	e := log.Warn().Ctx(ctx)
+	if c {
+		e = a
+	}
+	e.Ctx(context.Background()) // replaces the context of a when c is true
+}
+
+// LIMITATION(#447) (false positive): The walks are path-insensitive, so a nil
+// check does not narrow the receiver. The Ctx call is taken to run on nil,
+// though no run gets to it with nil.
+
+func limitationEventCtxOnPhiWithNilUnderNilCheck(ctx context.Context, log zerolog.Logger, c bool) {
+	o := log.Info()
+	var e *zerolog.Event
+	if c {
+		e = o
+	}
+	if e != nil {
+		e.Ctx(ctx)
+		o.Msg("ctx on a Phi with nil, under a nil check") // want `zerolog call chain missing .Ctx\(ctx\)`
+	}
+}
+
+func limitationEventCtxOnPhiWithNilAfterNilReturn(ctx context.Context, log zerolog.Logger, c bool) {
+	o := log.Info()
+	var e *zerolog.Event
+	if c {
+		e = o
+	}
+	if e == nil {
+		return
+	}
+	e.Ctx(ctx)
+	o.Msg("ctx on a Phi with nil, after a return on nil") // want `zerolog call chain missing .Ctx\(ctx\)`
 }
 
 // An edge of a Phi with context in its own chain needs no Ctx call, unless a
@@ -958,6 +1030,75 @@ func goodEventFreshCtxBeforePhiEdgeWithCtxSetAgain(ctx context.Context, log zero
 		r = e0
 	}
 	r.Msg("ctx after the fresh one, before an edge with ctx") // OK
+}
+
+func badEventFreshCtxBeforePhiEdgeWithLoggerCtx(ctx context.Context, log zerolog.Logger, c bool) {
+	lc := log.With().Ctx(ctx).Logger()
+	e := lc.Info() // context from the Logger, in its own chain
+	w := log.Warn()
+	var r *zerolog.Event
+	if c {
+		e.Ctx(context.Background()) // replaces it
+		r = e
+	} else {
+		w.Ctx(ctx)
+		r = w
+	}
+	r.Msg("fresh ctx before an edge with ctx from the Logger") // want `zerolog call chain missing .Ctx\(ctx\)`
+}
+
+// LIMITATION(#446) (false positive): Any fresh Ctx call that can run on the
+// event makes an edge with context of its own carry it, even one that cannot
+// run before the terminator: in a branch that returns, or after it.
+
+func limitationEventFreshCtxThatReturnsBeforePhiEdgeWithCtx(ctx context.Context, log zerolog.Logger, c, d bool) {
+	lc := log.With().Ctx(ctx).Logger()
+	e := lc.Info()
+	if d {
+		e.Ctx(context.Background()).Msg("detached") // want `zerolog call chain missing .Ctx\(ctx\)`
+		return
+	}
+	r := e
+	if c {
+		w := log.Warn()
+		w.Ctx(ctx)
+		r = w
+	}
+	r.Msg("the fresh call returns before") // want `zerolog call chain missing .Ctx\(ctx\)`
+}
+
+func limitationEventFreshCtxAfterPhiEdgeWithCtx(ctx context.Context, log zerolog.Logger, c, d bool) {
+	lc := log.With().Ctx(ctx).Logger()
+	e := lc.Info()
+	r := e
+	if c {
+		w := log.Warn()
+		w.Ctx(ctx)
+		r = w
+	}
+	if d {
+		r.Msg("the fresh call comes after") // want `zerolog call chain missing .Ctx\(ctx\)`
+		return
+	}
+	e.Ctx(context.Background()).Msg("detached") // want `zerolog call chain missing .Ctx\(ctx\)`
+}
+
+func limitationEventFreshCtxThatContinuesBeforePhiEdgeWithCtx(ctx context.Context, log zerolog.Logger, xs []int) {
+	lc := log.With().Ctx(ctx).Logger()
+	for _, x := range xs {
+		e := lc.Info()
+		if x < 0 {
+			e.Ctx(context.Background()).Msg("detached") // want `zerolog call chain missing .Ctx\(ctx\)`
+			continue
+		}
+		r := e
+		if x > 10 {
+			w := log.Warn()
+			w.Ctx(ctx)
+			r = w
+		}
+		r.Int("x", x).Msg("the fresh call continues before") // want `zerolog call chain missing .Ctx\(ctx\)`
+	}
 }
 
 // In a loop, a Phi of a later block gets its value on this run after the

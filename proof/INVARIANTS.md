@@ -329,7 +329,7 @@ theorem that the analyzer reports it, beside that run.
 
 | What the walk asks | Before | Theorem | Issue |
 | --- | --- | --- | --- |
-| A `Ctx` call given the context in scope counts only on the event alone, never nil, or on the Phi the path carries (`counts`) | `var e *Event; if c { e = o }; e.Ctx(ctx); o.Msg("x")` was silent, and a call on a Phi of two events counted for both | `inPlace_ctxOnNil_reported`, `inPlace_ctxOnTwo_reported` | #416 |
+| A `Ctx` call given the context in scope counts only on the event alone, never nil, or on the Phi the path carries or a value of its chain (`counts`) | `var e *Event; if c { e = o }; e.Ctx(ctx); o.Msg("x")` was silent, and a call on a Phi of two events counted for both | `inPlace_ctxOnNil_reported`, `inPlace_ctxOnTwo_reported` | #416 |
 | A fresh `Ctx` call that can run on the event counts (`ctxCallOn`) | `o.Ctx(ctx); e.Ctx(context.Background()); o.Msg("x")`, with `e` a Phi of `o` and another event, was silent | `inPlace_freshOnTwo_reported` | #416 |
 | An edge with context of its own ends a path only when no fresh `Ctx` call can run on the event (`isOther`, `freshCanRun`) | The walk ended the path at the edge, before the fresh call | `inPlace_freshEdge_reported` | #414 |
 | Only the Phi the path carries decides its edges (`edgeCarries`) | A Phi edge from the iteration before dropped a path that the receiver does not take | `inPlace_loop_reported` | #423 |
@@ -341,7 +341,8 @@ receiver read from memory, which the model has none of: the known limitation
 "Events stored back".
 
 Each guard of the walk has a control. No guard needs a Lean counterexample:
-the differential test reaches each one.
+the differential test reaches each one but the chain of the carried Phi,
+which the fixtures reach.
 
 | Guard | Control |
 | --- | --- |
@@ -356,6 +357,7 @@ the differential test reaches each one.
 | A `Ctx` call counts only on one event (`counts`) | "a Ctx call in place counts for every event it can run on" |
 | ... that is never nil (`counts`, #416) | "a Ctx call in place counts on a value that may be nil" |
 | ... or on the Phi the path carries (`onCarriedPhi`) | "a Ctx call in place on the Phi the path carries does not count" |
+| ... or on a value of its chain (`onCarriedPhi`) | "a Ctx call in place on a chain of the Phi the path carries does not count", against the `inplace` fixtures: the differential test seldom draws the shape |
 | A call on a Phi of events counts for none of them, unless read from memory (`byMemory`, #416) | "a Ctx call in place on a Phi counts for each event the receiver can be" |
 | A fresh `Ctx` call that can run on the event counts (`freshOn`, #416) | "a fresh Ctx call in place counts only on the event alone" |
 

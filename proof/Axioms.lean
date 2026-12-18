@@ -260,8 +260,10 @@ import ZerologLintCtx
 #print axioms ZerologLintCtx.Prog.phi_nilNext
 #print axioms ZerologLintCtx.Prog.phiEdge_spec
 #print axioms ZerologLintCtx.Prog.phiOf_eq
+#print axioms ZerologLintCtx.Prog.phiOf_none_of
 #print axioms ZerologLintCtx.Prog.phiOf_of_phi
 #print axioms ZerologLintCtx.Prog.phiOf_phi
+#print axioms ZerologLintCtx.Prog.phiOf_same
 #print axioms ZerologLintCtx.Prog.phiVal_eq
 #print axioms ZerologLintCtx.Prog.placed_at
 #print axioms ZerologLintCtx.Prog.placeOf_root

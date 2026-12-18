@@ -413,6 +413,11 @@ control "a Ctx call in place on a Phi counts for each event the receiver can be"
 control "a Ctx call in place on the Phi the path carries does not count" internal/chain/event.go \
     's/\tcase q\.onCarriedPhi\(cc, carried\):\n\t\treturn true\n//' \
     "${inplace[@]}"
+# The generated programs seldom call Ctx on a chain of a Phi, so the fixtures
+# catch this one, not TestCtxInPlaceAgreesWithLean.
+control "a Ctx call in place on a chain of the Phi the path carries does not count" internal/chain/event.go \
+    's/eventOrigin\(cc\.recv\.next\[0\], q\.ix\.closures\) == phi/cc.recv.next[0] == phi/' \
+    go test -count=1 -run 'TestZerolog/inplace' .
 control "a fresh Ctx call in place counts only on the event alone" internal/chain/event.go \
     's/\(len\(cc\.sources\.list\) == 1 \|\| carried != nil && !q\.byMemory\(cc\)\)/len(cc.sources.list) == 1/' \
     "${inplace[@]}"

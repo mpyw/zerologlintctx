@@ -507,11 +507,21 @@ func (q *eventQuery) onCarried(cc *eventCtxCall, carried ssa.Value) bool {
 }
 
 // onCarriedPhi reports whether the receiver of cc is the Phi that carried is
-// (see eventQuery.onCarried), that Phi itself, not a value of its chain: a
-// method on the way, such as Event.Discard, may give nil.
+// (see eventQuery.onCarried), or a value of its chain: back through methods
+// that return the event they run on (see eventOrigin), and no read from
+// memory. Such a method returns its receiver, so the call runs on the event
+// of the path. Event.Discard returns nil, so a chain through it is not one:
+//
+//	e := logger.Info()
+//	if cond {
+//	    e = logger.Warn()
+//	}
+//	e.Str("k", "v").Ctx(ctx) // on e, whichever event it is
+//	e.Msg("x")               // OK
 func (q *eventQuery) onCarriedPhi(cc *eventCtxCall, carried ssa.Value) bool {
 	phi, ok := q.ix.phiOf(carried)
-	return ok && len(cc.recv.next) == 1 && cc.recv.read == nil && len(cc.recv.more) == 0 && cc.recv.next[0] == phi
+	return ok && len(cc.recv.next) == 1 && cc.recv.read == nil && len(cc.recv.more) == 0 &&
+		eventOrigin(cc.recv.next[0], q.ix.closures) == phi
 }
 
 // phiOf returns the Phi of events that v is, back through the methods that
