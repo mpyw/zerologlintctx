@@ -18,7 +18,7 @@ e.Ctx(ctx)
 ```
 
 The analyzer checks such a terminator at each return after the `defer`
-(`ctxSetAfterDefer`, `internal/chain/event.go:737`). That is the chain
+(`ctxSetAfterDefer`, `internal/chain/event.go:747`). That is the chain
 statement, and its hypothesis is that each call before the return returned.
 A call that panics runs the terminator at the call, which the analyzer does
 not check (the known limitation "Panics", in `docs/ARCHITECTURE.md`).

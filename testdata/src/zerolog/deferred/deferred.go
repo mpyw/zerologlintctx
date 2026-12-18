@@ -122,6 +122,54 @@ func badDeferredMsgFreshCtxOnLoopPhiSameIteration(ctx context.Context, log zerol
 	}
 }
 
+// The loop Phi runs again with the deferred event when the branch that makes
+// a new event is not taken, so the fresh Ctx call after the loop can run on it
+// (#432).
+func badDeferredMsgFreshCtxAfterLoopPhiFedBack(ctx context.Context, log zerolog.Logger, n int, cond bool) {
+	e := log.Info().Ctx(ctx)
+	for attempt := 0; attempt < n; attempt++ {
+		if attempt == 0 {
+			defer e.Msg("deferred, loop Phi fed back") // want `zerolog call chain missing .Ctx\(ctx\)`
+		}
+		if cond {
+			e = log.Warn().Ctx(ctx)
+		}
+	}
+	e.Ctx(context.Background())
+}
+
+// The Phi runs again on a later iteration, but picks one of two events made
+// once, before the loop, so it can hold the deferred event again (#432).
+func badDeferredMsgFreshCtxOnPhiOfEventsMadeOnce(ctx context.Context, log zerolog.Logger, n int, cond bool) {
+	a := log.Info().Ctx(ctx)
+	b := log.Warn().Ctx(ctx)
+	for attempt := 0; attempt < n; attempt++ {
+		e := a
+		if cond {
+			e = b
+		}
+		if attempt == 0 {
+			defer e.Msg("deferred, Phi of events made once") // want `zerolog call chain missing .Ctx\(ctx\)`
+		} else {
+			e.Ctx(context.Background())
+		}
+	}
+}
+
+// The loop Phi runs again with the Info event of the next iteration, which is
+// made in the loop, so it is not the deferred one.
+func goodDeferredMsgFreshCtxAfterLoopOnNextRun(ctx context.Context, log zerolog.Logger, n int) {
+	e := log.Warn().Ctx(ctx)
+	for attempt := 0; attempt < n; attempt++ {
+		a := log.Info().Ctx(ctx)
+		if attempt == 1 {
+			defer e.Msg("deferred, the Info event of the iteration before") // OK - the Ctx call after the loop is on a later Info event
+		}
+		e = a
+	}
+	e.Ctx(context.Background())
+}
+
 func goodDeferredChainCtxOnEachBranch(ctx context.Context, other context.Context, log zerolog.Logger, cond bool) {
 	e := log.Info()
 	defer e.Str("k", "v").Msg("deferred chain, ctx on each branch") // OK - .Ctx() runs on every path to the return
@@ -129,6 +177,22 @@ func goodDeferredChainCtxOnEachBranch(ctx context.Context, other context.Context
 		e.Ctx(ctx)
 	} else {
 		e.Ctx(other)
+	}
+}
+
+// LIMITATION(#430) (false positive): The walk from the defer does not know the
+// branch conditions, so it takes a path that no run takes: attempt == 0 and
+// attempt == 1 on the same iteration.
+func limitationDeferredMsgFreshCtxOnExclusiveBranch(ctx context.Context, log zerolog.Logger, n int) {
+	e := log.Info().Ctx(ctx)
+	for attempt := 0; attempt < n; attempt++ {
+		if attempt == 0 {
+			defer e.Msg("deferred, fresh ctx on another iteration") // want `zerolog call chain missing .Ctx\(ctx\)`
+		}
+		if attempt == 1 {
+			e.Ctx(context.Background())
+		}
+		e = log.Warn().Ctx(ctx)
 	}
 }
 
