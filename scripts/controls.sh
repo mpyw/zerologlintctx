@@ -453,6 +453,11 @@ control "the walk to the returns after a defer drops the receiver at a Phi of it
 control "the walk to the returns after a defer takes an event made in a loop for the deferred one" internal/chain/event.go \
     's/ \&\& q\.ix\.loopOrigin\(src, q\.fn\) == nil\n/\n/' \
     go test -count=1 -run 'TestZerolog/deferred' .
+# Its work, which grows with the cube of the Phis in a loop when each path
+# keeps a Phi that no path looks at again (#445).
+control "the walk to the returns after a defer keeps a Phi no path looks at" internal/chain/event.go \
+    's/if via != nil \&\& !q\.ix\.viaKept\(via\)\[b\] \{/if false {/' \
+    go test -count=1 -run 'TestEventQueryWorkIsQuadratic/^deferloop$' ./internal/chain
 
 # The library table: zerologapi.go against Zerolog.lean, on zerolog itself.
 control "Logger.Output keeps every source" internal/zerologapi/zerologapi.go \

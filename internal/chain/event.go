@@ -226,6 +226,16 @@ type eventIndex struct {
 	//
 	//declscope:private
 	ctxRuns map[eventCtxRun]*eventRuns
+	// edgesOf holds, for each function asked about, the edges of its Phis
+	// that each Phi is (see eventIndex.phiEdgesOf).
+	//
+	//declscope:private
+	edgesOf map[*ssa.Function]map[*ssa.Phi][]*ssa.BasicBlock
+	// kept holds the blocks found by eventIndex.viaKept for each Phi asked
+	// about.
+	//
+	//declscope:private
+	kept map[*ssa.Phi]map[*ssa.BasicBlock]bool
 	// work counts the values expanded, the instructions and edges walked,
 	// and the events compared, which the tests bound.
 	//
@@ -250,6 +260,8 @@ func newEventIndex(positions ssaflow.Positions, closures *ssaflow.Closures) *eve
 		loops:     make(map[ssa.Instruction]bool),
 		reachable: make(map[eventReach]func(ssaflow.WalkPoint) bool),
 		ctxRuns:   make(map[eventCtxRun]*eventRuns),
+		edgesOf:   make(map[*ssa.Function]map[*ssa.Phi][]*ssa.BasicBlock),
+		kept:      make(map[*ssa.Phi]map[*ssa.BasicBlock]bool),
 	}
 }
 
@@ -909,7 +921,76 @@ func (q *eventQuery) carriedOn(b *ssa.BasicBlock, i int, src eventSource, p even
 	if phi.Block() == b && !holds(phi.Edges[i]) && !q.sameEventOn(phi.Edges[i], src) {
 		return eventReturnPath{set: p.set} // The Phi holds another event from here
 	}
+	if via != nil && !q.ix.viaKept(via)[b] {
+		via = nil // No path from b looks at via, so the paths are one
+	}
 	return eventReturnPath{set: p.set, carried: p.carried, via: via}
+}
+
+// viaKept returns the blocks at whose top via, as eventReturnPath.via, can
+// still change a path: a path from there takes an edge of a Phi that is via
+// (see eventIndex.phiOf) before it runs via again. Elsewhere, a path with via
+// goes on as one without it, so the walk of eventQuery.ctxSetAfterDefer
+// takes the two as one. Otherwise each path that keeps a Phi of a loop
+// walks the rest of the loop again:
+//
+//	for range n {
+//	    defer e.Msg("x")
+//	    if cond {
+//	        e = logger.Warn().Ctx(ctx)
+//	    }               // a Phi of e, which only the next one looks at
+//	    if cond {
+//	        e = logger.Warn().Ctx(ctx)
+//	    }               // so a path past here that keeps it is one without
+//	}
+func (ix *eventIndex) viaKept(via *ssa.Phi) map[*ssa.BasicBlock]bool {
+	if kept, ok := ix.kept[via]; ok {
+		return kept
+	}
+	kept := make(map[*ssa.BasicBlock]bool)
+	queue := slices.Clone(ix.phiEdgesOf(via.Parent())[via])
+	for len(queue) > 0 {
+		b := queue[len(queue)-1]
+		queue = queue[:len(queue)-1]
+		if kept[b] {
+			continue
+		}
+		kept[b] = true
+		if b == via.Block() {
+			continue // A path into b runs via again
+		}
+		for _, pred := range b.Preds {
+			ix.work++
+			queue = append(queue, pred)
+		}
+	}
+	ix.kept[via] = kept
+	return kept
+}
+
+// phiEdgesOf returns, for each Phi of fn that an edge of a Phi of fn is (see
+// eventIndex.phiOf), the predecessors those edges come from.
+func (ix *eventIndex) phiEdgesOf(fn *ssa.Function) map[*ssa.Phi][]*ssa.BasicBlock {
+	if edges, ok := ix.edgesOf[fn]; ok {
+		return edges
+	}
+	edges := make(map[*ssa.Phi][]*ssa.BasicBlock)
+	for _, b := range fn.Blocks {
+		for _, instr := range b.Instrs {
+			next, ok := instr.(*ssa.Phi)
+			if !ok {
+				break
+			}
+			for i, edge := range next.Edges {
+				ix.work++
+				if on, ok := ix.phiOf(edge); ok {
+					edges[on] = append(edges[on], b.Preds[i])
+				}
+			}
+		}
+	}
+	ix.edgesOf[fn] = edges
+	return edges
 }
 
 // sameEventOn reports whether v is src alone, and src is made at most once in

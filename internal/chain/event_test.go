@@ -69,16 +69,16 @@ func eventQueryWork(fn *ssa.Function) (accepted, terminators, work int) {
 	ix := newEventIndex(make(ssaflow.Positions), ssaflow.NewClosures())
 	noCtx := func(ssa.Value) bool { return false }
 	for instr := range ssaflow.InstrsIn(fn) {
-		call, ok := instr.(*ssa.Call)
+		call, ok := instr.(ssa.CallInstruction)
 		if !ok {
 			continue
 		}
-		c, ok := calleeOf(&call.Call, ix.closures)
+		c, ok := calleeOf(call.Common(), ix.closures)
 		if !ok || c.api.Kind != zerologapi.KindTerminator {
 			continue
 		}
 		terminators++
-		if ix.eventCtxSetInPlace(c, call, false, noCtx) {
+		if ix.eventCtxSetInPlace(c, instr, false, noCtx) {
 			accepted++
 		}
 	}
@@ -115,6 +115,16 @@ func f(ctx context.Context, l zerolog.Logger) {
 			b.WriteString("\tif sink {\n\t\th.e = l.Warn()\n\t}\n\th.e.Ctx(ctx)\n\th.e.Msg(\"x\")\n")
 		}
 		b.WriteString("\t}\n")
+	case "deferloop":
+		// One defer in a loop, then n Phis of its receiver and another
+		// event, and one Ctx call given a fresh context elsewhere: each
+		// walk from the defer, one for each event, passes the n Phis (#445)
+		b.WriteString("\tl.Debug().Ctx(context.Background()).Msg(\"y\")\n")
+		b.WriteString("\te := l.Info().Ctx(ctx)\n\tfor sink {\n\t\tif sink {\n\t\t\tdefer e.Msg(\"x\")\n\t\t}\n")
+		for range n {
+			b.WriteString("\t\tif sink {\n\t\t\te = l.Warn().Ctx(ctx)\n\t\t}\n")
+		}
+		b.WriteString("\t\tif sink {\n\t\t\te.Ctx(ctx)\n\t\t}\n\t}\n")
 	case "onevmany":
 		// One Ctx call on another event, so that the function has one
 		b.WriteString("\tl.Debug().Ctx(ctx).Msg(\"y\")\n\te := l.Info()\n")
@@ -130,14 +140,15 @@ func TestEventQueryWorkIsQuadratic(t *testing.T) {
 	t.Parallel()
 	for _, tt := range []struct {
 		shape string
-		// extra is the terminators but the n repeated
-		extra int
+		// terminators tells how many terminators there are
+		terminators func(n int) int
 		// accepts tells how many terminators are accepted
 		accepts func(n int) int
 	}{
-		{"fieldphi", 0, func(n int) int { return n }},
-		{"fieldphiloop", 0, func(n int) int { return n }},
-		{"onevmany", 1, func(int) int { return 1 }}, // The one with Ctx in its chain
+		{"fieldphi", func(n int) int { return n }, func(n int) int { return n }},
+		{"fieldphiloop", func(n int) int { return n }, func(n int) int { return n }},
+		{"onevmany", func(n int) int { return n + 1 }, func(int) int { return 1 }}, // The one with Ctx in its chain
+		{"deferloop", func(int) int { return 2 }, func(int) int { return 1 }},
 	} {
 		t.Run(tt.shape, func(t *testing.T) {
 			t.Parallel()
@@ -145,7 +156,7 @@ func TestEventQueryWorkIsQuadratic(t *testing.T) {
 			works := make(map[int]int)
 			for _, n := range []int{small, large} {
 				accepted, terminators, work := eventQueryWork(eventFunc(t, eventShapeSrc(tt.shape, n)))
-				if terminators != n+tt.extra || accepted != tt.accepts(n) {
+				if terminators != tt.terminators(n) || accepted != tt.accepts(n) {
 					t.Fatalf("n = %d: %d of %d terminators accepted, want %d", n, accepted, terminators, tt.accepts(n))
 				}
 				works[n] = work
