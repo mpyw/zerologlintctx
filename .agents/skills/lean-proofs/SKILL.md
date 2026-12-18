@@ -16,7 +16,7 @@ The plan is the roadmap issue, mpyw/zerologlintctx#404. `proof/INVARIANTS.md` li
 | `ZLC_LEAN_MODEL=$PWD/proof/.lake/build/bin/zlcmodel go test -tags leanmodel -count=1 -timeout 30m ./...` | The differential tests. A missing binary fails them |
 | `./scripts/controls.sh` | Seeds one bug at a time, and requires a check to catch each |
 | `TestProgramAgreesWithLean` (root package) | Generates programs, reads their SSA into `Prog` (`lean_export_test.go`), and holds the analyzer to `Prog.verdictAt`. A shape that has no floor in `requireProgramFloors` is not tested |
-| `TestCtxInPlaceAgreesWithLean` (root package) | Generates functions with `Ctx` calls in place with `pgregory.net/rapid` (`lean_inplace_test.go`), and holds the analyzer to `Prog.silentAt`. A failing batch shrinks to one small function. Each guard of the walk has a floor |
+| `TestCtxInPlaceAgreesWithLean` (root package) | Generates functions with `Ctx` calls in place with `pgregory.net/rapid` (`lean_inplace_test.go`), and holds the analyzer to `Prog.silentAt`, or `Prog.silentDeferred` for a deferred terminator. A failing batch shrinks to one small function. Each guard of the walk has a floor |
 
 ## Do not hide the risk in a hypothesis
 
@@ -90,6 +90,7 @@ A soundness theorem rests on two ports. Each port needs a differential test on g
 | The trace state | `traceState` | `TestTraceStateAgreesWithLean`, `internal/chain/lean_tracing_test.go` |
 | zerolog's effect on the context | `zerologapi.Classify`, on every function and method of zerolog | `TestLibraryModelAgreesWithLean`, `internal/zerologapi/lean_test.go` |
 | The walk for `Ctx` in place | `eventCtxSetInPlace` | `TestCtxInPlaceAgreesWithLean`, `lean_inplace_test.go` |
+| The answer for a deferred terminator, at the returns | `ctxSetAfterDefer` | `TestCtxInPlaceAgreesWithLean`, `lean_inplace_test.go` |
 | zerolog's effect on the context | zerolog, run on the same inputs | Not yet: the oracle of roadmap step 6. Until then, the port is tied to zerolog by reading, and by the `file:line` check |
 
 Expose each in `Main.lean`. Seed a bug in `scripts/controls.sh` that each test must catch. Don't change a ported definition to make a proof easier. Prove a lemma about it instead.

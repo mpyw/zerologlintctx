@@ -148,10 +148,12 @@ const (
 )
 
 // eventReturnWalk is a walk to the returns of a function, from a point, with
-// the event's context set there or not.
+// the event's context set there or not, and carrying the receiver or not
+// (see eventQuery.ctxSetAtReturns).
 type eventReturnWalk struct {
-	from ssaflow.WalkPoint
-	set  bool
+	from  ssaflow.WalkPoint
+	set   bool
+	carry bool
 }
 
 // eventIndex finds the events each value of a chain can be, and keeps what it
@@ -738,44 +740,72 @@ func (q *eventQuery) ctxSetAfterDefer(src eventSource, d *ssa.Defer, set bool) b
 	if !set && !q.hasCtxCallOn(src) {
 		return false // A path that never returns does not end the walk
 	}
-	return q.ctxSetAtReturns(src, ssaflow.WalkPointAfter(d, q.ix.positions), set, make(map[eventReturnWalk]bool))
+	walk := eventReturnWalk{from: ssaflow.WalkPointAfter(d, q.ix.positions), set: set, carry: true}
+	return q.ctxSetAtReturns(src, walk, make(map[eventReturnWalk]bool))
 }
 
-// ctxSetAtReturns reports whether, on every path from the point from to a
+// ctxSetAtReturns reports whether, on every path from the point w.from to a
 // return, src has context there: the last Ctx call on src on the path is
-// given the context in scope, or there is none, and set tells that src has
-// context at from. A path that makes src again, in a loop, has another event
+// given the context in scope, or there is none, and w.set tells that src has
+// context at w.from. A path that makes src again, in a loop, has another event
 // after, so what src has there holds. A walk reached again while it is in
 // progress, through a loop, adds nothing.
-func (q *eventQuery) ctxSetAtReturns(src eventSource, from ssaflow.WalkPoint, set bool, walks map[eventReturnWalk]bool) bool {
-	key := eventReturnWalk{from: from, set: set}
-	if done, ok := walks[key]; ok {
+//
+// With w.carry, the walk carries the receiver, so a fresh Ctx call on the Phi
+// it is counts (see eventQuery.freshOnCarried). A path that runs that Phi
+// again, in a loop, goes on without it, as the Phi holds the event of the next
+// iteration from there:
+//
+//	e := logger.Info().Ctx(ctx)
+//	for i := range n {
+//	    if i == 0 {
+//	        defer e.Msg("x")            // silent: Info has context at the return
+//	    } else {
+//	        e.Ctx(context.Background()) // on the Warn event of the iteration before
+//	    }
+//	    e = logger.Warn().Ctx(ctx)
+//	}
+func (q *eventQuery) ctxSetAtReturns(src eventSource, w eventReturnWalk, walks map[eventReturnWalk]bool) bool {
+	if done, ok := walks[w]; ok {
 		return done
 	}
-	walks[key] = true
+	walks[w] = true
 	def := q.defOf(src)
+	var carried ssa.Value
+	if w.carry {
+		carried = q.carriedValue(nil)
+	}
+	phi, _ := q.ix.phiOf(carried)
 	end := ssaflow.WalkAbort
-	if set {
+	if w.set {
 		end = ssaflow.WalkStop
 	}
-	done := ssaflow.WalkFwd(from, func(instr ssa.Instruction) ssaflow.WalkStep {
+	// goOn goes on from after instr, where src has context or not (set), and
+	// the walk carries the receiver or not (carry)
+	goOn := func(instr ssa.Instruction, set, carry bool) ssaflow.WalkStep {
+		after := eventReturnWalk{from: ssaflow.WalkPointAfter(instr, q.ix.positions), set: set, carry: carry}
+		if q.ctxSetAtReturns(src, after, walks) {
+			return ssaflow.WalkStop
+		}
+		return ssaflow.WalkAbort
+	}
+	done := ssaflow.WalkFwd(w.from, func(instr ssa.Instruction) ssaflow.WalkStep {
 		q.ix.work++
 		if instr == def {
 			return end // The event is made again, so a Ctx call after is on another one
 		}
-		if found := q.ctxCallOn(instr, src, nil, false); found != eventCtxNone {
-			after := ssaflow.WalkPointAfter(instr, q.ix.positions)
-			if q.ctxSetAtReturns(src, after, found == eventCtxSet, walks) {
-				return ssaflow.WalkStop
-			}
-			return ssaflow.WalkAbort
+		if at, ok := instr.(*ssa.Phi); ok && at == phi {
+			return goOn(instr, w.set, false) // The Phi holds the event of the next iteration
+		}
+		if found := q.ctxCallOn(instr, src, carried, false); found != eventCtxNone {
+			return goOn(instr, found == eventCtxSet, w.carry)
 		}
 		if _, ok := instr.(*ssa.Return); ok {
 			return end
 		}
 		return ssaflow.WalkOn
 	})
-	walks[key] = done
+	walks[w] = done
 	return done
 }
 

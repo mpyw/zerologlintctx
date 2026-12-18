@@ -34,8 +34,8 @@ not check (the known limitation "Panics", in `docs/ARCHITECTURE.md`).
 
 The model checks a deferred terminator by the walk back from each return
 (`Prog.silentDeferred`). The analyzer walks forward from the `defer` to the
-returns. No differential test holds the two together yet: the exporter of
-`lean_inplace_test.go` refuses a `defer`.
+returns. `TestCtxInPlaceAgreesWithLean` holds the two together, both ways,
+for a `defer` with no branch or loop around it (`proof/INVARIANTS.md`).
 -/
 
 namespace ZerologLintCtx

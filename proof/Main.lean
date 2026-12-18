@@ -247,11 +247,16 @@ def call (j : Json) : Except String Json := do
     return toJson (terms.map fun x => verdictName (p.verdictAt x))
   | "inPlace" =>
     -- the analyzer's answer for each terminator, by the id of its call, and
-    -- what its walks met, for the floors of the test
+    -- what its walks met, for the floors of the test. A terminator in
+    -- `deferred` is answered at the returns after it (`Prog.silentDeferred`),
+    -- with its answer at its own point beside it (`atPoint`)
     let p ← progOf j
     let terms ← j.getObjValAs? (List Nat) "terms"
-    return toJson (terms.map fun t => Json.mkObj
-      [("silent", toJson (p.silentAt t)), ("met", toJson (p.inPlaceMet t))])
+    let deferred := (j.getObjValAs? (List Nat) "deferred").toOption.getD []
+    return toJson (terms.map fun t =>
+      if deferred.contains t then Json.mkObj
+        [("silent", toJson (p.silentDeferred t)), ("atPoint", toJson (p.silentAt t)), ("met", toJson ([] : List String))]
+      else Json.mkObj [("silent", toJson (p.silentAt t)), ("met", toJson (p.inPlaceMet t))])
   | "catalog" => return Json.arr (catalog.map entryJson).toArray
   | other => throw s!"unknown fn {other}"
 
