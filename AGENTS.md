@@ -47,7 +47,7 @@ scripts/corpus.sh
 ./proof/verify.sh
 
 # Hold the Go code to the Lean model, on generated inputs
-ZLC_LEAN_MODEL=$PWD/proof/.lake/build/bin/zlcmodel go test -tags leanmodel -count=1 ./...
+ZLC_LEAN_MODEL=$PWD/proof/.lake/build/bin/zlcmodel go test -tags leanmodel -count=1 -timeout 30m ./...
 
 # Seed a bug under each check, and require the check to catch it. Bugs in Go
 # files go through -overlay, ZLC_CONTROLS_JOBS at once (default: the CPU count).

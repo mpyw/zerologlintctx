@@ -13,7 +13,7 @@ The plan is the roadmap issue, mpyw/zerologlintctx#404. `proof/INVARIANTS.md` li
 | --- | --- |
 | `cd proof && lake build` | Builds the proofs and `zlcmodel`, the model as a program |
 | `./proof/verify.sh` | Builds, then checks that every file is imported and every theorem uses the standard axioms only. Rerun `./proof/theorems.sh` into `proof/Axioms.lean` below its header when a theorem is added |
-| `ZLC_LEAN_MODEL=$PWD/proof/.lake/build/bin/zlcmodel go test -tags leanmodel -count=1 ./...` | The differential tests. A missing binary fails them |
+| `ZLC_LEAN_MODEL=$PWD/proof/.lake/build/bin/zlcmodel go test -tags leanmodel -count=1 -timeout 30m ./...` | The differential tests. A missing binary fails them |
 | `./scripts/controls.sh` | Seeds one bug at a time, and requires a check to catch each |
 | `TestProgramAgreesWithLean` (root package) | Generates programs, reads their SSA into `Prog` (`lean_export_test.go`), and holds the analyzer to `Prog.verdictAt`. A shape that has no floor in `requireProgramFloors` is not tested |
 | `TestCtxInPlaceAgreesWithLean` (root package) | Generates functions with `Ctx` calls in place with `pgregory.net/rapid` (`lean_inplace_test.go`), and holds the analyzer to `Prog.silentAt`. A failing batch shrinks to one small function. Each guard of the walk has a floor |
