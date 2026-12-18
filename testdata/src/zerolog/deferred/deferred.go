@@ -180,6 +180,22 @@ func goodDeferredChainCtxOnEachBranch(ctx context.Context, other context.Context
 	}
 }
 
+// LIMITATION(#430) (false positive): The walk from the defer does not know the
+// branch conditions, so it takes a path that no run takes: attempt == 0 and
+// attempt == 1 on the same iteration.
+func limitationDeferredMsgFreshCtxOnExclusiveBranch(ctx context.Context, log zerolog.Logger, n int) {
+	e := log.Info().Ctx(ctx)
+	for attempt := 0; attempt < n; attempt++ {
+		if attempt == 0 {
+			defer e.Msg("deferred, fresh ctx on another iteration") // want `zerolog call chain missing .Ctx\(ctx\)`
+		}
+		if attempt == 1 {
+			e.Ctx(context.Background())
+		}
+		e = log.Warn().Ctx(ctx)
+	}
+}
+
 // ===== DEFERRED CLOSURES =====
 
 func evilDeferredClosure(ctx context.Context, logger zerolog.Logger) {

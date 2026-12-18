@@ -1068,7 +1068,7 @@ e.Msg("hello")
 To silence one of these reports, write [`//zerologlintctx:ignore`](#ignoring-a-report) on the line. For the helper, `newEvent(ctx, log).Ctx(ctx)` also passes. For the closure, let it return the event, and write `e := f()`.
 
 <details>
-<summary>All cases (8)</summary>
+<summary>All cases (9)</summary>
 
 <table>
 <thead>
@@ -1200,6 +1200,22 @@ e.Msg("hello")
 
 </td>
 <td>⚠️ <b>Reported (limitation).</b> The loop always runs once. But its check is on the counter, not on two constants, so the path that skips the loop is kept. <code>for range 1</code> passes</td>
+</tr>
+<tr>
+<td>
+
+```go
+e := log.Info().Ctx(ctx)
+if !cond {
+	e.Ctx(context.Background())
+}
+if cond {
+	e.Msg("hello")
+}
+```
+
+</td>
+<td>⚠️ <b>Reported (limitation).</b> The two branches are not known to exclude each other, so the path through both is kept. No run takes it</td>
 </tr>
 </tbody>
 </table>
