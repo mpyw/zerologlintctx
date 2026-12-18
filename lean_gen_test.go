@@ -102,7 +102,9 @@ type genOptions struct {
 	deferred bool
 	// escapes lets a closure escape where it is called: be started with go,
 	// passed to a call, stored, or both called and deferred. It needs
-	// closures.
+	// closures. A loop body may then make a closure of its own that captures
+	// an event declared in the body, and that escapes where it is made (see
+	// loopClosure).
 	escapes bool
 	// discard lets a chain call be Event.Discard, which returns nil.
 	discard bool
@@ -142,9 +144,14 @@ type progGen struct {
 	scopes int
 
 	closures  []*genClosure
+	named     int
 	inClosure bool
 	captured  []string
 	locals    []string
+
+	// loopEvents counts the events declared in loop bodies, which are named
+	// on from the events of f.
+	loopEvents int
 }
 
 func (g *progGen) line(format string, args ...any) {
@@ -355,7 +362,17 @@ func (g *progGen) statement(depth int, inLoop bool) {
 			g.line("_ = %s", counter)
 			g.loops = append(g.loops, counter)
 		}
+		closureAt := -1
+		if g.opts.escapes && !g.inClosure && g.loopEvents == 0 && g.rng.IntN(2) == 0 {
+			closureAt = g.rng.IntN(2)
+		}
+		if closureAt == 0 {
+			g.loopClosure()
+		}
 		g.block(depth+1, true, 1+g.rng.IntN(3))
+		if closureAt == 1 {
+			g.loopClosure()
+		}
 		if g.rng.IntN(3) == 0 {
 			g.line("if %s {", g.cond())
 			g.line("\t%s", g.pick("break", "continue"))
@@ -372,7 +389,7 @@ func (g *progGen) statement(depth int, inLoop bool) {
 }
 
 func (g *progGen) defineClosure() {
-	c := &genClosure{name: fmt.Sprintf("g%d", len(g.closures))}
+	c := &genClosure{name: g.closureName()}
 	switch {
 	case g.opts.escapes:
 		c.run = genRun(g.rng.IntN(int(genRunBoth) + 1))
@@ -380,17 +397,31 @@ func (g *progGen) defineClosure() {
 		c.run = genRunDefer
 	}
 	g.closures = append(g.closures, c)
-	g.captured = nil
+	var captured []string
 	for i := range g.events {
 		if g.rng.IntN(2) == 0 {
-			g.captured = append(g.captured, fmt.Sprintf("e%d", i))
+			captured = append(captured, fmt.Sprintf("e%d", i))
 		}
 	}
-	if len(g.captured) == 0 {
-		g.captured = []string{fmt.Sprintf("e%d", g.rng.IntN(g.events))}
+	if len(captured) == 0 {
+		captured = []string{fmt.Sprintf("e%d", g.rng.IntN(g.events))}
 	}
+	g.writeClosure(c.name, captured, "")
+}
+
+func (g *progGen) closureName() string {
+	name := fmt.Sprintf("g%d", g.named)
+	g.named++
+	return name
+}
+
+// writeClosure writes a closure literal assigned to name, which reads the
+// events captured. When last is not empty, the closure ends with a terminator
+// on it.
+func (g *progGen) writeClosure(name string, captured []string, last string) {
+	g.captured = captured
 	g.locals = nil
-	g.line("%s := func() {", c.name)
+	g.line("%s := func() {", name)
 	g.indent++
 	g.inClosure = true
 	for _, e := range g.captured {
@@ -406,9 +437,80 @@ func (g *progGen) defineClosure() {
 		}
 	}
 	g.block(1, false, 1+g.rng.IntN(4))
+	if last != "" {
+		g.line("%s.%s", last, g.pick("Msg(\"m\")", "Send()"))
+	}
 	g.inClosure = false
 	g.indent--
 	g.line("}")
+}
+
+// loopClosure declares an event in a loop body, and a closure that captures
+// it, and maybe events of f, and that escapes: started with go, passed to a
+// call, or stored. Each iteration has an event of its own, which the closure
+// made on it reads, with what is stored to it after the closure is made, up
+// to where the next iteration makes the event again (addStoresAfter). The
+// event may be written before the closure is made, between where it is made
+// and where it escapes, and after that. The closure is run only where it is
+// made, since it is out of scope after the loop body, and it is never called
+// or deferred: the exporter refuses a deferred closure that captures a
+// variable declared in a loop.
+func (g *progGen) loopClosure() {
+	e := fmt.Sprintf("e%d", g.events+g.loopEvents)
+	g.loopEvents++
+	g.line("var %s *zerolog.Event", e)
+	g.line("_ = %s", e)
+	switch g.rng.IntN(4) {
+	case 0:
+	case 1:
+		g.line("%s = %s", e, g.source())
+	default:
+		// Two writes: the walk forward from the closure of the iteration
+		// before meets the second only if it goes past where e is made.
+		g.line("%s = %s", e, g.source())
+		g.line("%s = %s", e, g.pick("zerolog.Ctx(ctx).Info()", g.source()))
+	}
+	captured := []string{e}
+	for i := range g.events {
+		if g.rng.IntN(3) == 0 {
+			captured = append(captured, fmt.Sprintf("e%d", i))
+		}
+	}
+	last := ""
+	if g.rng.IntN(3) != 0 {
+		last = e
+	}
+	name := g.closureName()
+	g.writeClosure(name, captured, last)
+	if g.rng.IntN(3) == 0 {
+		g.loopEventWrite(e)
+	}
+	g.callClosure(&genClosure{name: name, run: genRun(int(genRunGo) + g.rng.IntN(3))})
+	if g.rng.IntN(2) == 0 {
+		g.loopEventWrite(e)
+	}
+}
+
+// loopEventWrite writes e, an event declared in a loop body, maybe on a
+// branch.
+func (g *progGen) loopEventWrite(e string) {
+	branch := g.rng.IntN(3) == 0
+	if branch {
+		g.line("if %s {", g.cond())
+		g.indent++
+	}
+	switch g.rng.IntN(4) {
+	case 0:
+		g.line("%s = nil", e)
+	case 1:
+		g.line("%s = %s.%s", e, e, g.pick("Str(\"k\", \"v\")", "Int(\"n\", 1)"))
+	default:
+		g.line("%s = %s", e, g.source())
+	}
+	if branch {
+		g.indent--
+		g.line("}")
+	}
 }
 
 func (g *progGen) callClosure(c *genClosure) {
