@@ -89,7 +89,7 @@ import ZerologLintCtx
 #print axioms ZerologLintCtx.instOf_paramInst
 #print axioms ZerologLintCtx.keepForever_wrong
 #print axioms ZerologLintCtx.lastWrite_obj
-#print axioms ZerologLintCtx.litAlt_needed
+#print axioms ZerologLintCtx.litArg_needed
 #print axioms ZerologLintCtx.litCall_prov
 #print axioms ZerologLintCtx.load_fits
 #print axioms ZerologLintCtx.lookup_append
@@ -120,6 +120,7 @@ import ZerologLintCtx
 #print axioms ZerologLintCtx.nodeOf_litCall
 #print axioms ZerologLintCtx.nodeOf_litParam
 #print axioms ZerologLintCtx.nodeOf_load
+#print axioms ZerologLintCtx.nodeOf_ne_alt
 #print axioms ZerologLintCtx.nodeOf_nilConst
 #print axioms ZerologLintCtx.nodeOf_phi_ne
 #print axioms ZerologLintCtx.nodeOf_phi_phi
@@ -199,6 +200,7 @@ import ZerologLintCtx
 #print axioms ZerologLintCtx.Prog.GInv.step
 #print axioms ZerologLintCtx.Prog.GInv.undef
 #print axioms ZerologLintCtx.Prog.graph_node
+#print axioms ZerologLintCtx.Prog.graph_phiOnly
 #print axioms ZerologLintCtx.Prog.grun_greach
 #print axioms ZerologLintCtx.Prog.gstep_end
 #print axioms ZerologLintCtx.Prog.gstep_instr
@@ -270,6 +272,7 @@ import ZerologLintCtx
 #print axioms ZerologLintCtx.Prog.topOf_call
 #print axioms ZerologLintCtx.Prog.topOf_entry
 #print axioms ZerologLintCtx.Prog.topOf_main
+#print axioms ZerologLintCtx.Prog.verdictAt_eq_yes_iff
 #print axioms ZerologLintCtx.Prog.visit_on
 #print axioms ZerologLintCtx.Prog.visit_stop
 #print axioms ZerologLintCtx.Prog.walkFrom_ge

@@ -636,15 +636,56 @@ func (tr *tracer) traceReturns(fn *ssa.Function, resultIndex int, call *ssa.Call
 			}
 			found := no
 			if resultIndex < len(ret.Results) {
-				// The value itself, or the argument passed for it, will do
-				result := ret.Results[resultIndex]
-				found = tr.traceValue(result, st).or(func() verdict {
-					return tr.traceArgumentReturned(result, fn, call, st)
-				})
+				found = tr.traceResult(ret.Results[resultIndex], fn, call, st)
 			}
 			if !yield(found) {
 				return
 			}
 		}
 	})
+}
+
+// traceResult traces result, a value fn returns, as the result of call.
+//
+// A parameter of fn, or a chain of event methods on one, is what call passes
+// for it, unless a method of the chain sets the context (see
+// traceBoundChain). It is not also traced through every call of fn, as
+// traceArguments does: in a loop, one of those calls is call itself, fed its
+// own result, and a merge with some on that cycle answers by where the trace
+// enters it (#408, Cycle.alt_cycle_entry_matters).
+//
+// Otherwise, as for a pointer parameter that fn can update in place (see
+// Resolver.ResolvesThrough), the value itself, or the argument passed for
+// it, will do (see traceArgumentReturned).
+func (tr *tracer) traceResult(result ssa.Value, fn *ssa.Function, call *ssa.Call, st traceState) verdict {
+	origin := eventOrigin(result, tr.closures)
+	if param, ok := origin.(*ssa.Parameter); ok && param.Parent() == fn && !tr.resolver(st).ResolvesThrough(param) {
+		return tr.traceBoundChain(result, param, fn, call, st)
+	}
+	return tr.traceValue(result, st).or(func() verdict {
+		return tr.traceArgumentReturned(result, fn, call, st)
+	})
+}
+
+// traceBoundChain traces v, a chain of event methods on param that fn
+// returns, as the result of call: the first method from the end that sets
+// the context decides it, as traceUncached does, and with none, the
+// argument call passes for param does.
+//
+//	id := func(e *zerolog.Event) *zerolog.Event { return e.Str("k", "v") }
+//	a := id(logger.Info().Ctx(ctx)) // a has the context of this argument
+func (tr *tracer) traceBoundChain(v ssa.Value, param *ssa.Parameter, fn *ssa.Function, call *ssa.Call, st traceState) verdict {
+	for v != param {
+		step := v.(*ssa.Call) // eventOrigin stepped through it
+		c, _ := tr.calleeOf(&step.Call)
+		if st.setsCtx(c.api) {
+			return verdictOf(!tr.givesFreshContext(&step.Call))
+		}
+		next, ok := st.receiverState(c.api)
+		if !ok {
+			return no
+		}
+		v, st = c.Recv, next
+	}
+	return tr.traceBoundArgument(param, fn, call, st)
 }

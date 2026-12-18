@@ -25,7 +25,7 @@ import (
 //
 //declscope:shared // the program tests generate what they hold to the model by it
 func genProgram(name string, rng *rand.Rand, opts genOptions) string {
-	if opts.closures && (opts.ctxCalls || opts.literals || opts.oneTerminator || opts.stores) {
+	if opts.closures && (opts.ctxCalls || opts.literals || opts.stores) {
 		panic("closures are not combined with the other options")
 	}
 	g := &progGen{rng: rng, opts: opts}
@@ -76,12 +76,8 @@ func genProgram(name string, rng *rand.Rand, opts genOptions) string {
 		src.WriteString("type holder struct {\n\ta, b *zerolog.Event\n\tl    zerolog.Logger\n}\n\n")
 		params += ", m int, q *holder"
 	}
-	bodyText := bodyBuf.String()
-	if opts.oneTerminator {
-		bodyText = g.keepOneTerminator(bodyText)
-	}
 	fmt.Fprintf(&src, "func f(%s) {\n", params)
-	src.WriteString(bodyText)
+	src.WriteString(bodyBuf.String())
 	src.WriteString("}\n")
 	return src.String()
 }
@@ -96,12 +92,7 @@ type genOptions struct {
 	// (eventIndex.eventCtxSetInPlace), and the model has no heap to say so.
 	ctxCalls bool
 	// literals lets an event pass through a func literal that returns it.
-	// The program then has one terminator: with a func literal called more
-	// than once, the analyzer's answer for a terminator depends on which
-	// terminator it traced before (#408), and the model's does not.
 	literals bool
-	// oneTerminator keeps one of the terminators of the program.
-	oneTerminator bool
 
 	stores bool
 
@@ -159,39 +150,6 @@ func (g *progGen) line(format string, args ...any) {
 	fmt.Fprintf(g.out, format, args...)
 	g.out.WriteByte('\n')
 }
-
-// genTerminatorMarker begins each terminator line as it is written.
-const genTerminatorMarker = "//TERMINATOR "
-
-// keepOneTerminator turns every terminator but one, chosen at random, into a
-// use of its event, so that the control flow stays as it was written. When
-// there is none, it adds one at the end.
-func (g *progGen) keepOneTerminator(body string) string {
-	lines := strings.Split(body, "\n")
-	var at []int
-	for i, l := range lines {
-		if strings.Contains(l, genTerminatorMarker) {
-			at = append(at, i)
-		}
-	}
-	if len(at) == 0 {
-		return body + fmt.Sprintf("\t%s.Msg(\"m\")\n", g.event())
-	}
-	keep := at[g.rng.IntN(len(at))]
-	for _, i := range at {
-		l := lines[i]
-		code := l[:strings.Index(l, genTerminatorMarker)]
-		event := strings.TrimSpace(code)[:strings.LastIndex(strings.TrimSpace(code), ".")]
-		if i == keep {
-			lines[i] = code
-		} else {
-			lines[i] = strings.Repeat("\t", g.indentOf(l)) + "_ = " + event
-		}
-	}
-	return strings.Join(lines, "\n")
-}
-
-func (g *progGen) indentOf(line string) int { return len(line) - len(strings.TrimLeft(line, "\t")) }
 
 func (g *progGen) pick(options ...string) string { return options[g.rng.IntN(len(options))] }
 
@@ -344,7 +302,7 @@ func (g *progGen) statement(depth int, inLoop bool) {
 		if g.rng.IntN(3) == 0 {
 			read = g.place()
 		}
-		g.line("%s.%s %s", read, g.pick("Msg(\"m\")", "Send()"), genTerminatorMarker)
+		g.line("%s.%s", read, g.pick("Msg(\"m\")", "Send()"))
 		return
 	}
 	switch k := g.rng.IntN(20); {
@@ -484,7 +442,7 @@ func (g *progGen) scope(depth int) {
 }
 
 func (g *progGen) terminator() {
-	g.line("%s.%s %s", g.event(), g.pick("Msg(\"m\")", "Send()"), genTerminatorMarker)
+	g.line("%s.%s", g.event(), g.pick("Msg(\"m\")", "Send()"))
 }
 
 // pickEvent is an event to chain on to: the event it is for, or another.

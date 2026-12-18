@@ -241,14 +241,16 @@ def idWorld : Prog where
 
 /-- The call is what that call passes, and not what every call of the literal
 passes: `a` has context, though `b` has none. -/
-theorem litAlt_needed :
-    ({ Guards.real with litAlt := false }).FalseAlarm idWorld 5 ∧ idWorld.verdictAt 5 = yes :=
+theorem litArg_needed :
+    ({ Guards.real with litArg := false }).FalseAlarm idWorld 5 ∧ idWorld.verdictAt 5 = yes :=
   Guards.falseAlarm_of_silent (by decide +kernel) (by decide +kernel) (by decide +kernel)
 
-/-- The parameter has context when every call passes an argument that has: `b`
-has none. -/
+/-- The parameter has context when every call passes an argument that has:
+the call of `b` passes none, and a terminator on the parameter in the body
+sees it. The exporter does not give the body of a func literal, so the Go
+side of this guard is held to the fixtures (`scripts/controls.sh`). -/
 theorem argsAll_needed :
-    ({ Guards.real with argsAll := false }).Unsound idWorld 6 ∧ idWorld.verdictAt 6 ≠ yes :=
+    ({ Guards.real with argsAll := false }).Unsound idWorld 4 ∧ idWorld.verdictAt 4 ≠ yes :=
   Guards.unsound_of_badRun [0, 0, 0, 0, 0, 0] (by decide +kernel) (by decide +kernel)
     (by decide +kernel)
 
