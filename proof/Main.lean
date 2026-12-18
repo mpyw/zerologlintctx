@@ -154,19 +154,16 @@ def blockOf (j : Json) : Except String Block := do
            instrs := ← j.getObjValAs? (List Nat) "instrs", succs := ← j.getObjValAs? (List Nat) "succs",
            clo := ← j.getObjValAs? Bool "clo" }
 
-/-- A program: its `ops` by id, its `blocks`, the roots that `make` returns
-(`made`), the closures that escape (`escapes`, by the block their body starts
-at), and `terms`, the ids of the receivers of its terminators. -/
+/-- A program: its `ops` by id, its `blocks`, the closures that escape
+(`escapes`, by the block their body starts at), and `terms`, the ids of the
+receivers of its terminators. -/
 def progOf (j : Json) : Except String Prog := do
   let ops ← (← j.getObjValAs? (List Json) "ops").mapM opOf
   let blocks ← (← j.getObjValAs? (List Json) "blocks").mapM blockOf
-  let made ← match j.getObjValAs? (List Nat) "made" with
-    | .ok l => pure l
-    | .error _ => pure []
   let escapes ← match j.getObjValAs? (List Nat) "escapes" with
     | .ok l => pure l
     | .error _ => pure []
-  let p : Prog := { ops, blocks, made, escapes }
+  let p : Prog := { ops, blocks, escapes }
   unless p.wf do throw "the program is not well formed"
   return p
 

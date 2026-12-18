@@ -56,6 +56,76 @@ func goodEventStoredInSliceWithCtx(ctx context.Context, logger zerolog.Logger) {
 	events[0].Msg("stored in a slice with ctx") // OK - the store at events[0] has ctx
 }
 
+// A slice that make returns holds nil events until a store writes them, as an
+// array variable does (#411).
+func goodNilEventFromSliceOrWithCtx(ctx context.Context, logger zerolog.Logger, cond bool, n int) {
+	events := make([]*zerolog.Event, n)
+	var e *zerolog.Event
+	if cond {
+		e = events[0]
+	} else {
+		e = logger.Info().Ctx(ctx)
+	}
+	e.Msg("nil from a slice, or with ctx") // OK - nothing is stored in events: a nil event
+}
+
+func goodNilEventFromArrayOrWithCtx(ctx context.Context, logger zerolog.Logger, cond bool) {
+	var events [3]*zerolog.Event
+	var e *zerolog.Event
+	if cond {
+		e = events[0]
+	} else {
+		e = logger.Info().Ctx(ctx)
+	}
+	e.Msg("nil from an array, or with ctx") // OK - nothing is stored in events: a nil event
+}
+
+// A slice passed to a call may be written there, unseen, so a read of it is
+// not taken for a nil event.
+func badSlicePassedToWriterOrWithCtx(ctx context.Context, logger zerolog.Logger, cond bool, n int) {
+	events := make([]*zerolog.Event, n)
+	replaceFirstEvent(events)
+	var e *zerolog.Event
+	if cond {
+		e = events[0]
+	} else {
+		e = logger.Info().Ctx(ctx)
+	}
+	e.Msg("from a slice passed to a writer, or with ctx") // want `zerolog call chain missing .Ctx\(ctx\)`
+}
+
+func badSliceCopiedIntoOrWithCtx(ctx context.Context, logger zerolog.Logger, cond bool, n int) {
+	events := make([]*zerolog.Event, n)
+	copy(events, []*zerolog.Event{logger.Info()})
+	var e *zerolog.Event
+	if cond {
+		e = events[0]
+	} else {
+		e = logger.Info().Ctx(ctx)
+	}
+	e.Msg("from a slice copied into, or with ctx") // want `zerolog call chain missing .Ctx\(ctx\)`
+}
+
+func badSliceWrittenThroughSubSliceOrWithCtx(ctx context.Context, logger zerolog.Logger, cond bool, n int) {
+	events := make([]*zerolog.Event, n)
+	tail := events[1:]
+	tail[0] = logger.Info()
+	var e *zerolog.Event
+	if cond {
+		e = events[1]
+	} else {
+		e = logger.Info().Ctx(ctx)
+	}
+	e.Msg("from a slice written through a sub-slice, or with ctx") // want `zerolog call chain missing .Ctx\(ctx\)`
+}
+
+func goodCtxInPlaceOnSlicePassedToWriter(ctx context.Context, n int) {
+	events := make([]*zerolog.Event, n)
+	replaceFirstEvent(events)
+	events[0].Ctx(ctx)
+	events[0].Msg("Ctx in place on an element of a slice passed to a writer") // OK - Ctx was called on the same event
+}
+
 func limitationLoggerFromSliceWithCtx(ctx context.Context, logger zerolog.Logger) {
 	loggers := []zerolog.Logger{logger.With().Ctx(ctx).Logger()}
 	loggers[0].Info().Msg("Logger from slice with ctx") // want `zerolog call chain missing .Ctx\(ctx\)`

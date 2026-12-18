@@ -871,12 +871,8 @@ theorem Prog.outsAt_spec {p : Prog} {x a : Nat} {outs : List Out}
   simp only [hop] at h
   split at h
   · rename_i P b i hP hpt
-    obtain ⟨E, hE, h2⟩ := Option.bind_eq_some_iff.1 h
-    refine ⟨P, E, b, i, hP, hE, hpt, ?_⟩
-    split at h2
-    · simp at h2
-    · simp only [Option.some.injEq] at h2
-      exact h2.symm
+    obtain ⟨E, hE, h2⟩ := Option.map_eq_some_iff.1 h
+    exact ⟨P, E, b, i, hP, hE, hpt, h2.symm⟩
   · simp at h
 
 /-- What a load of a cell that holds `v` owes the graph. -/

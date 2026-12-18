@@ -62,8 +62,8 @@ import (
 // For any other address, whose root is a pointer that is not in a variable,
 // such as one a call returns, or a global, the walk goes back from read to
 // where the pointer is made (see storesReachingPointer). ok is false when no
-// store of the function reaches read, and for a Phi of pointers with no such
-// store, the variables it picks are walked instead (see storesReachingPicked).
+// store reaches read, but for a slice from make that stays in the function.
+// For a Phi of pointers with no such store, see storesReachingPicked.
 //
 // positions finds where each instruction is in its block, and may be kept
 // across calls. model is asked of the calls addr is passed to, when read is
@@ -134,9 +134,9 @@ func storesReaching(
 // passed, which is not known. Otherwise a path that gets there, or to the
 // entry of the function, carries nothing: what is there was stored where the
 // function cannot see, by the callee that returned the pointer, or before
-// another pointer was put where it is read from. Only the stores of
-// the function itself are traced, and ok is false when no path carries one,
-// so that the caller traces the pointer itself.
+// another pointer was put where it is read from. Only the stores of the
+// function itself are traced, and ok is false when no path carries one, so
+// that the caller traces the pointer itself, but see storeMadeAndKept.
 //
 // For a global, an update is left out, and the path goes on past it (see
 // storePointer.global). A path that gets to the entry of the function, or
@@ -162,7 +162,7 @@ func storesReachingPointer(at Place, read ssa.Instruction, positions Positions) 
 		w.walkToRead(read)
 	}
 	if r.isEmpty() {
-		return r, false
+		return r, storeMadeAndKept(at.root) // Its elements are nil until a store (#411)
 	}
 	r.unknown = r.unknown || w.pointer.unseen
 	return r, true
@@ -2823,4 +2823,54 @@ func storeReadsOf(addr ssa.Value, at Place, model Model) (reads, escapes []ssa.I
 		}
 	}
 	return reads, escapes
+}
+
+// storeMadeAndKept reports whether root is a slice that make returns, which
+// the function only indexes, to load or store an element, or passes to len or
+// cap. Its elements are then written by the stores of the function alone, and
+// one that no store reaches holds a nil event, as a variable does before a
+// store (#411). Any other use may let something the walk does not see write
+// it: a call it is passed to, a copy or append, a sub-slice, a closure, or a
+// pointer to an element.
+func storeMadeAndKept(root ssa.Value) bool {
+	made, isMade := root.(*ssa.MakeSlice)
+	if !isMade {
+		return false
+	}
+	for _, ref := range *made.Referrers() {
+		switch ref := ref.(type) {
+		case *ssa.IndexAddr:
+			if !storeElementKept(ref) {
+				return false
+			}
+		case *ssa.Call:
+			b, isBuiltin := ref.Call.Value.(*ssa.Builtin)
+			if !isBuiltin || b.Name() != "len" && b.Name() != "cap" {
+				return false
+			}
+		default:
+			return false
+		}
+	}
+	return true
+}
+
+// storeElementKept reports whether the address of an element is only loaded
+// from or stored to.
+func storeElementKept(elem *ssa.IndexAddr) bool {
+	for _, ref := range *elem.Referrers() {
+		switch ref := ref.(type) {
+		case *ssa.UnOp:
+			if _, isLoad := AsLoad(ref); !isLoad {
+				return false
+			}
+		case *ssa.Store:
+			if ref.Addr != elem {
+				return false
+			}
+		default:
+			return false
+		}
+	}
+	return true
 }

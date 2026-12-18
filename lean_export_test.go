@@ -72,8 +72,8 @@ type exportedBlock struct {
 type exportedProgram struct {
 	Ops    []exportedOp    `json:"ops"`
 	Blocks []exportedBlock `json:"blocks"`
-	// Made are the roots that make returns, which a read finds nothing for
-	// when no store reaches it.
+	// Made are the roots that make returns. The model takes them as it takes
+	// variables (#411); the floors count the reads of them.
 	Made []int `json:"made"`
 	// Escapes are the first blocks of the closures that are started with go,
 	// passed to a call, or stored, which may run at any point after they are
