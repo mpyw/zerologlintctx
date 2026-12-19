@@ -792,6 +792,11 @@ it is kept for the next iteration counts. Each path goes on before it with the
 value it carries there, not the receiver: for `(&box{evs[1]}).v`, a path that
 passed the store into the box carries `evs[1]`.
 
+Any run can be the latest when a path from the store to the read does not run
+the call again. With `s[k] = logger.Info().Ctx(ctx); s[m] = logger.Info()` in
+a loop, `s[k]` can hold the event made after the one with context, since `m`
+can be `k` (#451). The walk back then fails at the latest run.
+
 A `Ctx` call in a func literal called in place, on an event it reads from a
 variable it captures, is followed from where the func literal is called: a
 read of the variable bound there, as the call runs it (`recvAtRun`). So

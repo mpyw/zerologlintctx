@@ -1940,6 +1940,9 @@ type eventRuns struct {
 	latest, earlier bool
 	// anyAt are the places of the reads that can hold any run.
 	anyAt map[ssaflow.PlaceKey]bool
+	// anyLatest reports that one of anyAt can hold the latest run: a path
+	// from the store to the read does not run the origin again.
+	anyLatest bool
 	// anyVariable reports that one of anyAt is an element at an index that is
 	// not a constant.
 	anyVariable bool
@@ -1955,14 +1958,21 @@ func (r *eventRuns) add(run eventRunState) {
 	case eventRunAny:
 		r.anyAt[run.at] = true
 		r.anyVariable = r.anyVariable || run.variable
+		r.anyLatest = r.anyLatest || run.latest
 	}
 }
 
-// onlyEarlier reports whether a value with r holds only earlier runs, or
-// any run, but never the latest. A nil r is for an origin not in a loop, which
-// has only one run.
+// onlyEarlier reports whether a value with r never holds the latest run. A
+// nil r is for an origin not in a loop, which has only one run. Any run read
+// in the same iteration as it was stored can be the latest (#451):
+//
+//	for range 2 {
+//	    s[k] = logger.Info().Ctx(ctx)
+//	    s[m] = logger.Info()
+//	    s[k].Msg("x")       // reported: m can be k
+//	}
 func (r *eventRuns) onlyEarlier() bool {
-	return r != nil && !r.latest
+	return r != nil && !r.latest && !r.anyLatest
 }
 
 // alwaysSameRun reports whether a value with r and a value with o hold the
@@ -2030,6 +2040,23 @@ type eventRunState struct {
 	// variable reports that at is an element at an index that is not a
 	// constant.
 	variable bool
+	// latest reports, for any run, that it can be the latest run.
+	latest bool
+}
+
+// canBeLatest reports whether a path with s can hold the latest run.
+func (s eventRunState) canBeLatest() bool {
+	return s.run == eventRunLatest || s.run == eventRunAny && s.latest
+}
+
+// notLatest returns s without the latest run, for a path that runs the origin
+// again before the use.
+func (s eventRunState) notLatest() eventRunState {
+	if s.run == eventRunLatest {
+		s.run = eventRunEarlier
+	}
+	s.latest = false
+	return s
 }
 
 // eventCtxRun is a Ctx call, and an origin it can run on.
@@ -2183,8 +2210,8 @@ func (g *eventRunGraph) runsOf(src eventSource, origin ssa.Instruction) *eventRu
 			runs.add(state)
 			return
 		}
-		if def := g.pointAfter(x.v); state.run == eventRunLatest && def != nil && !g.reachesFrom(*def, x.use, origin) {
-			state.run = eventRunEarlier // The origin runs again before the use
+		if def := g.pointAfter(x.v); state.canBeLatest() && def != nil && !g.reachesFrom(*def, x.use, origin) {
+			state = state.notLatest() // The origin runs again before the use
 		}
 		if seen[visit{x, state}] {
 			return
@@ -2197,9 +2224,10 @@ func (g *eventRunGraph) runsOf(src eventSource, origin ssa.Instruction) *eventRu
 			case st == nil:
 			case st.other:
 				// The closest read to the receiver tells which element it is
-				next = eventRunState{run: eventRunAny, at: st.at, variable: st.variable}
-			case next.run == eventRunLatest && !g.reachesFrom(st.after, st.read, origin):
-				next.run = eventRunEarlier
+				latest := state.canBeLatest() && g.reachesFrom(st.after, st.read, origin)
+				next = eventRunState{run: eventRunAny, at: st.at, variable: st.variable, latest: latest}
+			case next.canBeLatest() && !g.reachesFrom(st.after, st.read, origin):
+				next = next.notLatest()
 			}
 			up(u.by, next)
 		}
