@@ -91,7 +91,7 @@ A soundness theorem rests on two ports. Each port needs a differential test on g
 | zerolog's effect on the context | `zerologapi.Classify`, on every function and method of zerolog | `TestLibraryModelAgreesWithLean`, `internal/zerologapi/lean_test.go` |
 | The walk for `Ctx` in place | `eventCtxSetInPlace` | `TestCtxInPlaceAgreesWithLean`, `lean_inplace_test.go` |
 | The answer for a deferred terminator, at the returns | `ctxSetAfterDefer` | `TestCtxInPlaceAgreesWithLean`, `lean_inplace_test.go` |
-| zerolog's effect on the context | zerolog, run on the same inputs | Not yet: the oracle of roadmap step 6. Until then, the port is tied to zerolog by reading, and by the `file:line` check |
+| The analyzer, `Classify` included | zerolog, run on generated programs | `TestOracle`, `oracle_test.go` (build tag `oracle`). It tests the Go code, not the port: the port is tied to zerolog by reading, by the `file:line` check, and by `TestLibraryModelAgreesWithLean` against `Classify` |
 
 Expose each in `Main.lean`. Seed a bug in `scripts/controls.sh` that each test must catch. Don't change a ported definition to make a proof easier. Prove a lemma about it instead.
 

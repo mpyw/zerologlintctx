@@ -49,6 +49,9 @@ scripts/corpus.sh
 # Hold the Go code to the Lean model, on generated inputs
 ZLC_LEAN_MODEL=$PWD/proof/.lake/build/bin/zlcmodel go test -tags leanmodel -count=1 -timeout 30m ./...
 
+# Run the generated programs on zerolog, and hold the analyzer to what they log
+go test -tags oracle -count=1 -run TestOracle -v .
+
 # Seed a bug under each check, and require the check to catch it. Bugs in Go
 # files go through -overlay, ZLC_CONTROLS_JOBS at once (default: the CPU count).
 # ZLC_CONTROLS_FILTER, a bash regex, runs only the controls it matches.
@@ -139,6 +142,22 @@ All fixture packages import the same zerolog stub under `testdata/src/github.com
 
 - A new zerolog function or method that handles an Event, a Logger or a Context fails `TestLibraryModelAgreesWithLean` until `proof/ZerologLintCtx/Zerolog.lean` ports it from zerolog's source, with its `file:line`.
 - The tests run zerolog's code, loaded from the module cache. They run in a sandbox without a network, like the tests of any third-party code.
+
+## Oracle
+
+The Lean model mirrors the guards of the analyzer, so the two can share a mistake. `TestOracle` (`oracle_test.go`, build tag `oracle`) does not use the model. It runs the programs that the Lean differential tests generate, on zerolog itself, and holds the analyzer to what they log. See [Oracle](./docs/ARCHITECTURE.md#oracle) for how a run is set up.
+
+| Terminator | The analyzer | The test |
+|---|---|---|
+| A run logs it without the context | Must report it | Fails and prints the program, unless `oracleKnownMisses` names it with its issue |
+| Only a deferred call that a panic runs logs it without the context | May be silent (the limitation "Panics") | Counts it |
+| Every run that logs it has the context | Should be silent | Counts a report as a false report |
+| No run logs it | Anything | Counts it |
+
+- Each shape is one generator with a fixed seed: the shapes of `TestProgramAgreesWithLean`, two that mix their options, and `TestCtxInPlaceAgreesWithLean`'s generator. The test prints the miss and false-report rates of each.
+- Each shape is one module of 300 programs, built once. A floor for each shape keeps the generator from going vacuous. `ZLC_ORACLE_PROGRAMS=2000` runs more programs of each, to look for misses.
+- A miss is a bug. File it with the program made small, and add it to `oracleKnownMisses` with the issue. An entry that no longer misses fails the test, so the fix removes it.
+- It runs zerolog's code and the generated programs, so run it in a sandbox without a network. CI runs it as the Oracle job, with `GOPROXY=off`.
 
 ## Code Style
 

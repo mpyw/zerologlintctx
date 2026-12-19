@@ -46,6 +46,13 @@ jobs:
           declscope shrink ./...
           declscope ./...
 
+      - name: Run declscope on the oracle
+        env:
+          GOFLAGS: -tags=oracle
+        run: |
+          declscope shrink ./...
+          declscope ./...
+
   test:
     name: Test
     runs-on: ubuntu-latest
@@ -154,6 +161,35 @@ jobs:
           ZLC_LEAN_MODEL: ${{ github.workspace }}/proof/.lake/build/bin/zlcmodel
         run: ${{ matrix.run }}
 
+  # The oracle runs the generated programs on zerolog itself, with a hook that
+  # records whether each event logged has the context. It needs no Lean, and
+  # takes a few minutes, so it is a job of its own. The modules are
+  # downloaded first, and the test runs with GOPROXY=off, so neither it nor
+  # the programs it builds reach the network.
+  oracle:
+    name: Oracle
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v7
+
+      - name: Set up Go
+        uses: actions/setup-go@v7
+        with:
+          go-version-file: go.mod
+
+      - name: Download the modules
+        run: |
+          go mod download
+          (cd internal/zerologapi/testdata/zerolog && go mod download)
+
+      - name: Run the oracle
+        env:
+          GOPROXY: "off"
+        run: go test -tags oracle -count=1 -timeout 25m -run TestOracle -v .
+
   lint:
     name: Lint
     runs-on: ubuntu-latest
@@ -185,3 +221,11 @@ jobs:
         with:
           version: v2.15.0
           args: --timeout=5m --build-tags leanmodel
+
+      - name: Lint the oracle
+        uses: golangci/golangci-lint-action@v9
+        env:
+          GOFLAGS: -tags=oracle
+        with:
+          version: v2.15.0
+          args: --timeout=5m --build-tags oracle

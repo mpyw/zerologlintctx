@@ -459,6 +459,18 @@ control "the walk to the returns after a defer keeps a Phi no path looks at" int
     's/if via != nil \&\& !q\.ix\.viaKept\(via\)\[b\] \{/if false {/' \
     go test -count=1 -run 'TestEventQueryWorkIsQuadratic/^deferloop$' ./internal/chain
 
+# The oracle: the analyzer against what the generated programs log when they
+# run on zerolog, apart from the Lean model (oracle_test.go).
+oracle=(go test -tags oracle -count=1 -failfast -run)
+control "a fresh context counts as a context, against the oracle" internal/chain/tracing.go \
+    's/return len\(cc\.Args\) > 0 && isFreshContext/return false \&\& isFreshContext/' \
+    "${oracle[@]}" 'TestOracle/^plain$' .
+control "a Phi drops its first edge, against the oracle" internal/chain/tracing.go \
+    's/return all\(verdictsOf\(ssaflow\.LiveEdgeValues\(val\),/return all(verdictsOf(ssaflow.LiveEdgeValues(val)[1:],/' \
+    "${oracle[@]}" 'TestOracle/^plain$' .
+control "a fresh Ctx call in place is passed over, against the oracle" internal/chain/event.go \
+    's/return ssaflow\.WalkAbort \/\/ The last Ctx on this path is given a fresh context/return ssaflow.WalkOn \/\/ The last Ctx on this path is given a fresh context/' \
+    "${oracle[@]}" 'TestOracle/^Ctx_in_place$' .
 # The library table: zerologapi.go against Zerolog.lean, on zerolog itself.
 control "Logger.Output keeps every source" internal/zerologapi/zerologapi.go \
     's/Kind: KindChain, Recv: TypeLogger, Result: TypeLogger, Keeps: SourceStored,/Kind: KindChain, Recv: TypeLogger, Result: TypeLogger, Keeps: AllSources,/' \
