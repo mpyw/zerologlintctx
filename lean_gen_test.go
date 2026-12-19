@@ -1,4 +1,4 @@
-//go:build leanmodel
+//go:build leanmodel || oracle
 
 //declscope:namespace gen
 

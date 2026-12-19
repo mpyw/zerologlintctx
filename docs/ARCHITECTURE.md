@@ -1707,6 +1707,32 @@ func good(ctx context.Context, log zerolog.Logger) {
 }
 ```
 
+### Oracle
+
+`TestOracle` (`oracle_test.go`, build tag `oracle`) gives the analyzer a ground truth that does not come from the Lean model. It runs generated programs on zerolog, and records at each terminator whether the event logged carries the context of the run.
+
+| Part | What it does |
+|---|---|
+| Programs | `genProgram` with the seeds of `TestProgramAgreesWithLean`, one shape for each of its subtests, two shapes that mix its options, and `inPlaceProgram`, the generator of `TestCtxInPlaceAgreesWithLean` |
+| Inputs | Every combination of `c0`, `c1`, `c2`, a loop count of 1 to 3, `n` from 0 to 3, and for the memory shape `m` from 0 to 2 and a `q` that holds nothing, or events and a Logger with or without the context |
+| Hook | `testdata/oracle/rec`. Each Logger the program makes logs through it. It reads `Event.GetCtx()` for a key that only the context of the run has |
+| Context of the run | Holds a Logger that carries it, as `zerologapi.SourceStored` takes a Logger from `zerolog.Ctx(ctx)` to do. The global logger and `zerolog.DefaultContextLogger` log without it |
+| Build | Each shape is one module, with each program a package of its own, built once and run by one binary |
+
+The program is changed line for line, so that a run is finite and each terminator can be told apart:
+
+- A terminator becomes `Msg("<package>:<line>")`, and `Send()` becomes `Msg` too. A deferred call runs at another line, so the hook reads the site from the message.
+- `for c {` becomes `for i := 0; c && i < loops; i++ {`, since a loop on a parameter would never end.
+- `zerolog.New(w)` becomes `zerolog.New(w).Hook(oracleHook)`.
+- The copy of zerolog the programs build with has a `putEvent` that does nothing. zerolog resets an event once it is sent and puts it back in a pool. A later terminator on it then logs nothing, or logs the event a later call took from the pool, and a chain call on it panics. The analyzer reads an event as a value that keeps its context, and the programs send an event more than once.
+
+The runs are a sample of the paths, so the result has limits:
+
+- A goroutine runs after the function returns, on one thread. Other interleavings are not run.
+- A closure that is stored or passed to `run` runs once after the function returns, if it is the last one stored.
+- A false report is a report where no run lost the context. Another input could lose it, so the count is an upper bound.
+- A terminator that no run logs, because its event is nil or its level is off on every path, says nothing about the analyzer.
+
 ### Test Organization
 
 ```
