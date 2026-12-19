@@ -705,6 +705,38 @@ func badEventCtxThroughBoxOnOtherElementMadeInLoop(ctx context.Context, log zero
 	evs[1].Msg("ctx through a box on another element") // want `zerolog call chain missing .Ctx\(ctx\)`
 }
 
+// s[m] can be s[k], so the read can hold the event made in the same
+// iteration, after the one with context (#451).
+func badEventCtxOnElementOverwrittenAtOtherIndexInLoop(ctx context.Context, log zerolog.Logger, s []*zerolog.Event, k, m int) {
+	for range 2 {
+		s[k] = log.Info().Ctx(ctx)
+		s[m] = log.Info()
+		s[k].Msg("element written again at another index") // want `zerolog call chain missing .Ctx\(ctx\)`
+	}
+}
+
+func badEventCtxInPlaceOnElementOverwrittenAtOtherIndexInLoop(ctx context.Context, log zerolog.Logger, s []*zerolog.Event, k, m int) {
+	for range 2 {
+		e := log.Info()
+		e.Ctx(ctx)
+		s[k] = e
+		s[m] = log.Info()
+		s[k].Msg("element written again at another index, ctx in place") // want `zerolog call chain missing .Ctx\(ctx\)`
+	}
+}
+
+// Every path from the store to the read makes the event again, so the read
+// holds an event of an earlier iteration, which had its Ctx call.
+func goodEventCtxAfterStoreAtOtherIndexReadNextIteration(ctx context.Context, log zerolog.Logger, n, k, m int) {
+	s := make([]*zerolog.Event, n)
+	for range 2 {
+		e := log.Info()
+		s[k].Msg("element of an earlier iteration") // OK - Ctx ran on it after the store
+		s[m] = e
+		e.Ctx(ctx)
+	}
+}
+
 func goodEventCtxOnEachElementMadeInLoopReadThroughBox(ctx context.Context, log zerolog.Logger) {
 	var evs [2]*zerolog.Event
 	for i := range 2 {

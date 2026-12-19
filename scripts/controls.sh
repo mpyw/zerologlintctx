@@ -458,6 +458,14 @@ control "the walk to the returns after a defer takes an event made in a loop for
 control "the walk to the returns after a defer keeps a Phi no path looks at" internal/chain/event.go \
     's/if via != nil \&\& !q\.ix\.viaKept\(via\)\[b\] \{/if false {/' \
     go test -count=1 -run 'TestEventQueryWorkIsQuadratic/^deferloop$' ./internal/chain
+# An origin in a loop, which the Lean model does not have, so the fixtures
+# and the oracle are the checks (#451).
+control "an element read at another index in the same iteration is never the latest run" internal/chain/event.go \
+    's/return r != nil \&\& !r\.latest \&\& !r\.anyLatest/return r != nil \&\& !r.latest/' \
+    go test -count=1 -run 'TestZerolog/inplace' .
+control "an element read at another index can be the latest run after the event is made again" internal/chain/event.go \
+    's/latest := state\.canBeLatest\(\) \&\& g\.reachesFrom\(st\.after, st\.read, origin\)/latest := state.canBeLatest()/' \
+    go test -count=1 -run 'TestZerolog/inplace' .
 
 # The oracle: the analyzer against what the generated programs log when they
 # run on zerolog, apart from the Lean model (oracle_test.go).
@@ -471,6 +479,10 @@ control "a Phi drops its first edge, against the oracle" internal/chain/tracing.
 control "a fresh Ctx call in place is passed over, against the oracle" internal/chain/event.go \
     's/return ssaflow\.WalkAbort \/\/ The last Ctx on this path is given a fresh context/return ssaflow.WalkOn \/\/ The last Ctx on this path is given a fresh context/' \
     "${oracle[@]}" 'TestOracle/^Ctx_in_place$' .
+# The mixed shape meets #451 past its first 1000 programs.
+control "an element read at another index in the same iteration is never the latest run, against the oracle" internal/chain/event.go \
+    's/return r != nil \&\& !r\.latest \&\& !r\.anyLatest/return r != nil \&\& !r.latest/' \
+    env ZLC_ORACLE_PROGRAMS=1500 "${oracle[@]}" 'TestOracle/^mixed$' .
 # The library table: zerologapi.go against Zerolog.lean, on zerolog itself.
 control "Logger.Output keeps every source" internal/zerologapi/zerologapi.go \
     's/Kind: KindChain, Recv: TypeLogger, Result: TypeLogger, Keeps: SourceStored,/Kind: KindChain, Recv: TypeLogger, Result: TypeLogger, Keeps: AllSources,/' \
