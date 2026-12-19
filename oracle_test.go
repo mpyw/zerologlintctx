@@ -59,19 +59,19 @@ func oracleShapes() []oracleShape {
 		return map[string]int{"terminators": terminators, "lost": lost, "kept": kept}
 	}
 	return []oracleShape{
-		{"plain", 300, gen(7, genOptions{}), floors(1200, 400, 170)},
-		{"func literals", 300, gen(17, genOptions{literals: true}), floors(600, 200, 95)},
-		{"memory", 300, gen(23, genOptions{stores: true}), floors(1000, 180, 190)},
-		{"closures", 300, gen(29, genOptions{closures: true}), floors(1700, 520, 245)},
-		{"deferred closures", 300, gen(31, genOptions{closures: true, deferred: true}), floors(1700, 450, 255)},
-		{"closures that escape", 300, gen(37, genOptions{closures: true, deferred: true, escapes: true}), floors(1800, 575, 220)},
-		{"Ctx calls", 300, gen(13, genOptions{ctxCalls: true}), floors(700, 225, 135)},
-		{"Discard", 300, gen(41, genOptions{discard: true}), floors(1250, 325, 220)},
-		{"Ctx in place", 300, inPlace, floors(780, 280, 300)},
+		{"plain", 1000, gen(7, genOptions{}), floors(3600, 1200, 510)},
+		{"func literals", 1000, gen(17, genOptions{literals: true}), floors(1800, 600, 285)},
+		{"memory", 1000, gen(23, genOptions{stores: true}), floors(3000, 540, 570)},
+		{"closures", 1000, gen(29, genOptions{closures: true}), floors(5100, 1560, 735)},
+		{"deferred closures", 1000, gen(31, genOptions{closures: true, deferred: true}), floors(5100, 1350, 765)},
+		{"closures that escape", 1000, gen(37, genOptions{closures: true, deferred: true, escapes: true}), floors(5400, 1725, 660)},
+		{"Ctx calls", 1000, gen(13, genOptions{ctxCalls: true}), floors(2100, 675, 405)},
+		{"Discard", 1000, gen(41, genOptions{discard: true}), floors(3750, 975, 660)},
+		{"Ctx in place", 1000, inPlace, floors(2340, 840, 900)},
 		// The model has no program that mixes these, so no Lean test
 		// generates them, but a run needs no model.
-		{"mixed", 300, gen(43, genOptions{ctxCalls: true, literals: true, stores: true, discard: true}), floors(400, 55, 85)},
-		{"mixed closures", 300, gen(47, genOptions{closures: true, deferred: true, escapes: true, discard: true}), floors(1850, 475, 280)},
+		{"mixed", 1000, gen(43, genOptions{ctxCalls: true, literals: true, stores: true, discard: true}), floors(1200, 165, 255)},
+		{"mixed closures", 1000, gen(47, genOptions{closures: true, deferred: true, escapes: true, discard: true}), floors(5550, 1425, 840)},
 	}
 }
 

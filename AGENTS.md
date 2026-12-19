@@ -155,7 +155,7 @@ The Lean model mirrors the guards of the analyzer, so the two can share a mistak
 | No run logs it | Anything | Counts it |
 
 - Each shape is one generator with a fixed seed: the shapes of `TestProgramAgreesWithLean`, two that mix their options, and `TestCtxInPlaceAgreesWithLean`'s generator. The test prints the miss and false-report rates of each.
-- Each shape is one module of 300 programs, built once. A floor for each shape keeps the generator from going vacuous. `ZLC_ORACLE_PROGRAMS=2000` runs more programs of each, to look for misses.
+- Each shape is one module of 1000 programs, built once. A floor for each shape keeps the generator from going vacuous. `ZLC_ORACLE_PROGRAMS=5000` runs more programs of each, to look for misses.
 - A miss is a bug. File it with the program made small, and add it to `oracleKnownMisses` with the issue. An entry that no longer misses fails the test, so the fix removes it.
 - It runs zerolog's code and the generated programs, so run it in a sandbox without a network. CI runs it as the Oracle job, with `GOPROXY=off`.
 
