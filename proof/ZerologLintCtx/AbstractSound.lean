@@ -19855,4 +19855,137 @@ theorem Inv.step_entry {p : Prog} (hwf : p.wf = true)
       rw [if_neg hee]
       exact halloc
 
+
+/-- The fragment the PR #455 re-review asks to close first:
+straight-line code with Phis, no closures, calls or havoc in the
+run. A terminator call may stand in the program as the observation
+point; no call step is taken to reach it. Stores and strong updates
+are already in, their preservation being proved; zerolog calls and
+closures widen the fragment next, one construct at a time. -/
+def FragmentOps (p : Prog) : Prop :=
+  ∀ (x : Nat) (op : Op), p.ops[x]? = some op →
+    match op with
+    | Op.phi _ | Op.litParam _ | Op.root _ | Op.fieldAddr _ _
+    | Op.indexAddr _ _ | Op.nilConst | Op.load _ | Op.store _ _
+    | Op.call _ _ _ => True
+    | _ => False
+
+/-- A run in the fragment: no call step is taken. -/
+inductive FragmentReach (p : Prog) : CState → Prop where
+  | init {s : CState} : CInitial p s → FragmentReach p s
+  | step {s t : CState} : FragmentReach p s → CStep p s t →
+      (∀ x ei recv fresh, (instrsOf p s.blk)[s.idx]? = some x →
+        p.ops[x]? ≠ some (.call ei recv fresh)) →
+      FragmentReach p t
+
+/-- The invariant along a fragment run, with no frame or deferred
+body ever entered. -/
+theorem Inv.of_fragmentReach {p : Prog} (hwf : p.wf = true)
+    (hshape : Shape p) (hfrag : FragmentOps p)
+    {s : CState} (hs : FragmentReach p s) :
+    ∃ h : Inv p s, s.frames = [] ∧ s.defers = [] := by
+  unfold FragmentOps at hfrag
+  induction hs with
+  | init hs =>
+    exact ⟨Inv.initial hwf hs, hs.2.2.2.1, hs.2.2.2.2.1⟩
+  | step hs hstep hnocall ih =>
+    obtain ⟨h, hframes, hdefers⟩ := ih
+    cases hstep with
+    | unknown hx hop _ _ =>
+      exact (hfrag _ _ hop).elim
+    | nilConst hx hop =>
+      obtain ⟨h', -⟩ := h.step_nilConst hwf hshape hx hop
+      exact ⟨h', hframes, hdefers⟩
+    | call hx hop _ _ _ =>
+      exact absurd hop (hnocall _ _ _ _ hx)
+    | litCall hx hop _ =>
+      exact (hfrag _ _ hop).elim
+    | root hx hop hunused =>
+      obtain ⟨h', -⟩ := h.step_root hwf hshape hx hop hunused
+      exact ⟨h', hframes, hdefers⟩
+    | store hx hop heval hdefs =>
+      obtain ⟨h', -⟩ := h.step_store hwf hshape hx hop heval hdefs
+      exact ⟨h', hframes, hdefers⟩
+    | load hx hop heval =>
+      obtain ⟨h', -⟩ := h.step_load hwf hshape hx hop heval
+      exact ⟨h', hframes, hdefers⟩
+    | mkClosure hx hop =>
+      exact (hfrag _ _ hop).elim
+    | callFn hx hop _ _ _ =>
+      exact (hfrag _ _ hop).elim
+    | deferFn hx hop _ _ _ =>
+      exact (hfrag _ _ hop).elim
+    | skip hx hop hop' =>
+      rename_i x op
+      obtain ⟨h', -⟩ := h.step_skip hwf hshape hx hop (by
+        cases op with | root known => cases known <;> exact hop' | _ => exact hop')
+      exact ⟨h', hframes, hdefers⟩
+    | enter hidx hsucc hblk =>
+      obtain ⟨h', -⟩ := h.step_enter hwf hshape hidx hsucc hblk
+      exact ⟨h', hframes, hdefers⟩
+    | ret _ _ hframes' =>
+      rw [hframes] at hframes'
+      cases hframes'
+    | popDefer _ _ _ hdefers' =>
+      rw [hdefers] at hdefers'
+      cases hdefers'
+    | escRun _ hm _ _ =>
+      exact (hfrag _ _ hm).elim
+
+theorem FragmentReach.to_CReach {p : Prog} {s : CState}
+    (hs : FragmentReach p s) : CReach p s := by
+  induction hs with
+  | init hs => exact CReach.init hs
+  | step _ hstep _ ih => exact CReach.step ih hstep
+
+/-- **Soundness on the fragment, end to end.** A silent terminator
+or direct log call reached by a fragment run logs an event that is
+nil, disabled, or carries the context. This closes the whole
+statement — invariant, preservation, terminator — on the fragment
+before the remaining constructs widen it. -/
+theorem soundness_fragment {p : Prog} (hwf : p.wf = true)
+    (hshape : Shape p) (hfrag : FragmentOps p)
+    (htyped : ReceiverTyped p)
+    {s : CState} (hs : FragmentReach p s)
+    {x ei r fresh e}
+    (hx : (instrsOf p s.blk)[s.idx]? = some x)
+    (hop : p.ops[x]? = some (.call ei (some r) fresh))
+    (hcat : catalog[ei]? = some e)
+    (heffect : e.effect = .writes ∨ e.effect = .logsDirectly)
+    (hdefs : s.defs r)
+    (hsilent : silentAt p s.blk s.idx r) :
+    LoggedFine s r := by
+  obtain ⟨h, -, -⟩ := Inv.of_fragmentReach hwf hshape hfrag hs
+  have hreach : CReach p s := hs.to_CReach
+  rcases htyped s hreach x ei r fresh e hx hop hcat heffect hdefs with
+    hnil | ⟨o, hobj⟩
+  · exact Or.inl hnil
+  · have ha_eq : h.a = abstractStates p (s.blk, s.idx) := by
+      rcases h.alphaPoint with heq | ⟨hnone, -, -, -, -⟩
+      · exact heq
+      · rw [hx] at hnone
+        cases hnone
+    obtain ⟨tok, hval, htok⟩ := h.alpha.1 r hdefs
+    have htok' : (abstractStates p (s.blk, s.idx)).vals r tok := by
+      rw [← ha_eq]
+      exact htok
+    have hsil : TokenSilent h.a tok := by
+      rw [ha_eq]
+      exact hsilent tok htok'
+    cases tok with
+    | nil => rw [hobj] at hval; cases hval
+    | obj bobj =>
+      have hholder : Holder p h.R s h.a (s.env r) (h.a.vals r) :=
+        Holder.env hdefs (h.defsOperandOK r hdefs)
+      have hsil_cap : SilentCapable h.a (h.a.vals r) := by
+        intro t ht
+        rw [ha_eq]
+        exact hsilent t (by rw [← ha_eq]; exact ht)
+      obtain ⟨pr, hheap, hfine⟩ :=
+        h.alpha.2.2.1 (s.env r) (h.a.vals r) hholder hsil_cap
+          o bobj hobj htok hval
+      exact Or.inr ⟨o, pr, hobj, hheap, hfine⟩
+    | addr c => cases hsil
+    | unknown => cases hsil
+
 end Abstract
