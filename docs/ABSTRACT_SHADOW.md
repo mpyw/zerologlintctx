@@ -136,3 +136,129 @@ closure-creation snapshots and deferred registrations are the
 suspects; bounding them is step-4 work, and the other four
 corpus modules were not run. The golden files were not
 touched.
+
+## Step 4: unknown object per origin, may-alias weak writes
+
+Step 4 replaces the one unknown object per type with an unknown
+object per origin (parameter, free variable, unseen-call result,
+materialized cell, retyped value) plus may-alias weak writes, as
+pinned in the step-4 decisions of `docs/REDESIGN.md`, and bounds
+the state so the corpus finishes. Same measurement, same
+classification:
+
+| | step 3 | step 4 |
+|---|---:|---:|
+| current analyzer | 930 | 930 |
+| abstract | 1203 | 1127 |
+| new only | 310 | 224 |
+| new only in `good` (false positives) | 273 | 188 |
+| new only in `bad` | 11 | 10 |
+| new only in `limitation` | 17 | 17 |
+| new only in `evil`/`other` | 9 | 9 |
+| old only | 37 | 27 |
+| old only in `bad` (misses) | 16 | 5 |
+| old only in `limitation` (improvements) | 21 | 22 |
+
+Counts move by about one diagnostic between runs (map iteration
+order reaches the verdict), so single-count differences are not
+read as changes.
+
+Of the 16 step-3 misses, 12 are fixed: the per-origin objects and
+weak writes close the two-pointer shapes
+(`badEventCtxBackgroundStoredThroughPointer` and its captured
+variant, `badLoggerPtrFromCallOther`,
+`badCapturedPointerParamPickedWithLoggerOfCtxInIIFE`); the
+deferred/goroutine receiver is reloaded from its address at the
+judgment point (`badLoggerPointerPickedInFieldDeferredStoredWithoutCtxAfter`,
+`badLoggerPointerPickedInNestedFieldDeferredStoredWithoutCtxAfter`,
+`badLoggerStoredThroughFieldAfterDefer`,
+`badGoFuncLiteralPointerParamChangedAfter`); method values and
+expressions in a func literal are resolved through their wrapper
+(`badMsgMethodValueFreshCtxInIIFE`, `badPrintMethodValueInIIFE`,
+`badMsgMethodExpressionInIIFE`); a summary element load joins the
+constant-index cells and a sub-slice is a view of its base
+(`badSliceCopiedIntoOrWithCtx`,
+`badSliceWrittenThroughSubSliceOrWithCtx`); and a never-called
+func literal is seeded as an unknown caller would call it
+(`badFuncLiteralNeverCalled`).
+
+The remaining old-only `bad` diagnostics are classified, not
+fixed:
+
+- `badEventCtxBackgroundThroughFuncLiteralParamInClosure` is a
+  context-name difference: the abstract analysis reports the
+  same line as `.Ctx(ctx)` where the current analyzer wants
+  `.Ctx(*p)`. It is not silent.
+- `badEventMadeUnderFalseConstant` is the constant-folding
+  decision: the event is made on an edge no run takes.
+- `badEventCtxInPlaceOtherHolder` is the zero-value decision:
+  both holders hold a nil event, so the abstract verdict is
+  silent on a terminator that logs nothing; the current analyzer
+  reports because a `Ctx` on one holder does not cover the other.
+- `badEventCtxOnPreviousIterationLoadedBefore` is the
+  temporal/correlation shape: an event loaded before its holder
+  is replaced in a loop is the same abstract loop site as the
+  replacement. Closing it needs the correlation domain the
+  redesign does not take (#442 S67, #448 second shape).
+- `badLoggerPtrCopiedFromStructParamOnBranch` is a price of the
+  state bounds below: the weak/entry bounds join the context
+  provenance of the stored pointer into the alias read on the
+  other branch.
+
+The 188 remaining `good` false positives are concentrated in
+`memory` (80), `phi` (51) and `inplace` (29): Phi joins of
+provenance, loop previous-iteration shapes, deferred calls in
+loops, context-insensitive summaries joining calls with and
+without ctx, and the weak layer joining same-type stores into
+alias loads. They are the measured price of the domain as
+pinned, not one bug; the gate for the default switch (below)
+requires each remaining one to be fixed or documented as a
+limitation with a fixture.
+
+No `LIMITATION` fixture or `docs/ARCHITECTURE.md` text was
+changed in step 4 either. The per-origin shapes are pinned in
+`testdata/src/zerologabstract/issues` (`step4SamePointer`,
+`step4OtherPointer`, `step4FreshCtxOtherPointer`) under
+`-abstract` only.
+
+### Corpus and oracle, step 4
+
+The state bounds of `docs/REDESIGN.md` (entry shallow-graph
+copy, weak-layer sharing and caps, cell pruning, dirty-function
+reanalysis, havoc over existing cells, object and token caps)
+make topaz finish under `-abstract`, where step 3 was killed
+for memory. Corpus runs use `GOMAXPROCS=2 GOMEMLIMIT=3GiB` in
+this environment; the golden files are untouched and the
+current analyzer reproduces them.
+
+| module | current | abstract | current wall / peak RSS | abstract wall / peak RSS |
+|---|---:|---:|---|---|
+| topaz | 78 | 74 | 14.9s / 2.33GB | 290s / 3.09GB |
+| autobrr | 589 | pending | 19.4s / 3.02GB | pending |
+| cloudflared | pending | pending | pending | pending |
+| fleet-server | pending | pending | pending | pending |
+| reva | pending | pending | pending | pending |
+
+The oracle was run at `ZLC_ORACLE_PROGRAMS=50` (11 shapes x 50
+programs; the reduced run fails its floors by construction, so
+the rates are read from the log). The current analyzer misses 0
+on every shape. The abstract analysis, by overlay, misses 1 in
+mixed closures (0.8% of lost terminators) and 0 in the other
+shapes measured, with higher false-report rates than the
+current analyzer on closures that escape (38.5% of kept) and
+mixed closures (54.4%). The gate requires
+`ZLC_ORACLE_PROGRAMS=2000` with 0 misses on every shape before
+the default switch; that run, and the mixed-closures miss, are
+step-5 work.
+
+### Gate for the default switch
+
+Adopted from the review of the prototype: fixture `good` false
+positives 0 and `bad` misses 0, or each remaining one
+documented as a limitation with a fixture; oracle at
+`ZLC_ORACLE_PROGRAMS=2000` with 0 misses on every shape; corpus
+all five modules within memory with every diff from the current
+analyzer explained; the fixpoint never hits its round cap in
+any of these (when it does, every terminator is reported, so a
+capped run cannot pass silently); and main is merged into the
+branch as it moves.
