@@ -204,8 +204,6 @@ func Classify(fn *types.Func) Method {
 }
 
 // TypeOf returns the zerolog type t is, through aliases and a pointer.
-//
-//declscope:ignore overexported // zerologapi_test.go tests it, as the rule Model.IsHandle is built on
 func TypeOf(t types.Type) Type {
 	switch {
 	case isNamedType(t, zerologPkgPath, "Event"):

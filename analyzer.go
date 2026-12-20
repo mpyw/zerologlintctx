@@ -10,6 +10,7 @@ import (
 	"golang.org/x/tools/go/analysis"
 	"golang.org/x/tools/go/analysis/passes/buildssa"
 
+	"github.com/mpyw/zerologlintctx/internal/abstract"
 	"github.com/mpyw/zerologlintctx/internal/chain"
 	"github.com/mpyw/zerologlintctx/internal/directive"
 )
@@ -20,6 +21,18 @@ var Analyzer = &analysis.Analyzer{
 	Doc:      "checks that context.Context is properly propagated to zerolog logging chains via .Ctx(ctx)",
 	Requires: []*analysis.Analyzer{buildssa.Analyzer},
 	Run:      run,
+}
+
+// analyzerAbstractFlag runs the forward abstract interpretation of
+// docs/REDESIGN.md (#454) instead of the current checker. It is a
+// shadow prototype: the default is the current analyzer, and the
+// flag exists so the two can be diffed on the fixtures and the
+// corpus before any swap.
+var analyzerAbstractFlag bool
+
+func init() {
+	Analyzer.Flags.BoolVar(&analyzerAbstractFlag, "abstract", false,
+		"run the prototype abstract interpretation of #454 instead of the current checker")
 }
 
 // ErrNoSSA is returned when the pass has no buildssa result, which the
@@ -47,18 +60,33 @@ func run(pass *analysis.Pass) (any, error) {
 
 	ignoresByFile, problems := scanFiles(pass)
 
-	checker := chain.NewChecker()
-	for fn, ctxName := range chain.ContextNames(ssaInfo) {
-		ignores, ok := ignoresByFile[unadjustedFilename(pass.Fset, fn.Pos())]
-		if !ok {
-			continue // Not in a checked file, or no position at all
-		}
-		checker.CheckFunction(fn, ctxName, func(pos token.Pos, msg string) {
+	report := func(ignores *directive.Ignores) func(pos token.Pos, msg string) {
+		return func(pos token.Pos, msg string) {
 			if ignores.ShouldIgnore(pos) {
 				return
 			}
 			pass.Report(analysis.Diagnostic{Pos: pos, Message: msg})
-		})
+		}
+	}
+	if analyzerAbstractFlag {
+		checker := abstract.NewChecker()
+		checker.Analyze(ssaInfo)
+		for fn, ctxName := range chain.ContextNames(ssaInfo) {
+			ignores, ok := ignoresByFile[unadjustedFilename(pass.Fset, fn.Pos())]
+			if !ok {
+				continue // Not in a checked file, or no position at all
+			}
+			checker.CheckFunction(fn, ctxName, report(ignores))
+		}
+	} else {
+		checker := chain.NewChecker()
+		for fn, ctxName := range chain.ContextNames(ssaInfo) {
+			ignores, ok := ignoresByFile[unadjustedFilename(pass.Fset, fn.Pos())]
+			if !ok {
+				continue // Not in a checked file, or no position at all
+			}
+			checker.CheckFunction(fn, ctxName, report(ignores))
+		}
 	}
 
 	for _, ignores := range ignoresByFile {

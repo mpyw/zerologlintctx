@@ -484,6 +484,62 @@ time is the second. A points-to set with no cap is the risk; if a
 function makes the state explode, the answer is a coarser cell for
 that function, stated as a limitation, not a silent cutoff.
 
+### Prototype decisions (step 3)
+
+The Go prototype behind `-abstract` takes the first option of each
+open choice below, so the measurements of step 4 are of one stated
+domain: one unknown object per type, full havoc of what an unseen
+call can reach, context-insensitive summaries, and deferred calls
+applied at returns only (panic points are not modeled, so the
+Panics limitation is kept). The remaining choices are pinned as
+follows, because the transfer functions cannot be written without
+them:
+
+- **Strong updates.** A store replaces a cell only where the target
+  is one exact cell: a single non-unknown, non-global object token,
+  a field or constant-index path (not a summary element, map or
+  channel cell), and, for a site in a loop, no other live reference
+  to that object in the state, so an instance kept from an earlier
+  iteration is not erased. Everywhere else the store is weak. An
+  `Event.Ctx` call replaces the provenance of its receiver's object
+  under the same shape: the receiver holds exactly that one object
+  (no `nil`, no `unknown`), the object is not one a goroutine or an
+  escaping closure may write concurrently, and a loop site has no
+  other live reference. Otherwise the provenance is joined. Making
+  an event, Logger or Context at a site likewise replaces the
+  site object's provenance only when no earlier instance is kept
+  live; otherwise it joins. This is the predicate the proof takes
+  as a hypothesis; #447 and #448 are the shapes it is for, and a
+  `Ctx` call on a Phi of an event and `nil` stays a join, so the
+  S67 shape of #442 (the `nil` is a `Discard` of the same event)
+  still reports: the domain keeps no correlation between the `nil`
+  token and the `disabled` provenance, and closing that shape
+  needs one. The second shape of #448 is the same gap: a chain
+  taken from a Phi before a join holds the same token set as the
+  Phi, and a `Ctx` call on it is a weak update of every object in
+  the set, so the terminator on the Phi still reports. Both are
+  correlations between two values holding the same choice, which
+  a token set per value does not keep.
+- **Fresh arguments.** A `Ctx` call is fresh only when its argument
+  must be fresh, as above. An argument that may be fresh and may
+  be the context in scope gives the source provenance, not a join
+  with `fresh`.
+- **Entry states.** A declared function is seeded with unknown
+  parameters, as a caller outside the package may call it and an
+  uncalled function is still checked. A func literal or a wrapper
+  is seeded only by its calls, and by an unknown entry when it
+  escapes (stored, returned, passed to an unseen call, or started
+  with `go`). A summary is applied by joining its may-writes, and
+  replacing the cells and provenances it writes on every path to a
+  return with its exit values, which are themselves joins over
+  every call.
+- **Verdict points.** A deferred terminator is judged in the state
+  at the returns after its `defer`; a terminator started with `go`
+  is judged in the join of the `go` point and the returns, since
+  the goroutine may run at either. A closure that escapes is
+  judged in the join of its creation point and the returns of the
+  function that makes it, with unknown parameters.
+
 ## Migration
 
 The current analyzer keeps shipping until the new one earns the

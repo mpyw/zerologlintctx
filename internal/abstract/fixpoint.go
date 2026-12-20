@@ -1,0 +1,691 @@
+package abstract
+
+import (
+	"fmt"
+	"go/types"
+	"strconv"
+
+	"golang.org/x/tools/go/analysis/passes/buildssa"
+	"golang.org/x/tools/go/ssa"
+)
+
+// fixpointEngine is one package's analysis: the abstract objects, the entry
+// state and summary of each function, and the findings of the last
+// analysis of each function.
+//
+//declscope:shared // check.go, domain.go, summary.go, transfer.go use it across the abstract interpretation
+type fixpointEngine struct {
+	objects   []domainObject
+	cellTypes map[domainCell]types.Type
+
+	entries          map[*ssa.Function]*domainState
+	summaries        map[*ssa.Function]*functionSummary
+	findings         map[*ssa.Function]map[ssa.Instruction]checkFinding
+	callEdges        map[*ssa.Function]map[*ssa.Function]bool
+	closureCreations map[int]*domainState // join of creation states, for a literal never called
+	escaped          map[int]bool
+	deferredSeen     map[ssa.Instruction]*summaryDeferredSeen
+	deferredJudged   map[ssa.Instruction]bool
+	extraFindings    map[*ssa.Function]map[ssa.Instruction]checkFinding
+	dirty            bool // an entry state grew during this round
+
+	//declscope:private
+	objByKey map[string]int
+	//declscope:private
+	funcs map[*ssa.Function]bool
+	//declscope:private
+	funcList []*ssa.Function
+	//declscope:private
+	infos map[*ssa.Function]*fixpointFuncInfo
+	//declscope:private
+	rounds int
+	//declscope:private
+	capped bool
+}
+
+//declscope:shared // check.go use it across the abstract interpretation
+func newFixpointEngine() *fixpointEngine {
+	return &fixpointEngine{
+		objByKey:         make(map[string]int),
+		cellTypes:        make(map[domainCell]types.Type),
+		funcs:            make(map[*ssa.Function]bool),
+		entries:          make(map[*ssa.Function]*domainState),
+		summaries:        make(map[*ssa.Function]*functionSummary),
+		findings:         make(map[*ssa.Function]map[ssa.Instruction]checkFinding),
+		infos:            make(map[*ssa.Function]*fixpointFuncInfo),
+		callEdges:        make(map[*ssa.Function]map[*ssa.Function]bool),
+		closureCreations: make(map[int]*domainState),
+		escaped:          make(map[int]bool),
+		deferredSeen:     make(map[ssa.Instruction]*summaryDeferredSeen),
+		deferredJudged:   make(map[ssa.Instruction]bool),
+		extraFindings:    make(map[*ssa.Function]map[ssa.Instruction]checkFinding),
+	}
+}
+
+// analyze runs the fixpoint over the functions of the package:
+// summaries and entry states grow until a round changes nothing.
+//
+//declscope:shared // check.go use it across the abstract interpretation
+func (e *fixpointEngine) analyze(info *buildssa.SSA) {
+	for _, fn := range info.SrcFuncs {
+		e.ensureFunc(fn)
+	}
+	if info.Pkg != nil {
+		if init := info.Pkg.Func("init"); init != nil {
+			e.ensureFunc(init)
+		}
+	}
+	const maxRounds = 100
+	for {
+		for e.rounds = 0; e.rounds < maxRounds; e.rounds++ {
+			e.dirty = false
+			// funcList grows as closures and wrappers are found.
+			for i := 0; i < len(e.funcList); i++ {
+				if e.analyzeFunction(e.funcList[i]) {
+					e.dirty = true
+				}
+			}
+			if !e.dirty {
+				break
+			}
+		}
+		if e.rounds >= maxRounds {
+			e.capped = true
+			return
+		}
+		if !e.seedUnreached() {
+			return
+		}
+	}
+}
+
+// seedUnreached seeds what the fixpoint never reached: a func
+// literal that was made but never called or escaped is judged as
+// an unknown caller would call it, from its creation state, and a
+// deferred call in a function that never returns still runs, on
+// the panic path. It reports whether anything was seeded.
+func (e *fixpointEngine) seedUnreached() bool {
+	seeded := false
+	for obj, creation := range e.closureCreations {
+		fn := e.objects[obj].fn
+		if fn == nil || e.escaped[obj] {
+			continue
+		}
+		if entry, ok := e.entries[fn]; ok && entry != nil && !entry.bottom {
+			continue
+		}
+		// The bindings are the captured values at creation.
+		st := creation.clone()
+		for i, free := range fn.FreeVars {
+			cell := domainCell{obj: obj, path: "bind" + strconv.Itoa(i)}
+			if val, ok := st.cells[cell]; ok {
+				st.vals[free] = val.clone()
+			}
+		}
+		if e.summarySeedUnknown(fn, st) {
+			seeded = true
+		}
+	}
+	for instr, seen := range e.deferredSeen {
+		if e.deferredJudged[instr] {
+			continue
+		}
+		e.deferredJudged[instr] = true
+		ctx := &fixpointContext{e: e, fn: seen.fn, findings: make(map[ssa.Instruction]checkFinding), writes: newFixpointWriteSet()}
+		st := seen.state.clone()
+		ctx.deferredInstr = instr
+		ctx.transferApplyDeferredAction(st, seen.action.clone())
+		// A deferred terminator is judged in the state at the
+		// defer statement; a deferred literal is seeded by the
+		// application above and judged in its own analysis.
+		for _, f := range ctx.findings {
+			if e.extraFindings[seen.fn] == nil {
+				e.extraFindings[seen.fn] = make(map[ssa.Instruction]checkFinding)
+			}
+			if cur, ok := e.extraFindings[seen.fn][instr]; ok {
+				f.report = f.report || cur.report
+			}
+			e.extraFindings[seen.fn][instr] = f
+		}
+		seeded = true
+	}
+	return seeded
+}
+
+// recordCallEdge records that caller may call callee, for deciding
+// which findings a context in scope reaches.
+//
+//declscope:shared // transfer.go use it across the abstract interpretation
+func (e *fixpointEngine) recordCallEdge(caller, callee *ssa.Function) {
+	if caller == nil || callee == nil {
+		return
+	}
+	if e.callEdges[caller] == nil {
+		e.callEdges[caller] = make(map[*ssa.Function]bool)
+	}
+	e.callEdges[caller][callee] = true
+}
+
+//declscope:shared // transfer.go use it across the abstract interpretation
+func (e *fixpointEngine) ensureFunc(fn *ssa.Function) {
+	if fn == nil || len(fn.Blocks) == 0 || e.funcs[fn] {
+		return
+	}
+	e.funcs[fn] = true
+	e.funcList = append(e.funcList, fn)
+	if fn.Parent() == nil && (fn.Object() != nil || fn.Name() == "init") {
+		e.summarySeedUnknown(fn, domainNewState())
+	}
+	for _, anon := range fn.AnonFuncs {
+		e.ensureFunc(anon)
+	}
+}
+
+// newObj returns the domainObject for key, making it from obj if new.
+func (e *fixpointEngine) newObj(key string, obj domainObject) int {
+	if id, ok := e.objByKey[key]; ok {
+		return id
+	}
+	id := len(e.objects)
+	e.objects = append(e.objects, obj)
+	e.objByKey[key] = id
+	return id
+}
+
+// siteObj is the domainObject an instruction makes.
+//
+//declscope:shared // transfer.go use it across the abstract interpretation
+func (e *fixpointEngine) siteObj(instr ssa.Instruction, kind domainObjectKind, typ types.Type, loop bool) int {
+	return e.newObj(domainSiteKey(instr), domainObject{
+		kind: kind, typ: typ, loop: loop, defaultProv: domainProvNone,
+	})
+}
+
+// unknownObj is the one unknown object of its type.
+//
+//declscope:shared // domain.go, transfer.go use it across the abstract interpretation
+func (e *fixpointEngine) unknownObj(typ types.Type) int {
+	return e.newObj("unknown:"+domainTypeString(typ), domainObject{
+		kind: domainObjectUnknown, typ: typ, loop: true, unknown: true,
+		defaultProv: domainProvUnknown,
+	})
+}
+
+// globalObj is the domainObject a global variable sits in.
+//
+//declscope:shared // transfer.go use it across the abstract interpretation
+func (e *fixpointEngine) globalObj(g *ssa.Global) int {
+	return e.newObj(fmt.Sprintf("global:%p", g), domainObject{
+		kind: domainObjectCell, typ: g.Type(), loop: true, global: true,
+		defaultProv: domainProvUnknown,
+	})
+}
+
+// addrObj is the address of the cell at path in base.
+//
+//declscope:shared // domain.go, transfer.go use it across the abstract interpretation
+func (e *fixpointEngine) addrObj(base int, path string, typ types.Type) int {
+	baseObj := e.objects[base]
+	return e.newObj(fmt.Sprintf("addr:%d:%s", base, path), domainObject{
+		kind: domainObjectAddr, typ: typ, loop: baseObj.loop,
+		unknown: baseObj.unknown, global: baseObj.global,
+		addrBase: base, addrPath: path, defaultProv: domainProvNone,
+	})
+}
+
+// funcObj is the token of a declared function used as a value.
+//
+//declscope:shared // transfer.go use it across the abstract interpretation
+func (e *fixpointEngine) funcObj(fn *ssa.Function) int {
+	e.ensureFunc(fn)
+	return e.newObj(fmt.Sprintf("func:%p", fn), domainObject{
+		kind: domainObjectFunc, typ: fn.Type(), fn: fn, defaultProv: domainProvNone,
+	})
+}
+
+// closureObj is the token a MakeClosure instruction makes.
+//
+//declscope:shared // transfer.go use it across the abstract interpretation
+func (e *fixpointEngine) closureObj(instr ssa.Instruction, fn *ssa.Function, loop bool) int {
+	e.ensureFunc(fn)
+	return e.newObj(domainSiteKey(instr), domainObject{
+		kind: domainObjectFunc, typ: fn.Type(), fn: fn, loop: loop,
+		defaultProv: domainProvNone,
+	})
+}
+
+// fixpointFuncInfo is what is known of a function's control flow: which
+// blocks are in a loop, and which values are live where.
+type fixpointFuncInfo struct {
+	//declscope:shared // transfer.go reads it
+	loopBlock []bool
+	//declscope:shared // transfer.go reads it
+	liveIn []map[ssa.Value]bool
+	//declscope:shared // transfer.go reads it
+	liveBefore map[ssa.Instruction]map[ssa.Value]bool
+}
+
+func (e *fixpointEngine) infoOf(fn *ssa.Function) *fixpointFuncInfo {
+	if info, ok := e.infos[fn]; ok {
+		return info
+	}
+	info := &fixpointFuncInfo{
+		loopBlock:  fixpointLoopBlocks(fn),
+		liveIn:     make([]map[ssa.Value]bool, len(fn.Blocks)),
+		liveBefore: make(map[ssa.Instruction]map[ssa.Value]bool),
+	}
+	for i := range info.liveIn {
+		info.liveIn[i] = make(map[ssa.Value]bool)
+	}
+	// Liveness, backwards to a fixpoint. A Phi operand is used at
+	// the end of the predecessor block it comes from.
+	for changed := true; changed; {
+		changed = false
+		for i := len(fn.Blocks) - 1; i >= 0; i-- {
+			b := fn.Blocks[i]
+			live := make(map[ssa.Value]bool)
+			for _, succ := range b.Succs {
+				for v := range info.liveIn[succ.Index] {
+					live[v] = true
+				}
+				for _, instr := range succ.Instrs {
+					phi, isPhi := instr.(*ssa.Phi)
+					if !isPhi {
+						break
+					}
+					delete(live, phi)
+					for j, pred := range succ.Preds {
+						if pred == b && j < len(phi.Edges) {
+							live[phi.Edges[j]] = true
+						}
+					}
+				}
+			}
+			for j := len(b.Instrs) - 1; j >= 0; j-- {
+				instr := b.Instrs[j]
+				if v, isValue := instr.(ssa.Value); isValue {
+					delete(live, v)
+				}
+				for _, op := range instr.Operands(nil) {
+					if *op != nil {
+						live[*op] = true
+					}
+				}
+			}
+			// The parameters and free variables are defined at
+			// entry, and are live into the entry block when they
+			// are used: the entry state holds them there.
+			if len(live) != len(info.liveIn[i]) {
+				changed = true
+			} else {
+				for v := range live {
+					if !info.liveIn[i][v] {
+						changed = true
+						break
+					}
+				}
+			}
+			info.liveIn[i] = live
+		}
+	}
+	// Live-before sets, for pruning the state at each instruction.
+	for _, b := range fn.Blocks {
+		live := make(map[ssa.Value]bool)
+		for _, succ := range b.Succs {
+			for v := range info.liveIn[succ.Index] {
+				live[v] = true
+			}
+			for _, instr := range succ.Instrs {
+				phi, isPhi := instr.(*ssa.Phi)
+				if !isPhi {
+					break
+				}
+				delete(live, phi)
+				for j, pred := range succ.Preds {
+					if pred == b && j < len(phi.Edges) {
+						live[phi.Edges[j]] = true
+					}
+				}
+			}
+		}
+		for j := len(b.Instrs) - 1; j >= 0; j-- {
+			instr := b.Instrs[j]
+			before := make(map[ssa.Value]bool, len(live))
+			for v := range live {
+				before[v] = true
+			}
+			if v, isValue := instr.(ssa.Value); isValue {
+				delete(before, v)
+			}
+			for _, op := range instr.Operands(nil) {
+				if *op != nil {
+					before[*op] = true
+				}
+			}
+			info.liveBefore[instr] = before
+			live = before
+		}
+	}
+	e.infos[fn] = info
+	return info
+}
+
+// fixpointLoopBlocks marks the blocks that are in a cycle of the CFG.
+func fixpointLoopBlocks(fn *ssa.Function) []bool {
+	loop := make([]bool, len(fn.Blocks))
+	// Tarjan's algorithm: a strongly connected component of more
+	// than one block, or a block with an edge to itself, is a loop.
+	index := make([]int, len(fn.Blocks))
+	low := make([]int, len(fn.Blocks))
+	onStack := make([]bool, len(fn.Blocks))
+	for i := range index {
+		index[i] = -1
+	}
+	var stack []*ssa.BasicBlock
+	counter := 0
+	var visit func(b *ssa.BasicBlock)
+	visit = func(b *ssa.BasicBlock) {
+		index[b.Index], low[b.Index] = counter, counter
+		counter++
+		stack = append(stack, b)
+		onStack[b.Index] = true
+		for _, succ := range b.Succs {
+			if index[succ.Index] < 0 {
+				visit(succ)
+				low[b.Index] = min(low[b.Index], low[succ.Index])
+			} else if onStack[succ.Index] {
+				low[b.Index] = min(low[b.Index], index[succ.Index])
+			}
+		}
+		if low[b.Index] == index[b.Index] {
+			var comp []*ssa.BasicBlock
+			for {
+				w := stack[len(stack)-1]
+				stack = stack[:len(stack)-1]
+				onStack[w.Index] = false
+				comp = append(comp, w)
+				if w == b {
+					break
+				}
+			}
+			if len(comp) > 1 {
+				for _, w := range comp {
+					loop[w.Index] = true
+				}
+			} else {
+				for _, succ := range b.Succs {
+					if succ == b {
+						loop[b.Index] = true
+					}
+				}
+			}
+		}
+	}
+	for _, b := range fn.Blocks {
+		if index[b.Index] < 0 {
+			visit(b)
+		}
+	}
+	return loop
+}
+
+// fixpointWriteSet is the cells and provenances a block writes.
+type fixpointWriteSet struct {
+	//declscope:shared // transfer.go records the writes of a block in it
+	cells map[domainCell]bool
+	//declscope:shared // transfer.go records the writes of a block in it
+	prov map[int]bool
+}
+
+func newFixpointWriteSet() *fixpointWriteSet {
+	return &fixpointWriteSet{cells: make(map[domainCell]bool), prov: make(map[int]bool)}
+}
+
+func (w *fixpointWriteSet) union(o *fixpointWriteSet) {
+	for c := range o.cells {
+		w.cells[c] = true
+	}
+	for obj := range o.prov {
+		w.prov[obj] = true
+	}
+}
+
+// fixpointContext is the context of analyzing one function in one round.
+//
+//declscope:shared // check.go, transfer.go use it across the abstract interpretation
+type fixpointContext struct {
+	e        *fixpointEngine
+	fn       *ssa.Function
+	info     *fixpointFuncInfo
+	block    *ssa.BasicBlock
+	writes   *fixpointWriteSet // writes of the block being transferred
+	findings map[ssa.Instruction]checkFinding
+
+	returnStates []*domainState
+	ret          domainValue
+	hasRet       bool
+	goChecks     []fixpointGoCheck
+	// deferredInstr is the defer statement being applied at a
+	// return, for its verdict and its allocation sites.
+	deferredInstr ssa.Instruction
+}
+
+// fixpointGoCheck is a terminator or direct log call started with go,
+// judged at the go point and at the returns.
+//
+//declscope:shared // transfer.go use it across the abstract interpretation
+type fixpointGoCheck struct {
+	instr  ssa.Instruction
+	direct bool
+	recv   domainValue
+	st     *domainState
+}
+
+// analyzeFunction runs the worklist over fn with its entry state,
+// updates its functionSummary and findings, and reports whether the summary
+// changed.
+func (e *fixpointEngine) analyzeFunction(fn *ssa.Function) bool {
+	entry := e.entries[fn]
+	if entry == nil || entry.bottom || len(fn.Blocks) == 0 {
+		return false
+	}
+	ctx := &fixpointContext{
+		e: e, fn: fn, info: e.infoOf(fn),
+		findings: make(map[ssa.Instruction]checkFinding),
+	}
+	ins := make([]*domainState, len(fn.Blocks))
+	outs := make([]*domainState, len(fn.Blocks))
+	edges := make(map[[2]int]*domainState)
+	blockWrites := make([]*fixpointWriteSet, len(fn.Blocks))
+	for i := range ins {
+		ins[i], outs[i] = domainBottomState(), domainBottomState()
+		blockWrites[i] = newFixpointWriteSet()
+	}
+	ins[0] = entry.clone()
+	if fn.Recover != nil {
+		ins[fn.Recover.Index].joinInto(entry)
+	}
+	work := []*ssa.BasicBlock{fn.Blocks[0]}
+	if fn.Recover != nil {
+		work = append(work, fn.Recover)
+	}
+	queued := make(map[*ssa.BasicBlock]bool)
+	for _, b := range work {
+		queued[b] = true
+	}
+	for len(work) > 0 {
+		b := work[len(work)-1]
+		work = work[:len(work)-1]
+		queued[b] = false
+		if ins[b.Index].bottom {
+			continue
+		}
+		ctx.block = b
+		ctx.writes = newFixpointWriteSet()
+		out, succStates := ctx.transferBlock(ins[b.Index], edges)
+		blockWrites[b.Index] = ctx.writes
+		if out != nil {
+			outs[b.Index] = out
+		}
+		for succ, st := range succStates {
+			key := [2]int{b.Index, succ.Index}
+			edge := edges[key]
+			if edge == nil {
+				edge = domainBottomState()
+				edges[key] = edge
+			}
+			if edge.joinInto(st) {
+				// The successor is requeued even when its entry
+				// state did not grow: a Phi there takes its
+				// value from the edge states, and an edge that
+				// has only now arrived changes the Phi.
+				ins[succ.Index].joinInto(st)
+				if !queued[succ] {
+					work = append(work, succ)
+					queued[succ] = true
+				}
+			}
+		}
+	}
+	// Findings of a go terminator, judged at the returns too.
+	for _, check := range ctx.goChecks {
+		report := e.checkVerdict(check.recv, check.st)
+		for _, ret := range ctx.returnStates {
+			if e.checkVerdict(check.recv, ret) {
+				report = true
+			}
+		}
+		ctx.checkRecord(check.instr, check.direct, report)
+	}
+	e.findings[fn] = ctx.findings
+
+	sum := ctx.summarize(ins, blockWrites)
+	old := e.summaries[fn]
+	e.summaries[fn] = sum
+	return !summaryEqual(old, sum)
+}
+
+// summarize builds the summary of fn from the states and writes of
+// its last analysis.
+func (ctx *fixpointContext) summarize(ins []*domainState, blockWrites []*fixpointWriteSet) *functionSummary {
+	e := ctx.e
+	sum := &functionSummary{
+		ret: ctx.ret, hasRet: ctx.hasRet,
+		mayCells: make(map[domainCell]bool), mustCells: make(map[domainCell]bool),
+		mayProv: make(map[int]bool), mustProv: make(map[int]bool),
+	}
+	for _, w := range blockWrites {
+		for c := range w.cells {
+			sum.mayCells[c] = true
+		}
+		for obj := range w.prov {
+			sum.mayProv[obj] = true
+		}
+	}
+	// Must-writes: intersection over the paths from the entry to a
+	// return. A block that no run reaches constrains nothing.
+	mustIn := make([]*fixpointWriteSet, len(ctx.fn.Blocks))
+	for i := range mustIn {
+		mustIn[i] = nil // nil is "every write", the top of the lattice
+	}
+	mustIn[0] = newFixpointWriteSet()
+	if ctx.fn.Recover != nil {
+		mustIn[ctx.fn.Recover.Index] = newFixpointWriteSet()
+	}
+	for changed := true; changed; {
+		changed = false
+		for _, b := range ctx.fn.Blocks {
+			if ins[b.Index].bottom || mustIn[b.Index] == nil {
+				continue
+			}
+			out := newFixpointWriteSet()
+			out.union(mustIn[b.Index])
+			out.union(blockWrites[b.Index])
+			for _, succ := range b.Succs {
+				if ins[succ.Index].bottom {
+					continue
+				}
+				if mustIn[succ.Index] == nil {
+					mustIn[succ.Index] = out
+					changed = true
+					continue
+				}
+				for c := range mustIn[succ.Index].cells {
+					if !out.cells[c] {
+						delete(mustIn[succ.Index].cells, c)
+						changed = true
+					}
+				}
+				for obj := range mustIn[succ.Index].prov {
+					if !out.prov[obj] {
+						delete(mustIn[succ.Index].prov, obj)
+						changed = true
+					}
+				}
+			}
+		}
+	}
+	first := true
+	for _, b := range ctx.fn.Blocks {
+		if ins[b.Index].bottom || mustIn[b.Index] == nil {
+			continue
+		}
+		returns := false
+		for _, instr := range b.Instrs {
+			if _, isReturn := instr.(*ssa.Return); isReturn {
+				returns = true
+			}
+		}
+		if !returns {
+			continue
+		}
+		out := newFixpointWriteSet()
+		out.union(mustIn[b.Index])
+		out.union(blockWrites[b.Index])
+		if first {
+			for c := range out.cells {
+				sum.mustCells[c] = true
+			}
+			for obj := range out.prov {
+				sum.mustProv[obj] = true
+			}
+			first = false
+			continue
+		}
+		for c := range sum.mustCells {
+			if !out.cells[c] {
+				delete(sum.mustCells, c)
+			}
+		}
+		for obj := range sum.mustProv {
+			if !out.prov[obj] {
+				delete(sum.mustProv, obj)
+			}
+		}
+	}
+	// The exit state, kept to what the function may write.
+	exit := domainBottomState()
+	for _, ret := range ctx.returnStates {
+		exit.joinInto(ret)
+	}
+	if !exit.bottom {
+		filtered := domainNewState()
+		for cell := range sum.mayCells {
+			if val, ok := exit.cells[cell]; ok {
+				filtered.cells[cell] = val
+			}
+		}
+		for obj := range sum.mayProv {
+			if p, ok := exit.prov[obj]; ok {
+				filtered.prov[obj] = p
+			}
+		}
+		for obj := range exit.concurrent {
+			filtered.concurrent[obj] = true
+		}
+		exit = filtered
+	}
+	sum.exit = exit
+	_ = e
+	return sum
+}

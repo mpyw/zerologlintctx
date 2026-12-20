@@ -1,0 +1,283 @@
+// Package issues holds the shapes of the open issues the redesign
+// (#454) is for, as the abstract interpretation behind -abstract
+// judges them. The current analyzer judges several of them the
+// other way; that is the point of the fixture, so it is not under
+// testdata/src/zerolog, where TestZerolog runs the current analyzer.
+package issues
+
+import (
+	"context"
+
+	"github.com/rs/zerolog"
+)
+
+// ===== #431: a fresh Ctx call on a Phi that is one edge of the receiver =====
+
+func issue431(ctx context.Context, log zerolog.Logger, a, b bool) {
+	f := log.Info().Ctx(ctx)
+	if a {
+		f = log.Warn().Ctx(ctx)
+	}
+	e := log.Error().Ctx(ctx)
+	if b {
+		e = f
+	}
+	defer e.Msg("431 deferred") // want `zerolog call chain missing .Ctx\(ctx\)`
+	f.Ctx(context.Background())
+}
+
+func issue431NoDefer(ctx context.Context, log zerolog.Logger, a, b bool) {
+	f := log.Info().Ctx(ctx)
+	if a {
+		f = log.Warn().Ctx(ctx)
+	}
+	e := log.Error().Ctx(ctx)
+	if b {
+		e = f
+	}
+	f.Ctx(context.Background())
+	e.Msg("431") // want `zerolog call chain missing .Ctx\(ctx\)`
+}
+
+// ===== #438: a fresh Ctx call on a Phi that takes the receiver as an edge =====
+
+func issue438(ctx context.Context, log zerolog.Logger, a, b bool) {
+	e := log.Info().Ctx(ctx)
+	if a {
+		e = log.Warn().Ctx(ctx)
+	}
+	f := log.Error().Ctx(ctx)
+	if b {
+		f = e
+	}
+	f.Ctx(context.Background())
+	e.Msg("438") // want `zerolog call chain missing .Ctx\(ctx\)`
+}
+
+// ===== #441: an event passed through a func literal =====
+
+func issue441Recursive(ctx context.Context, logger zerolog.Logger) {
+	var f func(e *zerolog.Event, n int) *zerolog.Event
+	f = func(e *zerolog.Event, n int) *zerolog.Event {
+		if n == 0 {
+			return e
+		}
+		return f(e, n-1)
+	}
+	f(logger.Info().Ctx(ctx), 3).Msg("441 recursive") // OK
+}
+
+func issue441Nested(ctx context.Context, logger zerolog.Logger) {
+	inner := func(e *zerolog.Event) *zerolog.Event { return e }
+	outer := func(e *zerolog.Event) *zerolog.Event { return inner(e) }
+	outer(logger.Info().Ctx(ctx)).Msg("441 nested") // OK
+}
+
+func issue441PhiReturn(ctx context.Context, logger zerolog.Logger, c bool) {
+	f := func(e *zerolog.Event) *zerolog.Event {
+		x := e
+		if c {
+			x = e.Str("k", "v")
+		}
+		return x
+	}
+	f(logger.Info().Ctx(ctx)).Msg("441 phi") // OK
+}
+
+type issue441Holder struct{ e *zerolog.Event }
+
+func issue441StructReturn(ctx context.Context, logger zerolog.Logger) {
+	f := func(e *zerolog.Event) *zerolog.Event {
+		h := issue441Holder{e}
+		return h.e
+	}
+	for range 2 {
+		f(logger.Info().Ctx(ctx)).Msg("441 struct") // OK
+	}
+}
+
+// The same literals with a plain event still report.
+func issue441Plain(ctx context.Context, logger zerolog.Logger) {
+	f := func(e *zerolog.Event) *zerolog.Event { return e }
+	f(logger.Info()).Msg("441 plain") // want `zerolog call chain missing .Ctx\(ctx\)`
+}
+
+// ===== #442: a Ctx call in place on a Phi with a nil or Discard edge =====
+
+// T69: when c is false, d is e, and the fresh Ctx replaces its context.
+func issue442T69(ctx context.Context, l zerolog.Logger, c bool) {
+	e := l.Info().Ctx(ctx)
+	d := e
+	if c {
+		d = e.Discard()
+	}
+	d.Ctx(context.Background())
+	e.Msg("442 T69") // want `zerolog call chain missing .Ctx\(ctx\)`
+}
+
+// S67: when c is true, Discard disabled e; when c is false, d is e
+// and gets ctx. The domain keeps no correlation between the nil
+// token of d and the disabled provenance of e, so this still
+// reports: #442 is closed except for this shape.
+func issue442S67(ctx context.Context, l zerolog.Logger, c bool) {
+	e := l.Info()
+	d := e
+	if c {
+		d = e.Discard()
+	}
+	d.Ctx(ctx)
+	e.Msg("442 S67") // want `zerolog call chain missing .Ctx\(ctx\)`
+}
+
+// T68: the nil version of T69.
+func issue442NilFresh(ctx context.Context, l zerolog.Logger, c bool) {
+	e := l.Info().Ctx(ctx)
+	var d *zerolog.Event
+	if c {
+		d = e
+	}
+	d.Ctx(context.Background())
+	e.Msg("442 nil fresh") // want `zerolog call chain missing .Ctx\(ctx\)`
+}
+
+// T71: T69 with Discard on another event.
+func issue442DiscardOther(ctx context.Context, l zerolog.Logger, c bool) {
+	e := l.Info().Ctx(ctx)
+	d := e
+	if c {
+		d = l.Warn().Discard()
+	}
+	d.Ctx(context.Background())
+	e.Msg("442 discard other") // want `zerolog call chain missing .Ctx\(ctx\)`
+}
+
+// T72: a Discard result or e, given ctx; e may never get it.
+func issue442DiscardOrEvent(ctx context.Context, l zerolog.Logger, c bool) {
+	e := l.Info()
+	d := e
+	if c {
+		d = l.Warn().Discard()
+	}
+	d.Ctx(ctx)
+	e.Msg("442 discard or event") // want `zerolog call chain missing .Ctx\(ctx\)`
+}
+
+// ===== #446: a fresh Ctx call that cannot reach the terminator =====
+
+func issue446Returns(ctx context.Context, log zerolog.Logger, c, d bool) {
+	lc := log.With().Ctx(ctx).Logger()
+	e := lc.Info()
+	if d {
+		e.Ctx(context.Background()).Msg("detached") // want `zerolog call chain missing .Ctx\(ctx\)`
+		return
+	}
+	r := e
+	if c {
+		w := log.Warn()
+		w.Ctx(ctx)
+		r = w
+	}
+	r.Msg("446 returns") // OK
+}
+
+func issue446After(ctx context.Context, log zerolog.Logger, c, d bool) {
+	lc := log.With().Ctx(ctx).Logger()
+	e := lc.Info()
+	r := e
+	if c {
+		w := log.Warn()
+		w.Ctx(ctx)
+		r = w
+	}
+	if d {
+		r.Msg("446 after") // OK
+		return
+	}
+	e.Ctx(context.Background()).Msg("bg") // want `zerolog call chain missing .Ctx\(ctx\)`
+}
+
+// ===== #447: a Ctx call in place under a nil check =====
+
+func issue447Check(ctx context.Context, log zerolog.Logger, c bool) {
+	o := log.Info()
+	var e *zerolog.Event
+	if c {
+		e = o
+	}
+	if e != nil {
+		e.Ctx(ctx)
+		o.Msg("447 check") // OK
+	}
+}
+
+func issue447Return(ctx context.Context, log zerolog.Logger, c bool) {
+	o := log.Info()
+	var e *zerolog.Event
+	if c {
+		e = o
+	}
+	if e == nil {
+		return
+	}
+	e.Ctx(ctx)
+	o.Msg("447 return") // OK
+}
+
+// Without the check, the report is right.
+func issue447NoCheck(ctx context.Context, log zerolog.Logger, c bool) {
+	o := log.Info()
+	var e *zerolog.Event
+	if c {
+		e = o
+	}
+	e.Ctx(ctx)
+	o.Msg("447 no check") // want `zerolog call chain missing .Ctx\(ctx\)`
+}
+
+// ===== #448: a Ctx call in place on another variable holding the same event =====
+
+func issue448Chain(ctx context.Context, log zerolog.Logger, d bool) {
+	p := log.Info()
+	q := p
+	if d {
+		q = p.Str("k", "v")
+	}
+	q.Ctx(ctx)
+	p.Msg("448 chain") // OK
+}
+
+// The second shape of #448: t is a chain taken from e before the
+// join, so whichever event e is, t is that event and gets ctx.
+// The domain keeps no correlation between the token set of t and
+// the token set of e, so the Ctx call is a weak update of both
+// objects and this still reports.
+func issue448TakenBeforeJoin(ctx context.Context, log zerolog.Logger, c, d bool) {
+	e := log.Info()
+	if c {
+		e = log.Warn()
+	}
+	t := e.Str("k", "v")
+	if d {
+		e = e.Int("n", 1)
+	}
+	t.Ctx(ctx)
+	e.Msg("448 taken") // want `zerolog call chain missing .Ctx\(ctx\)`
+}
+
+// ===== #453: a field written through another pointer that may be equal =====
+
+type issue453Box struct{ e *zerolog.Event }
+
+func issue453(ctx context.Context, l zerolog.Logger, p, q *issue453Box) {
+	for range 2 {
+		p.e = l.Info().Ctx(ctx)
+		q.e = l.Info()
+		p.e.Msg("453") // want `zerolog call chain missing .Ctx\(ctx\)`
+	}
+}
+
+func issue453NoLoop(ctx context.Context, l zerolog.Logger, p, q *issue453Box) {
+	p.e = l.Info().Ctx(ctx)
+	q.e = l.Info()
+	p.e.Msg("453 no loop") // want `zerolog call chain missing .Ctx\(ctx\)`
+}

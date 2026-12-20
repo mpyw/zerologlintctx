@@ -1,0 +1,258 @@
+package abstract
+
+import (
+	"go/token"
+	"go/types"
+
+	"golang.org/x/tools/go/ssa"
+)
+
+// summary is what a function does, as a function of its entry state
+// joined over every call: the value it returns, the state at its
+// returns, and the cells and provenances it writes on some path
+// (may) and on every path to a return (must).
+//
+//declscope:shared // fixpoint.go, transfer.go use it across the abstract interpretation
+type functionSummary struct {
+	ret       domainValue
+	hasRet    bool
+	exit      *domainState // cells and provenances at the returns, joined
+	mayCells  map[domainCell]bool
+	mustCells map[domainCell]bool
+	mayProv   map[int]bool
+	mustProv  map[int]bool
+}
+
+// summaryDeferredSeen is a defer statement and the state at it, kept so
+// a deferred call in a function that never returns is still
+// applied once the fixpoint settles.
+//
+//declscope:shared // fixpoint.go, transfer.go use it across the abstract interpretation
+type summaryDeferredSeen struct {
+	fn     *ssa.Function
+	action *deferredSummaryAction
+	state  *domainState
+}
+
+// deferredSummaryAction is a call registered by a defer statement, applied
+// at each return after it. Its arguments are the values at the
+// defer; the cells and provenances it reads are those at the return.
+// A call through a value that may hold several func literals is one
+// plan each.
+//
+//declscope:shared // domain.go, transfer.go use it across the abstract interpretation
+type deferredSummaryAction struct {
+	pos   token.Pos
+	cc    *ssa.CallCommon
+	plans []transferCallPlan
+}
+
+//declscope:shared // domain.go, fixpoint.go, transfer.go use it across the abstract interpretation
+func (d *deferredSummaryAction) clone() *deferredSummaryAction {
+	out := &deferredSummaryAction{pos: d.pos, cc: d.cc}
+	for _, plan := range d.plans {
+		out.plans = append(out.plans, plan.clone())
+	}
+	return out
+}
+
+// joinInto joins o into d and reports whether d changed. The two
+// are registrations of the same defer statement on different paths.
+//
+//declscope:shared // domain.go, fixpoint.go, transfer.go use it across the abstract interpretation
+func (d *deferredSummaryAction) joinInto(o *deferredSummaryAction) bool {
+	changed := false
+	for i := range d.plans {
+		if i < len(o.plans) && d.plans[i].joinInto(o.plans[i]) {
+			changed = true
+		}
+	}
+	if len(o.plans) > len(d.plans) {
+		for _, plan := range o.plans[len(d.plans):] {
+			d.plans = append(d.plans, plan.clone())
+		}
+		changed = true
+	}
+	return changed
+}
+
+//declscope:shared // transfer.go use it across the abstract interpretation
+func summaryCloneValues(vs []domainValue) []domainValue {
+	if vs == nil {
+		return nil
+	}
+	out := make([]domainValue, len(vs))
+	for i, v := range vs {
+		out[i] = v.clone()
+	}
+	return out
+}
+
+// applySummary applies the summary of fn at a call in state st: its
+// may-writes join into st, its must-writes replace, and its return
+// value is the result. The entry state of fn has already been
+// joined with st by the caller (see summaryJoinEntry).
+//
+//declscope:shared // transfer.go use it across the abstract interpretation
+func (e *fixpointEngine) applySummary(st *domainState, fn *ssa.Function) domainValue {
+	sum := e.summaries[fn]
+	if sum == nil || sum.exit == nil || sum.exit.bottom {
+		// No return seen yet: the result is bottom, so the
+		// fixpoint grows from nothing rather than from unknown.
+		if summaryResultType(fn) == nil {
+			return domainValue{}
+		}
+		return domainBottomValue()
+	}
+	for cell := range sum.mayCells {
+		if val, ok := sum.exit.cells[cell]; ok {
+			e.summaryJoinCell(st, cell, val)
+		}
+	}
+	for cell := range sum.mustCells {
+		if val, ok := sum.exit.cells[cell]; ok {
+			st.cells[cell] = val.clone()
+		}
+	}
+	for obj := range sum.mayProv {
+		st.prov[obj] = e.domainProvOf(st, obj) | e.domainProvOf(sum.exit, obj)
+	}
+	for obj := range sum.mustProv {
+		st.prov[obj] = e.domainProvOf(sum.exit, obj)
+	}
+	for obj := range sum.exit.concurrent {
+		st.concurrent[obj] = true
+	}
+	if !sum.hasRet {
+		return domainValue{}
+	}
+	return sum.ret.clone()
+}
+
+// summaryJoinCell joins val into the cell of st.
+//
+//declscope:shared // transfer.go use it across the abstract interpretation
+func (e *fixpointEngine) summaryJoinCell(st *domainState, cell domainCell, val domainValue) {
+	if cur, ok := st.cells[cell]; ok {
+		joined := cur.clone()
+		joined.joinInto(val)
+		st.cells[cell] = joined
+	} else {
+		st.cells[cell] = val.clone()
+	}
+}
+
+// summaryJoinEntry joins a call of fn into its entry state: the arguments
+// and bindings as its parameters and free variables, and the cells,
+// provenances and concurrent objects of st. It reports whether the
+// entry state grew.
+//
+//declscope:shared // transfer.go use it across the abstract interpretation
+func (e *fixpointEngine) summaryJoinEntry(fn *ssa.Function, st *domainState, args, bindings []domainValue) bool {
+	entry := e.entries[fn]
+	if entry == nil {
+		entry = domainBottomState()
+		e.entries[fn] = entry
+	}
+	call := domainNewState()
+	for i, param := range fn.Params {
+		if i < len(args) {
+			call.vals[param] = args[i].clone()
+		} else {
+			call.vals[param] = e.domainUnknownValue(param.Type())
+		}
+	}
+	for i, free := range fn.FreeVars {
+		if i < len(bindings) {
+			call.vals[free] = bindings[i].clone()
+		} else {
+			call.vals[free] = e.domainUnknownValue(free.Type())
+		}
+	}
+	for cell, val := range st.cells {
+		call.cells[cell] = val.clone()
+	}
+	for obj, p := range st.prov {
+		call.prov[obj] = p
+	}
+	for obj := range st.concurrent {
+		call.concurrent[obj] = true
+	}
+	changed := entry.joinInto(call)
+	return changed
+}
+
+// summarySeedUnknown joins an unknown entry into fn: unknown parameters
+// and free variables, in the cells and provenances of st. A
+// declared function is seeded so, and a literal that escapes.
+//
+//declscope:shared // fixpoint.go use it across the abstract interpretation
+func (e *fixpointEngine) summarySeedUnknown(fn *ssa.Function, st *domainState) bool {
+	args := make([]domainValue, len(fn.Params))
+	for i, param := range fn.Params {
+		args[i] = e.domainUnknownValue(param.Type())
+	}
+	bindings := make([]domainValue, len(fn.FreeVars))
+	for i, free := range fn.FreeVars {
+		// A free variable keeps its binding when the closure
+		// escapes: the binding is what it captured. Only the
+		// parameters are the unknown caller's.
+		if val, ok := st.vals[free]; ok {
+			bindings[i] = val.clone()
+		} else {
+			bindings[i] = e.domainUnknownValue(free.Type())
+		}
+	}
+	return e.summaryJoinEntry(fn, st, args, bindings)
+}
+
+// summaryResultType is the type of the result of fn, a tuple for several,
+// or nil when it returns nothing.
+func summaryResultType(fn *ssa.Function) types.Type {
+	results := fn.Signature.Results()
+	switch results.Len() {
+	case 0:
+		return nil
+	case 1:
+		return results.At(0).Type()
+	}
+	return results
+}
+
+// summaryEqual reports whether two summaries are the same.
+//
+//declscope:shared // fixpoint.go use it across the abstract interpretation
+func summaryEqual(a, b *functionSummary) bool {
+	if a == nil || b == nil {
+		return a == b
+	}
+	if a.hasRet != b.hasRet || !a.ret.equal(b.ret) ||
+		len(a.mayCells) != len(b.mayCells) || len(a.mustCells) != len(b.mustCells) ||
+		len(a.mayProv) != len(b.mayProv) || len(a.mustProv) != len(b.mustProv) {
+		return false
+	}
+	for c := range a.mayCells {
+		if !b.mayCells[c] {
+			return false
+		}
+	}
+	for c := range a.mustCells {
+		if !b.mustCells[c] {
+			return false
+		}
+	}
+	for obj := range a.mayProv {
+		if !b.mayProv[obj] {
+			return false
+		}
+	}
+	for obj := range a.mustProv {
+		if !b.mustProv[obj] {
+			return false
+		}
+	}
+	if a.exit.bottom || b.exit.bottom {
+		return a.exit.bottom == b.exit.bottom
+	}
+	return a.exit.equal(b.exit)
+}
