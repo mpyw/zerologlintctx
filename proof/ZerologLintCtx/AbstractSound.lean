@@ -2271,17 +2271,6 @@ structure Inv (p : Prog) (s : CState) where
   /-- The latest allocation of a site is related to it, and an
   identity of a body site was allocated in the epoch it says. -/
   latestRel : ∀ x inst, ghost.latest x = some inst → R inst (.site x)
-  /-- A holder the analysis can see, of an object a strong update
-  may replace, is the one instance: two such holders hold one
-  object. -/
-  uniqueHolder : ∀ aobj, StrongAObj p aobj →
-    ∀ w T w' T', Holder p R s a w T →
-      Holder p R s a w' T' →
-      SilentExcept a T aobj →
-      SilentExcept a T' aobj →
-      ∀ o o', w = .obj o → w' = .obj o' → T (.obj aobj) →
-      T' (.obj aobj) → ValToken p R s.iv w (.obj aobj) →
-      ValToken p R s.iv w' (.obj aobj) → o = o'
   /-- The same for an address holder of a cell a strong store may
   replace. -/
   uniqueAddrHolder : ∀ addrId c, strongStore p addrId = some c →
@@ -2292,24 +2281,31 @@ structure Inv (p : Prog) (s : CState) where
       w' = .addr inst' path' → T (.addr c) → T' (.addr c) →
       ValToken p R s.iv w (.addr c) →
       ValToken p R s.iv w' (.addr c) → inst = inst'
-  /-- A holder of a body site's object is in the body, defined
-  there, and its instance was allocated in the current epoch of
-  that body. A holder in the function, a cell, a frame or a
-  deferred body would be an earlier instance escaping the body,
-  which the shape refuses: no store in a body, no func literal
-  called there, a snapshot of roots alone. -/
-  bodyHolder : ∀ e x, (∃ b ∈ bodyBlocks p e,
-      x ∈ instrsOf p b) → strongObject p x = true →
-    ∀ w T, Holder p R s a w T →
-      SilentExcept a T (.site x) →
-      ∀ o, w = .obj o → T (.obj (.site x)) →
-      ValToken p R s.iv w (.obj (.site x)) →
-      (∃ v, s.defs v ∧ operandOK p s.blk v ∧ w = s.env v ∧
-        T = a.vals v ∧
-        ∃ b ∈ bodyBlocks p e, v ∈ instrsOf p b ∨ v ∈ phisOf p b) ∧
-      ghost.instEpoch o = ghost.epoch e ∧
-      ghost.allocEpoch x = ghost.epoch e ∧
-      ghost.latest x = some o
+  /-- A holder silent but for a strong object that is not silent
+  yet either logs fine already — a holder that gained the object's
+  token by a flow join, holding another instance the analysis
+  cannot name — or holds the latest instance its site made, in
+  the epoch that made it where the site is in a closure body, by
+  an id the body defines. The first is what a strong update
+  leaves fine; the second is the instance it makes fine. An
+  unknown object is one instance by `unknownUnique`. -/
+  exceptionLatest : ∀ w T, Holder p R s a w T → ∀ except,
+    SilentExcept a T except → ¬ TokenSilent a (.obj except) →
+    T (.obj except) → ∀ o, w = .obj o →
+    ValToken p R s.iv w (.obj except) → StrongAObj p except →
+    LoggedFineObj s o ∨
+    (∃ x, except = .site x ∧ ghost.latest x = some o ∧
+      ∀ e, (∃ b ∈ bodyBlocks p e, x ∈ instrsOf p b) →
+        ghost.instEpoch o = ghost.epoch e ∧
+        ghost.allocEpoch x = ghost.epoch e ∧
+        ∃ v, s.defs v ∧ operandOK p s.blk v ∧ w = s.env v ∧
+          T = a.vals v ∧
+          ∃ b ∈ bodyBlocks p e, v ∈ instrsOf p b ∨ v ∈ phisOf p b) ∨
+    (∃ origin ty, except = .unknown origin ty)
+  /-- A receiver whose chain origin is a site holds the latest
+  instance that site made, where it holds an object. -/
+  chainLatest : ∀ r x, chainOrigin p p.ops.length r = some x →
+    s.defs r → ∀ o, s.env r = .obj o → ghost.latest x = some o
   /-- A known holder's object has a provenance in the state. -/
   provNonempty : ∀ w T aobj,
     Holder p R s a w T →
@@ -2325,7 +2321,7 @@ structure Inv (p : Prog) (s : CState) where
     SilentExcept a T except → ∀ o bobj, w = .obj o →
     T (.obj bobj) → ValToken p R s.iv w (.obj bobj) →
     LoggedFineObj s o ∨ (bobj = except ∧ StrongAObj p except ∧
-      ¬ TokenSilent a (.obj except))
+      ¬ TokenSilent a (.obj except) ∧ T (.obj except) ∧ R o except)
   /-- A holder the analysis can see holds tokens the state can
   reach, but nil and the unknown token: what a havoc must join
   `unknown` into, for the holder to stop being silent. -/
@@ -3310,9 +3306,9 @@ def Inv.initial {p : Prog} {s : CState} (hwf : p.wf = true)
       execBefore := fun _ h => h.elim
       allocExec := ?_
       latestRel := fun _ _ h => by simp at h
-      uniqueHolder := ?_
       uniqueAddrHolder := ?_
-      bodyHolder := ?_
+      exceptionLatest := ?_
+      chainLatest := ?_
       provNonempty := ?_
       holderFine := ?_
       holderReach := ?_ }
@@ -3452,27 +3448,6 @@ def Inv.initial {p : Prog} {s : CState} (hwf : p.wf = true)
   · intro x inst ho
     obtain ⟨r, -, -, hEq⟩ := ho
     cases hEq
-  · intro aobj _ w T w' T' hholder _ hsilent _ o o' hw _ hT _ _ _
-    cases hholder with
-    | env hdefsv _ =>
-      have hop := hdefs _ hdefsv
-      obtain ⟨-, inst, henv⟩ := hroot _ hop
-      rw [henv] at hw
-      cases hw
-    | cell hR _ _ hload =>
-      obtain ⟨r', -, -, hEq⟩ := hR
-      have hunk := hinitial.2.1 _ Token.unknown
-        ⟨by rw [hEq]; rfl, rfl⟩
-      have hsil := hsilent Token.unknown hunk
-      rcases hsil with hEq' | hsil
-      · cases hEq'
-      · cases hsil
-    | frame hf _ _ => rw [hframes] at hf; cases hf
-    | defer hd _ _ => rw [hdefers] at hd; cases hd
-    | snap hdefsm hm _ _ _ =>
-      have hop := hdefs _ hdefsm
-      rw [hop] at hm
-      cases hm
   · intro a c _ w T w' T' hholder hholder' haddr haddr' inst path inst' path'
       hw hw' _ _ hval hval'
     cases hholder with
@@ -3529,7 +3504,7 @@ def Inv.initial {p : Prog} {s : CState} (hwf : p.wf = true)
       have hop := hdefs _ hdefsm
       rw [hop] at hm
       cases hm
-  · intro e x _ _ w T hholder hsilent o hw _ _
+  · intro w T hholder except hsilent _ _ o hw _ _
     cases hholder with
     | env hdefsv _ =>
       have hop := hdefs _ hdefsv
@@ -3540,8 +3515,7 @@ def Inv.initial {p : Prog} {s : CState} (hwf : p.wf = true)
       obtain ⟨r', -, -, hEq⟩ := hR
       have hunk := hinitial.2.1 _ Token.unknown
         ⟨by rw [hEq]; rfl, rfl⟩
-      have hsil := hsilent Token.unknown hunk
-      rcases hsil with hEq' | hsil
+      rcases hsilent Token.unknown hunk with hEq' | hsil
       · cases hEq'
       · cases hsil
     | frame hf _ _ => rw [hframes] at hf; cases hf
@@ -3550,6 +3524,15 @@ def Inv.initial {p : Prog} {s : CState} (hwf : p.wf = true)
       have hop := hdefs _ hdefsm
       rw [hop] at hm
       cases hm
+  · intro r x hchain hdefsr o henv
+    have hop := hdefs r hdefsr
+    unfold chainOrigin at hchain
+    cases hlen : p.ops.length with
+    | zero => simp [hlen] at hchain
+    | succ f =>
+      rw [hlen] at hchain
+      simp only [hop] at hchain
+      cases hchain
   · intro w T aobj hholder o hw _ hval
     cases hholder with
     | env hdefsv _ =>
