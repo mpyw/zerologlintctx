@@ -470,12 +470,13 @@ fails when a gap closes.
 ## The abstract domain of the redesign (`ZerologLintCtx/Abstract.lean`, #454)
 
 Step 2 of the migration in [Redesign](../docs/REDESIGN.md): the domain as
-definitions, and the soundness statement, with no proof yet. Step 4
-refines the unknown objects, as the shadow measurement asked: one
-unknown object per unknown origin instead of one per type, with
-may-alias weak writes. Nothing in this section is a claim the proofs
-hold; it is the contract the Go prototype is written against, and the
-statement the proof in step 5 is to prove.
+definitions, and the soundness statement. Step 4 refines the unknown
+objects, as the shadow measurement asked: one unknown object per
+unknown origin instead of one per type, with may-alias weak writes.
+Step 5 is the proof, the differential test and the controls, below:
+what is proved is stated exactly, and the statement is still a `Prop`
+definition until the preservation part lands. The rest of this
+section is the contract the Go prototype is written against.
 
 | Definition | What it is |
 | --- | --- |
@@ -488,6 +489,8 @@ statement the proof in step 5 is to prove.
 | `Abstract.Silent`, `Abstract.silentAt` | A terminator is silent when every token its receiver may hold is nil, an object that must have context, or an object `disabled` alone |
 | `Abstract.CStep`, `Abstract.CReach` | A concrete semantics beside `Prog` that can alias: object identity and a heap `Event.Ctx` and `Event.Discard` change in place, two pointer parameters that may hold one instance, a call that writes any cell, and a closure that captures the instance of its iteration and may store |
 | `Abstract.Soundness` | The statement, unchanged in shape: for a `Prog.wf` program, every run, and every terminator or direct log call it reaches with a defined receiver, a silent abstract state at that point logs an event that is nil, disabled, or carries the context. A `Prop` definition, not a theorem; nothing may use it as a fact until the proof lands |
+| `AbstractExec` (`zlcmodel` `"abstract"`) | The domain over finite sets, iterated in sweeps joined into the states reached so far, until a sweep adds nothing; past the sweep cap there is no verdict. The cells are those of a variable the function makes and of a pointer parameter, at the paths its addresses name and their prefixes. A settled state is a pre-fixpoint on the part a verdict reads, so a silent verdict there is silent in `abstractStates` by Park induction; that the finite iteration is the flow equations is by construction and by the differential test, not by a theorem yet |
+| `AbstractSound` | The proof so far, lemma by lemma: the order and join; Park induction (`component_le_abstractStates`); each flow component below the flow; closed states; monotonicity of every transfer and flow component, where a run gives it — a store from a closed state, a `Ctx` or `Discard` call whose receiver holds a token in the smaller state, the strong updates not being monotone on arbitrary states; the concretization relation `Alpha`, in parts over a relation from concrete identities to abstract objects; its verdict (`Alpha.loggedFine`, for a receiver that is nil or an object) and its entry state (`Alpha.initial`). Preservation of `Alpha` by each step, and the type discipline that a terminator's receiver is nil or an object, are the remaining part |
 
 The hypotheses are in the header of `Abstract.lean`: a deferred call
 runs at a return and no panic runs it earlier, a sent event keeps its
@@ -514,3 +517,37 @@ context value, so a call carries the `fresh` flag; a func literal only
 returning its parameter; an unseen call with no arguments, whose havoc
 is over what the state can reach and its aliases; and a deferred
 terminator only as a terminator in a deferred closure's body.
+
+Step 5 adds two hypotheses the preservation proof must discharge or
+the Go domain must keep, beyond the ones above. A closure value is
+one a `mkClosure` made: `CStep.callFn`, `deferFn` and `escRun` as
+stated enter a body from any defined value that holds a closure of
+that entry, and an unseen call (`Op.unknown`, or a call whose effect
+is `unrelated`) can fabricate such a value with a captured
+environment no transfer joined, whose terminator then logs without
+the context in a state the flow calls silent. The statement as
+written is false on that shape; the fix the proof takes is to refuse
+it — a closure the analysis cannot see made is not called, deferred
+or run where its body is checked, which is the exporter's shape
+today, a call through a variable being refused — and to record it
+here rather than weaken the statement silently. And a terminator's
+receiver is nil or an object, never a closure, an address or a
+context: the type discipline `Prog.wf` and preservation keep, which
+`Alpha.loggedFine` states as a hypothesis.
+
+The differential test (`lean_abstract_test.go`) holds
+`internal/abstract` to the Lean domain on generated programs in six
+fragments, each with a tight budget of verdict differences in each
+direction where the domains are recorded to differ: the Go domain's
+typed unknown origins and weak-write layer against `Prog`'s unknown
+token and `cellCover`, its strong update of the one object a
+variable holds against the Lean weak provenance join, its summary
+application against the Lean whole-exit-state join, and its escaping
+interference against the Lean escaping entry and writes. A
+difference past the budget fails, and the controls in
+`scripts/controls.sh` seed a bug in a Go transfer and in the Lean
+finite iteration each way — a fresh context or no context counting
+as context, `Logger.Output` keeping the context or every
+provenance, a store weak-writing no may-alias cell, a `Ctx` call
+that returns a copy setting no source — and require the test to
+catch it.

@@ -522,6 +522,39 @@ control "the capped fixpoint fallback is dropped" internal/abstract/check.go \
     's/!f\.report && !c\.engine\.capped/!f.report/' \
     go test -count=1 -run TestAbstractCappedFallback .
 
+# The abstract interpretation against the Lean domain
+# (lean_abstract_test.go): a bug in a Go transfer or in the Lean
+# finite iteration widens a verdict difference past the budget the
+# fragment states, in the direction the bug moves it. The capped
+# fallback above is the fixpoint's own control; these are the
+# transfers'.
+abstract_variables=(go test -tags leanmodel -count=1 -run 'TestProgramAbstractAgreesWithLean/variables' .)
+abstract_memory=(go test -tags leanmodel -count=1 -run 'TestProgramAbstractAgreesWithLean/memory-fields' .)
+control "a fresh context counts as context in the abstract verdict" internal/abstract/domain.go \
+    's/return p != 0 && p&\^domainProvGood == 0/return p != 0 \&\& p\&^(domainProvGood|domainProvFresh) == 0/' \
+    "${abstract_variables[@]}"
+control "Logger.Output keeps the context in the abstract domain" internal/abstract/domain.go \
+    's/if keeps&zerologapi\.SourceContext != 0 && p&domainProvContext != 0/if p\&domainProvContext != 0/' \
+    "${abstract_variables[@]}"
+control "a store weak-writes no may-alias cell in the abstract domain" internal/abstract/transfer.go \
+    's/\tif weak {\n\t\tkey := domainWeakKey/\tif false \&\& weak {\n\t\tkey := domainWeakKey/' \
+    "${abstract_memory[@]}"
+control "no context counts as context in the abstract verdict" internal/abstract/domain.go \
+    's/return p != 0 && p&\^domainProvGood == 0/return p != 0 \&\& p\&^(domainProvGood|domainProvNone) == 0/' \
+    "${abstract_variables[@]}"
+control --lean "a fresh context counts as context in the Lean abstract verdict" proof/ZerologLintCtx/AbstractExec.lean \
+    's/!ps\.contains \.none && !ps\.contains \.fresh &&/!ps.contains .none \&\& true \&\&/' \
+    "${abstract_variables[@]}"
+control --lean "a store weak-writes no may-alias cell in the Lean abstract domain" proof/ZerologLintCtx/AbstractExec.lean \
+    's/cells\.filter fun q => cellCover p cell q != \.none/cells.filter fun q => cellCover p cell q == .none/' \
+    "${abstract_memory[@]}"
+control --lean "a Ctx call that returns a copy sets no source in the Lean abstract domain" proof/ZerologLintCtx/AbstractExec.lean \
+    's/\(if ctx\.contains \.other then \[src\] else \[\]\)/(if false then [src] else [])/' \
+    "${abstract_variables[@]}"
+control --lean "Logger.Output keeps every provenance in the Lean abstract domain" proof/ZerologLintCtx/AbstractExec.lean \
+    's/def dropProvsExec \(ps : List Provenance\) : List Provenance :=\n  \(if ps\.contains \.stored \|\| ps\.contains \.unknown then \[\.stored\] else \[\]\) \+\+\n  \(if ps\.contains \.none \|\| ps\.contains \.event \|\| ps\.contains \.context \|\|\n      ps\.contains \.fresh \|\| ps\.contains \.unknown then \[\.none\] else \[\]\) \+\+\n  \(if ps\.contains \.disabled then \[\.disabled\] else \[\]\)/def dropProvsExec (ps : List Provenance) : List Provenance := ps/' \
+    "${abstract_variables[@]}"
+
 # The verify.sh controls build the proofs with their bug. Leave zlcmodel
 # built from the real files.
 control "a proof skips the kernel's check" proof/ZerologLintCtx/Verdict.lean \
