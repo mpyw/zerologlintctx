@@ -52,10 +52,18 @@ type fixpointEngine struct {
 	// entryGlobalsVersions the version each entry has joined,
 	// so an entry is not rejoined with globals it already holds
 	// every round.
-	globals              *domain.State
-	globalsJoined        map[domain.Cell]domain.Value
-	globalsStale         bool
-	globalsVersion       int
+	globals *domain.State
+	//
+	//declscope:private
+	globalsJoined map[domain.Cell]domain.Value
+	//
+	//declscope:private
+	globalsStale bool
+	//
+	//declscope:private
+	globalsVersion int
+	//
+	//declscope:private
 	entryGlobalsVersions map[*ssa.Function]int
 	// writtenCells is every cell a function has written, kept
 	// through cell pruning so its summary exit still holds them.
@@ -817,9 +825,7 @@ type fixpointWeakProvWrite struct {
 // Its maps are made by the first write recorded in each: a write
 // set is made per block transfer, and most blocks write little.
 type fixpointWriteSet struct {
-	//declscope:shared // transfer.go records the writes of a block in it
-	cells map[domain.Cell]bool
-	//declscope:shared // transfer.go records the writes of a block in it
+	cells     map[domain.Cell]bool
 	prov      map[int]bool
 	weakCells map[fixpointWeakCellWrite]bool
 	weakProv  map[fixpointWeakProvWrite]bool

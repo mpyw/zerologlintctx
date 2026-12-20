@@ -476,6 +476,8 @@ func summaryEqual(e *fixpointEngine, a, b *functionSummary) bool {
 // two exit states are the same facts with the same values: the
 // accumulation takes the latest round's facts, so an old summary
 // is the accumulated one only where they already agree.
+//
+//declscope:shared // summaries, built by fixpoint and applied by transfer
 func summaryExitMustEqual(a, b *domain.State) bool {
 	if a.Bottom || b.Bottom {
 		return a.Bottom == b.Bottom

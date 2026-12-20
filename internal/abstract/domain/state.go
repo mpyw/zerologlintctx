@@ -479,13 +479,13 @@ var weakNextID atomic.Int64
 // WeakCellWriters hold the same writes, which a join reads by
 // identity instead of joining every writer again.
 type WeakCellWriters struct {
-	Owner   int64
+	owner   int64
 	Writers map[int]Value
 }
 
 // WeakProvWriters is WeakCellWriters for provenance.
 type WeakProvWriters struct {
-	Owner   int64
+	owner   int64
 	Writers map[int]Prov
 }
 
@@ -516,7 +516,7 @@ func (s *State) weakCopy() {
 // weakCellWriters is the writers map of key, the state's own to
 // write: copied first when another layer owns it.
 func (s *State) weakCellWriters(key WeakKey) map[int]Value {
-	if writers := s.WeakCells[key]; writers != nil && writers.Owner == s.WeakID {
+	if writers := s.WeakCells[key]; writers != nil && writers.owner == s.WeakID {
 		return writers.Writers
 	}
 	var copied map[int]Value
@@ -528,13 +528,13 @@ func (s *State) weakCellWriters(key WeakKey) map[int]Value {
 	} else {
 		copied = make(map[int]Value, 1)
 	}
-	s.WeakCells[key] = &WeakCellWriters{Owner: s.WeakID, Writers: copied}
+	s.WeakCells[key] = &WeakCellWriters{owner: s.WeakID, Writers: copied}
 	return copied
 }
 
 // weakProvWriters is weakCellWriters for provenance.
 func (s *State) weakProvWriters(typeKey string) map[int]Prov {
-	if writers := s.WeakProv[typeKey]; writers != nil && writers.Owner == s.WeakID {
+	if writers := s.WeakProv[typeKey]; writers != nil && writers.owner == s.WeakID {
 		return writers.Writers
 	}
 	var copied map[int]Prov
@@ -546,7 +546,7 @@ func (s *State) weakProvWriters(typeKey string) map[int]Prov {
 	} else {
 		copied = make(map[int]Prov, 1)
 	}
-	s.WeakProv[typeKey] = &WeakProvWriters{Owner: s.WeakID, Writers: copied}
+	s.WeakProv[typeKey] = &WeakProvWriters{owner: s.WeakID, Writers: copied}
 	return copied
 }
 
