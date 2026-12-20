@@ -699,64 +699,75 @@ func fixpointLoopBlocks(fn *ssa.Function) []bool {
 	return loop
 }
 
+// fixpointWeakCellWrite is one weak cell write, by key and
+// writer: a summary's exit weak layer holds only the weak
+// writes its function made, and the write set of a block names
+// them flat, so recording one allocates no map per key.
+type fixpointWeakCellWrite struct {
+	key    domain.WeakKey
+	writer int
+}
+
+// fixpointWeakProvWrite is fixpointWeakCellWrite for provenance.
+type fixpointWeakProvWrite struct {
+	typeKey string
+	writer  int
+}
+
 // fixpointWriteSet is the cells and provenances a block writes.
+// Its maps are made by the first write recorded in each: a write
+// set is made per block transfer, and most blocks write little.
 type fixpointWriteSet struct {
 	//declscope:shared // transfer.go records the writes of a block in it
 	cells map[domain.Cell]bool
 	//declscope:shared // transfer.go records the writes of a block in it
-	prov map[int]bool
-	// weakCells and weakProv are the weak writes of the block,
-	// by key and writer: a summary's exit weak layer holds only
-	// the weak writes its function made.
-	weakCells map[domain.WeakKey]map[int]bool
-	weakProv  map[string]map[int]bool
+	prov      map[int]bool
+	weakCells map[fixpointWeakCellWrite]bool
+	weakProv  map[fixpointWeakProvWrite]bool
 }
 
 func newFixpointWriteSet() *fixpointWriteSet {
-	return &fixpointWriteSet{
-		cells: make(map[domain.Cell]bool), prov: make(map[int]bool),
-		weakCells: make(map[domain.WeakKey]map[int]bool),
-		weakProv:  make(map[string]map[int]bool),
+	return &fixpointWriteSet{}
+}
+
+// recordCell records a cell write of the block.
+//
+//declscope:shared // the engine the other stages run on
+func (w *fixpointWriteSet) recordCell(cell domain.Cell) {
+	if w.cells == nil {
+		w.cells = make(map[domain.Cell]bool)
 	}
+	w.cells[cell] = true
+}
+
+// recordProv records a provenance write of the block.
+//
+//declscope:shared // the engine the other stages run on
+func (w *fixpointWriteSet) recordProv(obj int) {
+	if w.prov == nil {
+		w.prov = make(map[int]bool)
+	}
+	w.prov[obj] = true
 }
 
 // recordWeakCell records a weak cell write of the block.
 //
 //declscope:shared // the engine the other stages run on
 func (w *fixpointWriteSet) recordWeakCell(key domain.WeakKey, writer int) {
-	if w.weakCells[key] == nil {
-		w.weakCells[key] = make(map[int]bool)
+	if w.weakCells == nil {
+		w.weakCells = make(map[fixpointWeakCellWrite]bool)
 	}
-	w.weakCells[key][writer] = true
+	w.weakCells[fixpointWeakCellWrite{key, writer}] = true
 }
 
 // recordWeakProv records a weak provenance write of the block.
 //
 //declscope:shared // the engine the other stages run on
 func (w *fixpointWriteSet) recordWeakProv(typeKey string, writer int) {
-	if w.weakProv[typeKey] == nil {
-		w.weakProv[typeKey] = make(map[int]bool)
+	if w.weakProv == nil {
+		w.weakProv = make(map[fixpointWeakProvWrite]bool)
 	}
-	w.weakProv[typeKey][writer] = true
-}
-
-func (w *fixpointWriteSet) union(o *fixpointWriteSet) {
-	for c := range o.cells {
-		w.cells[c] = true
-	}
-	for obj := range o.prov {
-		w.prov[obj] = true
-	}
-	for key, writers := range o.weakCells {
-		for writer := range writers {
-			w.recordWeakCell(key, writer)
-		}
-	}
-	for typeKey, writers := range o.weakProv {
-		for writer := range writers {
-			w.recordWeakProv(typeKey, writer)
-		}
-	}
+	w.weakProv[fixpointWeakProvWrite{typeKey, writer}] = true
 }
 
 // fixpointContext is the context of analyzing one function in one round.
@@ -913,48 +924,73 @@ func (ctx *fixpointContext) summarize(ins []*domain.State, blockWrites []*fixpoi
 	}
 	// Must-writes: intersection over the paths from the entry to a
 	// return. A block that no run reaches constrains nothing.
-	mustIn := make([]*fixpointWriteSet, len(ctx.fn.Blocks))
-	for i := range mustIn {
-		mustIn[i] = nil // nil is "every write", the top of the lattice
+	// The write sets are bitsets over the writes of the function,
+	// cells first, then provenances: the intersection is over
+	// every block on every round of the dataflow, and a map union
+	// per block per round is the summary's cost on a large
+	// function, not the transfer's.
+	cellIndex := make(map[domain.Cell]int, len(sum.mayCells))
+	cells := make([]domain.Cell, 0, len(sum.mayCells))
+	for c := range sum.mayCells {
+		cellIndex[c] = len(cells)
+		cells = append(cells, c)
 	}
-	mustIn[0] = newFixpointWriteSet()
+	provIndex := make(map[int]int, len(sum.mayProv))
+	provs := make([]int, 0, len(sum.mayProv))
+	for obj := range sum.mayProv {
+		provIndex[obj] = len(provs)
+		provs = append(provs, obj)
+	}
+	words := (len(cells) + len(provs) + 63) / 64
+	blockBits := make([][]uint64, len(ctx.fn.Blocks))
+	for i, w := range blockWrites {
+		bits := make([]uint64, words)
+		for c := range w.cells {
+			j := cellIndex[c]
+			bits[j/64] |= 1 << uint(j%64)
+		}
+		for obj := range w.prov {
+			j := len(cells) + provIndex[obj]
+			bits[j/64] |= 1 << uint(j%64)
+		}
+		blockBits[i] = bits
+	}
+	mustIn := make([][]uint64, len(ctx.fn.Blocks))
+	// A nil mustIn is "every write", the top of the lattice.
+	mustIn[0] = make([]uint64, words)
 	if ctx.fn.Recover != nil {
-		mustIn[ctx.fn.Recover.Index] = newFixpointWriteSet()
+		mustIn[ctx.fn.Recover.Index] = make([]uint64, words)
 	}
+	out := make([]uint64, words)
 	for changed := true; changed; {
 		changed = false
 		for _, b := range ctx.fn.Blocks {
 			if ins[b.Index].Bottom || mustIn[b.Index] == nil {
 				continue
 			}
-			out := newFixpointWriteSet()
-			out.union(mustIn[b.Index])
-			out.union(blockWrites[b.Index])
+			for i := range out {
+				out[i] = mustIn[b.Index][i] | blockBits[b.Index][i]
+			}
 			for _, succ := range b.Succs {
 				if ins[succ.Index].Bottom {
 					continue
 				}
 				if mustIn[succ.Index] == nil {
-					mustIn[succ.Index] = out
+					mustIn[succ.Index] = make([]uint64, words)
+					copy(mustIn[succ.Index], out)
 					changed = true
 					continue
 				}
-				for c := range mustIn[succ.Index].cells {
-					if !out.cells[c] {
-						delete(mustIn[succ.Index].cells, c)
-						changed = true
-					}
-				}
-				for obj := range mustIn[succ.Index].prov {
-					if !out.prov[obj] {
-						delete(mustIn[succ.Index].prov, obj)
+				for i := range out {
+					if joined := mustIn[succ.Index][i] & out[i]; joined != mustIn[succ.Index][i] {
+						mustIn[succ.Index][i] = joined
 						changed = true
 					}
 				}
 			}
 		}
 	}
-	first := true
+	var must []uint64
 	for _, b := range ctx.fn.Blocks {
 		if ins[b.Index].Bottom || mustIn[b.Index] == nil {
 			continue
@@ -968,28 +1004,26 @@ func (ctx *fixpointContext) summarize(ins []*domain.State, blockWrites []*fixpoi
 		if !returns {
 			continue
 		}
-		out := newFixpointWriteSet()
-		out.union(mustIn[b.Index])
-		out.union(blockWrites[b.Index])
-		if first {
-			for c := range out.cells {
-				sum.mustCells[c] = true
+		if must == nil {
+			must = make([]uint64, words)
+			for i := range must {
+				must[i] = mustIn[b.Index][i] | blockBits[b.Index][i]
 			}
-			for obj := range out.prov {
-				sum.mustProv[obj] = true
-			}
-			first = false
 			continue
 		}
-		for c := range sum.mustCells {
-			if !out.cells[c] {
-				delete(sum.mustCells, c)
-			}
+		for i := range must {
+			must[i] &= mustIn[b.Index][i] | blockBits[b.Index][i]
 		}
-		for obj := range sum.mustProv {
-			if !out.prov[obj] {
-				delete(sum.mustProv, obj)
-			}
+	}
+	for j, c := range cells {
+		if must != nil && must[j/64]&(1<<uint(j%64)) != 0 {
+			sum.mustCells[c] = true
+		}
+	}
+	for j, obj := range provs {
+		k := len(cells) + j
+		if must != nil && must[k/64]&(1<<uint(k%64)) != 0 {
+			sum.mustProv[obj] = true
 		}
 	}
 	// The exit state, kept to what the function may write.
@@ -999,6 +1033,12 @@ func (ctx *fixpointContext) summarize(ins []*domain.State, blockWrites []*fixpoi
 	}
 	if !exit.Bottom {
 		filtered := domain.NewState()
+		filtered.Cells = make(map[domain.Cell]domain.Value, len(sum.mayCells))
+		filtered.Prov = make(map[int]domain.Prov, len(sum.mayProv))
+		filtered.Concurrent = make(map[int]bool, len(exit.Concurrent))
+		filtered.MustCells = make(map[string]domain.MustCell, len(exit.MustCells))
+		filtered.MustProv = make(map[string]domain.Prov, len(exit.MustProv))
+		filtered.MustAlias = make(map[string]string, len(exit.MustAlias))
 		for cell := range sum.mayCells {
 			if val, ok := exit.Cells[cell]; ok {
 				filtered.Cells[cell] = val
@@ -1048,25 +1088,27 @@ func (ctx *fixpointContext) summarize(ins []*domain.State, blockWrites []*fixpoi
 		// entry: applying a summary joins its writes, and the
 		// inherited layer is already in the caller, or reaches
 		// it through the entry joins.
-		weak := newFixpointWriteSet()
+		weakCells := make(map[fixpointWeakCellWrite]bool)
+		weakProv := make(map[fixpointWeakProvWrite]bool)
 		for _, w := range blockWrites {
-			weak.union(w)
+			for write := range w.weakCells {
+				weakCells[write] = true
+			}
+			for write := range w.weakProv {
+				weakProv[write] = true
+			}
 		}
-		for key, writers := range weak.weakCells {
-			for writer := range writers {
-				if writers := exit.WeakCells[key]; writers != nil {
-					if val, ok := writers.Writers[writer]; ok {
-						filtered.WeakCellWrite(key, writer, val)
-					}
+		for write := range weakCells {
+			if writers := exit.WeakCells[write.key]; writers != nil {
+				if val, ok := writers.Writers[write.writer]; ok {
+					filtered.WeakCellWrite(write.key, write.writer, val)
 				}
 			}
 		}
-		for typeKey, writers := range weak.weakProv {
-			for writer := range writers {
-				if writers := exit.WeakProv[typeKey]; writers != nil {
-					if prov, ok := writers.Writers[writer]; ok {
-						filtered.WeakProvWrite(typeKey, writer, prov)
-					}
+		for write := range weakProv {
+			if writers := exit.WeakProv[write.typeKey]; writers != nil {
+				if prov, ok := writers.Writers[write.writer]; ok {
+					filtered.WeakProvWrite(write.typeKey, write.writer, prov)
 				}
 			}
 		}

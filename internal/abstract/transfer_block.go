@@ -661,7 +661,7 @@ func (ctx *fixpointContext) transferWriteProv(st *domain.State, obj int, prov do
 	}
 	ctx.e.DropMustProv(st, []int{obj}, "")
 	st.WeakProvWrite(ctx.e.Objects[obj].TypeKey, obj, prov)
-	ctx.writes.prov[obj] = true
+	ctx.writes.recordProv(obj)
 	ctx.writes.recordWeakProv(ctx.e.Objects[obj].TypeKey, obj)
 }
 

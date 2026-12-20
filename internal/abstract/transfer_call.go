@@ -139,7 +139,7 @@ func (ctx *fixpointContext) transferApplyInterference(st *domain.State, fn *ssa.
 	for cell := range sum.mayCells {
 		if val, ok := sum.exit.Cells[cell]; ok {
 			e.summaryJoinCell(st, cell, val)
-			ctx.writes.cells[cell] = true
+			ctx.writes.recordCell(cell)
 			if e.writtenCells[ctx.fn] == nil {
 				e.writtenCells[ctx.fn] = make(map[domain.Cell]bool)
 			}
@@ -148,7 +148,7 @@ func (ctx *fixpointContext) transferApplyInterference(st *domain.State, fn *ssa.
 	}
 	for obj := range sum.mayProv {
 		st.Prov[obj] = e.OwnProvOf(st, obj) | e.OwnProvOf(sum.exit, obj)
-		ctx.writes.prov[obj] = true
+		ctx.writes.recordProv(obj)
 	}
 	// The weak writes of the summary join by writer, as a write
 	// of the caller would: an alias of what it wrote reads them.
@@ -737,14 +737,14 @@ func (ctx *fixpointContext) transferApplyPlan(st *domain.State, instr ssa.Instru
 		// The summary's writes are this block's writes too.
 		if sum := e.summaries[plan.fn]; sum != nil {
 			for cell := range sum.mayCells {
-				ctx.writes.cells[cell] = true
+				ctx.writes.recordCell(cell)
 				if e.writtenCells[ctx.fn] == nil {
 					e.writtenCells[ctx.fn] = make(map[domain.Cell]bool)
 				}
 				e.writtenCells[ctx.fn][cell] = true
 			}
 			for obj := range sum.mayProv {
-				ctx.writes.prov[obj] = true
+				ctx.writes.recordProv(obj)
 			}
 		}
 		return result

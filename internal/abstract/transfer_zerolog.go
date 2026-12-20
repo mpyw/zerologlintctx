@@ -234,7 +234,7 @@ func (ctx *fixpointContext) transferMakeZerologValue(st *domain.State, instr ssa
 	} else {
 		st.Prov[obj] = prov
 	}
-	ctx.writes.prov[obj] = true
+	ctx.writes.recordProv(obj)
 	ctx.e.DropMustProv(st, []int{obj}, "")
 	val := domain.ObjectValue(obj)
 	if recv.HasToken(domain.TokenNil) && len(recv.Points.Tokens) > 1 {
