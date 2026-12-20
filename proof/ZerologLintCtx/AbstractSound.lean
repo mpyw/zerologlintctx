@@ -460,11 +460,11 @@ theorem AState.joinProv_mono {s s' : AState} {o : AObj}
   · exact Or.inl (h.2.2.1 o' q hq)
   · exact Or.inr ⟨rfl, hps q hq⟩
 
-theorem ReachTok_mono {s s' : AState} (h : s.le s') {t : Token}
-    (ht : ReachTok s t) : ReachTok s' t := by
+theorem ReachTok_mono {p : Prog} {s s' : AState} (h : s.le s') {t : Token}
+    (ht : ReachTok p s t) : ReachTok p s' t := by
   induction ht with
   | val hdefs hvals => exact .val (h.2.2.2.2 _ hdefs) (h.1 _ _ hvals)
-  | cell _ hcell ih => exact .cell ih (h.2.1 _ _ hcell)
+  | cell _ halias hcell ih => exact .cell ih halias (h.2.1 _ _ hcell)
 
 theorem havoc_mono {p : Prog} {s s' : AState} (h : s.le s') :
     (havoc p s).le (havoc p s') := by
@@ -841,8 +841,11 @@ theorem callTransfer_mono {p : Prog} {s s' : AState} {x : Nat}
       simp only [hrecvTy]
       by_cases hmakes : makesObject e = true
       · simp only [hmakes, if_true]
-        exact AState.setVal_mono
-          (AState.joinProv_mono h (fun q hq => hq)) (fun t ht => ht)
+        refine AState.setVal_mono (AState.joinProv_mono ?_
+          (fun q hq => hq)) (fun t ht => ht)
+        exact ⟨h.1, fun c t ht => ht.elim
+          (fun ht => Or.inl (h.2.1 c t ht)) Or.inr,
+          h.2.2.1, h.2.2.2.1, h.2.2.2.2⟩
       · simp only [hmakes, Bool.false_eq_true, if_false]
         by_cases hresult : e.result = .none
         · simp only [hresult, if_true]
@@ -865,7 +868,9 @@ theorem callTransfer_mono {p : Prog} {s s' : AState} {x : Nat}
     have htokr : ∃ t, s.vals r t := htok r rfl
     -- The object-making effects share their transfer.
     have hmakes :
-        ((s.joinProv (.site x) (fun q =>
+        ((({ s with cells := fun c t => s.cells c t ∨
+            (c.obj = .site x ∧ t = .nil) } : AState).joinProv
+          (.site x) (fun q =>
           (∃ o, s.vals r (.obj o) ∧ derivedProvs e ctx (s.prov o) q) ∨
           (s.vals r .unknown ∧
             derivedProvs e ctx (ProvSet.single .unknown) q) ∨
@@ -876,7 +881,9 @@ theorem callTransfer_mono {p : Prog} {s s' : AState} {x : Nat}
               e.result ≠ .event)) ∧ t = .obj (.site x) ∨
           (s.vals r .nil ∧ e.result = .event ∧ t = .nil) ∨
           ((∃ c, s.vals r (.addr c)) ∧ t = .unknown))).le
-        ((s'.joinProv (.site x) (fun q =>
+        ((({ s' with cells := fun c t => s'.cells c t ∨
+            (c.obj = .site x ∧ t = .nil) } : AState).joinProv
+          (.site x) (fun q =>
           (∃ o, s'.vals r (.obj o) ∧ derivedProvs e ctx (s'.prov o) q) ∨
           (s'.vals r .unknown ∧
             derivedProvs e ctx (ProvSet.single .unknown) q) ∨
@@ -887,7 +894,10 @@ theorem callTransfer_mono {p : Prog} {s s' : AState} {x : Nat}
               e.result ≠ .event)) ∧ t = .obj (.site x) ∨
           (s'.vals r .nil ∧ e.result = .event ∧ t = .nil) ∨
           ((∃ c, s'.vals r (.addr c)) ∧ t = .unknown))) := by
-      refine AState.setVal_mono (AState.joinProv_mono h ?_) ?_
+      refine AState.setVal_mono (AState.joinProv_mono ?_ ?_) ?_
+      · exact ⟨h.1, fun c t ht => ht.elim
+          (fun ht => Or.inl (h.2.1 c t ht)) Or.inr,
+          h.2.2.1, h.2.2.2.1, h.2.2.2.2⟩
       · intro q hq
         rcases hq with ⟨o, ho, hq⟩ | ⟨hu, hq⟩ | ⟨hnil, hresult, rfl⟩
         · exact Or.inl ⟨o, h.1 r _ ho,
@@ -2078,8 +2088,8 @@ names: a field of a variable, reached through the variable's own
 address, which covers the field's cell. -/
 def HolderReachTok (p : Prog) (a : AState) (T : AVal) (t : Token) :
     Prop :=
-  ReachTok a t ∨ t = .unknown ∨ t = .nil ∨
-    ∃ c, (∀ u, T u → a.cells c u) ∧ ∃ c', ReachTok a (.addr c') ∧
+  ReachTok p a t ∨ t = .unknown ∨ t = .nil ∨
+    ∃ c, (∀ u, T u → a.cells c u) ∧ ∃ c', ReachTok p a (.addr c') ∧
       cellCover p c' c ≠ .none
 
 /-- The object `o` logs fine in the run: disabled, or carrying a
@@ -3122,14 +3132,14 @@ theorem havoc_defs {p : Prog} {s : AState} : (havoc p s).defs = s.defs :=
 
 theorem havoc_cells_cases {p : Prog} {s : AState} {q : ACell}
     {t : Token} (h : (havoc p s).cells q t) :
-    s.cells q t ∨ (((∃ c, ReachTok s (.addr c) ∧
-      cellCover p c q ≠ .none) ∨ ReachTok s .unknown) ∧
-      t = .unknown) := h
+    s.cells q t ∨ (((∃ c, ReachTok p s (.addr c) ∧
+      (q.obj = c.obj ∨ mayAlias p c.obj q.obj = true)) ∨
+      ReachTok p s .unknown) ∧ t = .unknown) := h
 
 theorem havoc_prov_cases {p : Prog} {s : AState} {o : AObj}
     {q : Provenance} (h : (havoc p s).prov o q) :
-    s.prov o q ∨ (((∃ o', ReachTok s (.obj o') ∧
-      (o' = o ∨ mayAlias p o' o = true)) ∨ ReachTok s .unknown) ∧
+    s.prov o q ∨ (((∃ o', ReachTok p s (.obj o') ∧
+      (o' = o ∨ mayAlias p o' o = true)) ∨ ReachTok p s .unknown) ∧
       q = .unknown) := h
 
 theorem storeTokens_vals {p : Prog} {s : AState} {a : Nat} (v : AVal) :
@@ -3928,13 +3938,13 @@ def Inv.initial {p : Prog} {s : CState} (hwf : p.wf = true)
 
 /-! ## Transport lemmas for preservation -/
 
-theorem ReachTok.mono {a a' : AState} (hle : a.le a') {t : Token}
-    (h : ReachTok a t) : ReachTok a' t := by
+theorem ReachTok.mono {p : Prog} {a a' : AState} (hle : a.le a') {t : Token}
+    (h : ReachTok p a t) : ReachTok p a' t := by
   induction h with
   | val hdefs hvals =>
     exact .val (hle.2.2.2.2 _ hdefs) (hle.1 _ _ hvals)
-  | cell _ hcells ih =>
-    exact .cell ih (hle.2.1 _ _ hcells)
+  | cell _ halias hcells ih =>
+    exact .cell ih halias (hle.2.1 _ _ hcells)
 
 theorem SilentExcept.of_le {a a' : AState} {T T' : AVal} {aobj : AObj}
     (hle : ∀ o q, a.prov o q → a'.prov o q) (hsub : ∀ t, T t → T' t)
@@ -4566,7 +4576,9 @@ theorem transfer_cells_obj_origin {p : Prog} {s : AState} {x : Nat}
             by_cases hmk : makesObject e = true
             · simp only [he, hmk, if_true, AState.setVal,
                 AState.joinProv] at h
-              exact Or.inl ⟨c, h⟩
+              rcases h with h | ⟨-, hEq⟩
+              · exact Or.inl ⟨c, h⟩
+              · cases hEq
             · by_cases hres : e.result = .none <;>
                 simp only [he, hmk, Bool.false_eq_true, if_false, hres,
                   if_true, AState.setVal] at h
@@ -4580,7 +4592,12 @@ theorem transfer_cells_obj_origin {p : Prog} {s : AState} {x : Nat}
         | some r =>
           cases heff : e.effect with
           | setsSlot b =>
-            cases b <;> simp only [heff, AState.setVal] at h <;> exact Or.inl ⟨c, h⟩
+            cases b <;> simp only [heff, AState.setVal,
+              AState.joinProv] at h
+            · rcases h with h | ⟨-, hEq⟩
+              · exact Or.inl ⟨c, h⟩
+              · cases hEq
+            · exact Or.inl ⟨c, h⟩
           | unrelated =>
             simp only [heff, AState.setVal] at h
             by_cases hres : e.result = .none <;>
@@ -4588,7 +4605,11 @@ theorem transfer_cells_obj_origin {p : Prog} {s : AState} {x : Nat}
               exact Or.inl ⟨c, h⟩
           | _ =>
             simp only [heff, AState.setVal, AState.joinProv] at h
-            exact Or.inl ⟨c, h⟩
+            first
+              | exact Or.inl ⟨c, h⟩
+              | (rcases h with h | ⟨-, hEq⟩
+                 · exact Or.inl ⟨c, h⟩
+                 · cases hEq)
     | store a v =>
       simp only [hop] at h
       rcases storeTokens_cells_cases h with h | h
@@ -5055,14 +5076,14 @@ theorem transfer_site_prov_nonempty {p : Prog} {s a : AState}
       exact absurd hmk (by unfold makesObject; rw [heff]; simp)
 
 
-theorem ReachTok_subset {s a : AState} {t : Token}
+theorem ReachTok_subset {p : Prog} {s a : AState} {t : Token}
     (hv : ∀ v u, s.vals v u → a.vals v u)
     (hc : ∀ c u, s.cells c u → a.cells c u)
     (hdefs : ∀ v, s.defs v → a.defs v)
-    (h : ReachTok s t) : ReachTok a t := by
+    (h : ReachTok p s t) : ReachTok p a t := by
   induction h with
   | val hdef hval => exact ReachTok.val (hdefs _ hdef) (hv _ _ hval)
-  | cell _ hcell ih => exact ReachTok.cell ih (hc _ _ hcell)
+  | cell _ halias hcell ih => exact ReachTok.cell ih halias (hc _ _ hcell)
 
 /-- A transfer's values from a state whose values and cells are
 below another's are below that state's transfer values: a result
@@ -5337,7 +5358,9 @@ theorem transfer_cells_subset {p : Prog} {s a : AState} {x : Nat}
             by_cases hmk : makesObject e = true <;>
               simp only [he, hmk, if_true, Bool.false_eq_true, if_false,
                 AState.setVal, AState.joinProv] at h ⊢
-            · exact hc c t h
+            · rcases h with h | h
+              · exact Or.inl (hc c t h)
+              · exact Or.inr h
             · by_cases hres : e.result = .none <;>
                 simp only [hres, if_true, if_false, AState.setVal] at h ⊢
               · exact hc c t h
@@ -5356,11 +5379,17 @@ theorem transfer_cells_subset {p : Prog} {s a : AState} {x : Nat}
           | setsSlot b =>
             cases b <;> simp only [heff, AState.setVal,
               AState.joinProv] at h ⊢
-            all_goals exact hc c t h
+            · rcases h with h | h
+              · exact Or.inl (hc c t h)
+              · exact Or.inr h
+            · exact hc c t h
           | _ =>
             simp only [heff, AState.setVal, AState.joinProv] at h ⊢
             first
               | exact hc c t h
+              | (rcases h with h | h
+                 · exact Or.inl (hc c t h)
+                 · exact Or.inr h)
               | (by_cases hres : e.result = .none <;>
                   simp only [hres, if_true, if_false] at h ⊢
                  · exact hc c t h
@@ -6709,7 +6738,9 @@ theorem transfer_cells_token_origin {p : Prog} {s : AState}
             by_cases hmakes : makesObject e = true
             · simp only [hrecv, hmakes, ↓reduceIte,
                 AState.setVal_cells, AState.joinProv_cells] at h
-              exact Or.inl h
+              rcases h with h | ⟨-, rfl⟩
+              · exact Or.inl h
+              · exact Or.inr (Or.inr (Or.inr rfl))
             · have hmakes' : makesObject e = false := by
                 cases hmk : makesObject e with
                 | false => rfl
@@ -6752,7 +6783,9 @@ theorem transfer_cells_token_origin {p : Prog} {s : AState}
             | false =>
               simp only [heffect, AState.setVal_cells,
                 AState.joinProv_cells] at h
-              exact Or.inl h
+              rcases h with h | ⟨-, rfl⟩
+              · exact Or.inl h
+              · exact Or.inr (Or.inr (Or.inr rfl))
           | returnsNil =>
             simp only [heffect, AState.setVal_cells] at h
             exact Or.inl h
@@ -6769,23 +6802,33 @@ theorem transfer_cells_token_origin {p : Prog} {s : AState}
           | copiesSlot =>
             simp only [heffect, AState.setVal_cells,
               AState.joinProv_cells] at h
-            exact Or.inl h
+            rcases h with h | ⟨-, rfl⟩
+            · exact Or.inl h
+            · exact Or.inr (Or.inr (Or.inr rfl))
           | dropsSlot =>
             simp only [heffect, AState.setVal_cells,
               AState.joinProv_cells] at h
-            exact Or.inl h
+            rcases h with h | ⟨-, rfl⟩
+            · exact Or.inl h
+            · exact Or.inr (Or.inr (Or.inr rfl))
           | emptySlot =>
             simp only [heffect, AState.setVal_cells,
               AState.joinProv_cells] at h
-            exact Or.inl h
+            rcases h with h | ⟨-, rfl⟩
+            · exact Or.inl h
+            · exact Or.inr (Or.inr (Or.inr rfl))
           | fromGlobal =>
             simp only [heffect, AState.setVal_cells,
               AState.joinProv_cells] at h
-            exact Or.inl h
+            rcases h with h | ⟨-, rfl⟩
+            · exact Or.inl h
+            · exact Or.inr (Or.inr (Or.inr rfl))
           | returnsStored =>
             simp only [heffect, AState.setVal_cells,
               AState.joinProv_cells] at h
-            exact Or.inl h
+            rcases h with h | ⟨-, rfl⟩
+            · exact Or.inl h
+            · exact Or.inr (Or.inr (Or.inr rfl))
     | litCall param arg =>
       simp only [hop] at h
       exact Or.inl h
@@ -7086,7 +7129,7 @@ defined root's address is reachable there. -/
 theorem root_addr_reach {p : Prog} {a : AState} (ha : Closed p a)
     {r : Nat} {known : Bool} (hr : p.ops[r]? = some (.root known))
     (hdefs : a.defs r) :
-    ReachTok a (.addr ⟨rootObj r known, []⟩) := by
+    ReachTok p a (.addr ⟨rootObj r known, []⟩) := by
   refine ReachTok.val hdefs (ha.1 r _ ?_)
   show derivedVals p a r _
   unfold derivedVals rootObj
@@ -7100,36 +7143,72 @@ theorem cellCover_root_self {p : Prog} {o : AObj} {path : List Sel} :
   unfold Place.cover Place.coverWith
   simp
 
-/-- A zerolog call transfer keeps the cells, apart from the
-havoc form where a receiver is expected but none is given. -/
-theorem callTransfer_cells_of_not_havoc {p : Prog} {s : AState}
-    {x : Nat} {e : Entry} {recv : Option Nat} {ctx : CtxVal}
-    (h : recv ≠ none ∨ e.recv = .none) :
-    (callTransfer p s x e recv ctx).cells = s.cells := by
+/-- A zerolog call transfer's cells are monotone in the state,
+apart from the havoc form where a receiver is expected but none
+is given: the cells it keeps, and the nil an object-making call
+joins into its site's cells, both grow with the state. -/
+theorem callTransfer_cells_mono_of_not_havoc {p : Prog}
+    {s s' : AState} {x : Nat} {e : Entry} {recv : Option Nat}
+    {ctx : CtxVal} {c : ACell} {t : Token}
+    (hcond : recv ≠ none ∨ e.recv = .none)
+    (h : ∀ c' u, s.cells c' u → s'.cells c' u)
+    (ht : (callTransfer p s x e recv ctx).cells c t) :
+    (callTransfer p s' x e recv ctx).cells c t := by
   by_cases hr : recv = none
   · subst hr
     cases he : e.recv
-    · unfold callTransfer
-      by_cases hmk : makesObject e = true <;>
-        by_cases hres : e.result = .none <;>
-        simp [he, hmk, hres, AState.setVal, AState.joinProv]
+    · unfold callTransfer at ht ⊢
+      by_cases hmk : makesObject e = true
+      · simp only [he, hmk, if_true, AState.setVal,
+          AState.joinProv] at ht ⊢
+        rcases ht with ht | ht
+        · exact Or.inl (h c t ht)
+        · exact Or.inr ht
+      · by_cases hres : e.result = .none <;>
+          simp only [he, hmk, Bool.false_eq_true, if_false, hres,
+            if_true, AState.setVal] at ht ⊢
+        · exact h c t ht
+        · exact h c t ht
     all_goals
-      rcases h with h | h
-      · exact absurd rfl h
-      · rw [he] at h
-        cases h
+      rcases hcond with hcond | hcond
+      · exact absurd rfl hcond
+      · rw [he] at hcond
+        cases hcond
   · cases recv with
     | none => exact absurd rfl hr
     | some r =>
-      unfold callTransfer
+      unfold callTransfer at ht ⊢
       cases heff : e.effect with
       | setsSlot b =>
-        cases b <;>
-          by_cases hres : e.result = .none <;>
-          simp [heff, hres, AState.setVal, AState.joinProv]
+        cases b
+        · simp only [heff, AState.setVal, AState.joinProv] at ht ⊢
+          rcases ht with ht | ht
+          · exact Or.inl (h c t ht)
+          · exact Or.inr ht
+        · simp only [heff, AState.setVal] at ht ⊢
+          exact h c t ht
       | _ =>
-        by_cases hres : e.result = .none <;>
-        simp [heff, hres, AState.setVal, AState.joinProv]
+        first
+          | (simp only [heff, AState.setVal, AState.joinProv] at ht ⊢
+             rcases ht with ht | ht
+             · exact Or.inl (h c t ht)
+             · exact Or.inr ht)
+          | (simp only [heff, AState.setVal] at ht ⊢
+             exact h c t ht)
+          | (by_cases hres : e.result = .none <;>
+              simp only [heff, hres, if_true, if_false,
+                AState.setVal] at ht ⊢
+             · exact h c t ht
+             · exact h c t ht)
+
+theorem callTransfer_cells_subset_of_not_havoc {p : Prog}
+    {s a : AState} {x : Nat} {e : Entry} {recv : Option Nat}
+    {ctx : CtxVal} {c : ACell} {t : Token}
+    (hcond : recv ≠ none ∨ e.recv = .none)
+    (hc : ∀ c' u, s.cells c' u → a.cells c' u)
+    (ht : (callTransfer p s x e recv ctx).cells c t) :
+    (callTransfer p a x e recv ctx).cells c t :=
+  callTransfer_cells_mono_of_not_havoc hcond hc ht
 
 /-- A transfer's cells are monotone in the state, where the
 smaller state is closed: a store's address holds its place's
@@ -7170,8 +7249,7 @@ theorem transfer_cells_mono {p : Prog} {s s' : AState} {x : Nat}
               · exact he
               · exact absurd ⟨hr, he⟩ hhavoc
             · exact Or.inl hr
-          rw [callTransfer_cells_of_not_havoc hcond] at ht ⊢
-          exact h.2.1 c t ht
+          exact callTransfer_cells_mono_of_not_havoc hcond h.2.1 ht
     | store a v =>
       simp only [hop] at ht ⊢
       exact (storeTokens_mono hs h (fun t ht => h.1 v t ht)).2.1 c t ht
@@ -7597,8 +7675,7 @@ theorem transfer_cells_subset_of_addr_token {p : Prog} {s a : AState}
               · exact he
               · exact absurd ⟨hr, he⟩ hhav
             · exact Or.inl hr
-          rw [callTransfer_cells_of_not_havoc hcond] at h ⊢
-          exact hc c t h
+          exact callTransfer_cells_subset_of_not_havoc hcond hc h
     | store a' v =>
       simp only [hop] at h ⊢
       unfold storeTokens at h ⊢

@@ -342,7 +342,9 @@ def havocExec (c : ExecCtx) (s : EState) : EState :=
     if reach.contains .unknown then List.range c.cells.size
     else reach.foldl (fun acc t => match t with
       | .addr cell =>
-        unionSet acc ((c.weakTargets[c.cellIndex cell]?).getD [])
+        unionSet acc ((List.range c.cells.size).filter fun i =>
+          let q := (c.cells[i]?).getD ⟨.site 0, []⟩
+          q.obj == cell.obj || mayAlias c.p cell.obj q.obj)
       | _ => acc) []
   let cells := targetCells.foldl (fun acc i =>
     acc.set! i (unionSet ((acc[i]?).getD []) [.unknown])) s.cells
@@ -431,6 +433,15 @@ def derivedProvsExec (e : Entry) (ctx : List CtxKind)
 def ctxList (fresh : Bool) : List CtxKind :=
   [if fresh then .fresh else .other]
 
+/-- The cells of the object a call at `x` makes join nil, the zero
+value of each field: the cell part of `callTransfer`'s object-making
+cases. -/
+def joinSiteCellsExec (c : ExecCtx) (s : EState) (x : Nat) : EState :=
+  let cells' := ((c.rootCells[x]?).getD []).foldl
+    (fun acc i => acc.set! i (unionSet ((acc[i]?).getD []) [.nil]))
+    s.cells
+  { s with cells := cells' }
+
 /-- The transfer of a zerolog call: `callTransfer`, case by case. The
 provenance write of an in-place call is over every object of the
 program: replaced where the receiver must hold that object alone and
@@ -441,8 +452,8 @@ def callTransferExec (c : ExecCtx) (s : EState) (x : Nat) (e : Entry)
     match recv, e.recv with
   | none, .none =>
     if makesObject e then
-      (joinProvExec c s (.site x)
-        (derivedProvsExec e ctx [])).setVal x
+      (joinProvExec c (joinSiteCellsExec c s x)
+        (.site x) (derivedProvsExec e ctx [])).setVal x
         [.obj (.site x)]
     else if e.result = .none then s.setVal x []
     else s.setVal x [.unknown]
@@ -501,7 +512,8 @@ def callTransferExec (c : ExecCtx) (s : EState) (x : Nat) (e : Entry)
         (if rv.contains .nil && e.result == .event then [.nil] else []) ++
         (if rv.any (fun t => match t with | .addr _ => true | _ => false)
          then [.unknown] else [])
-      (joinProvExec c s (.site x) derived).setVal x result
+      (joinProvExec c (joinSiteCellsExec c s x)
+        (.site x) derived).setVal x result
 
 /-- The transfer of one instruction: `transfer`. -/
 def transferExec (c : ExecCtx) (s : EState) (x : Nat) : EState :=

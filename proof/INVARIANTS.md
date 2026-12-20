@@ -570,7 +570,23 @@ the id or cell it fills.
 
 An unseen call writes only what it can reach in the current frame
 (`Abstract.CReachVal`): a defined value, a cell of an instance whose
-address it holds, and a captured root of a closure value it holds.
+address it holds at any path, and a captured root of a closure
+snapshot a `mkClosure` id of the current frame holds. A closure
+value fabrication gives a run — an unseen call's result, a load of
+what one stored — carries no snapshot the analysis joined, and its
+token is the unknown token, whose havoc spoils every provenance;
+only where a `mkClosure` id holds the very snapshot are its
+captured roots reachable for a write, which is the snapshot
+`Abstract.Shape` and the entry equations describe. The abstract
+reachability havoc reads (`Abstract.ReachTok`) is the same shape:
+a defined value's tokens, and the tokens in every cell of an
+object whose address is reachable, and of every object it may
+alias, at any path — an unseen call given a pointer to a struct
+reaches every field, not only the field the address names, and
+the Go domain's reachable-object closure reads the same cells.
+An object-making call joins nil into its site's cells, the zero
+value of each field of the object it makes, as `Op.root` does for
+a variable.
 A caller frame's local it does not change unless captured or shared
 through such a cell, and a deferred snapshot only through the
 closure value holding it. Without it the statement is false on a

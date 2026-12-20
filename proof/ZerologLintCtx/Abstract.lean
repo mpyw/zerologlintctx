@@ -507,12 +507,16 @@ theorem AState.le_join_right (a b : AState) : b.le (a.join b) :=
    fun _ _ h => Or.inr h, fun _ h => Or.inr h⟩
 
 /-- The tokens a state can reach from its defined values, through the
-cells their addresses name: what an unseen call may havoc, with the
-cells and objects they may alias, and what a store through an unknown
+every cell of an object their addresses name, and of every object
+it may alias, at any path: an unseen call given a pointer to a
+struct reaches every field, not only the field the address names.
+What an unseen call may havoc, and what a store through an unknown
 address may write. -/
-inductive ReachTok (s : AState) : Token → Prop where
-  | val {v : Nat} {t : Token} : s.defs v → s.vals v t → ReachTok s t
-  | cell {c : ACell} {t : Token} : ReachTok s (.addr c) → s.cells c t → ReachTok s t
+inductive ReachTok (p : Prog) (s : AState) : Token → Prop where
+  | val {v : Nat} {t : Token} : s.defs v → s.vals v t → ReachTok p s t
+  | cell {c q : ACell} {t : Token} : ReachTok p s (.addr c) →
+      (q.obj = c.obj ∨ mayAlias p c.obj q.obj = true) →
+      s.cells q t → ReachTok p s t
 
 /-- The state at the entry of the function. A pointer parameter holds
 the address of its own unknown object, one per parameter, whose cells
@@ -872,8 +876,8 @@ stated once. -/
 
 /-- Havoc: what an unseen call may do to what it can reach. The context
 state of every reachable object, and of every object it may alias,
-joins `unknown`, and every cell a reachable address may write — its
-own cells and their may-alias cells, by `cellCover` — joins the
+joins `unknown`, and every cell of a reachable address's object
+and of every object it may alias, at any path, joins the
 unknown token, because the call may have written anything there
 (#115), through the pointer it was given or through another that
 holds the same object, and may keep what it was given and use it
@@ -893,12 +897,13 @@ first. -/
 def havoc (p : Prog) (s : AState) : AState :=
   { s with
     cells := fun q t => s.cells q t ∨
-      (((∃ c, ReachTok s (.addr c) ∧ cellCover p c q ≠ .none) ∨
-        ReachTok s .unknown) ∧ t = .unknown),
+      (((∃ c, ReachTok p s (.addr c) ∧
+          (q.obj = c.obj ∨ mayAlias p c.obj q.obj = true)) ∨
+        ReachTok p s .unknown) ∧ t = .unknown),
     prov := fun o q => s.prov o q ∨
-      (((∃ o', ReachTok s (.obj o') ∧
+      (((∃ o', ReachTok p s (.obj o') ∧
           (o' = o ∨ mayAlias p o' o = true)) ∨
-        ReachTok s .unknown) ∧ q = .unknown) }
+        ReachTok p s .unknown) ∧ q = .unknown) }
 
 /-- The tokens a load through the address tokens `v` gives: what the
 cell of each address token holds, and nothing else. A load does not
@@ -1033,7 +1038,9 @@ def callTransfer (p : Prog) (s : AState) (x : Nat) (e : Entry) (recv : Option Na
   | none, .none =>
     -- A function of zerolog or of `zerolog/log`.
     if makesObject e then
-      (s.joinProv (.site x) (derivedProvs e ctx ProvSet.empty)).setVal x
+      (({ s with cells := fun c t => s.cells c t ∨
+          (c.obj = .site x ∧ t = .nil) } : AState).joinProv
+        (.site x) (derivedProvs e ctx ProvSet.empty)).setVal x
         (fun t => t = .obj (.site x))
     else if e.result = .none then s.setVal x (fun _ => False)
     else s.setVal x (fun t => t = .unknown)
@@ -1085,7 +1092,9 @@ def callTransfer (p : Prog) (s : AState) (x : Nat) (e : Entry) (recv : Option Na
           t = .obj (.site x) ∨
         (rv .nil ∧ e.result = .event ∧ t = .nil) ∨
         ((∃ c, rv (.addr c)) ∧ t = .unknown)
-      (s.joinProv (.site x) derived).setVal x result
+      (({ s with cells := fun c t => s.cells c t ∨
+          (c.obj = .site x ∧ t = .nil) } : AState).joinProv
+        (.site x) derived).setVal x result
 
 /-- The transfer of one instruction. The forms are `Op`'s:
 
@@ -1782,14 +1791,16 @@ Without the restriction the statement is false on a closure body
 that redefines the id a frame holds and then calls unseen code,
 which the abstract havoc, reading the body's state, cannot spoil
 for the frame's object. -/
-inductive CReachVal (s : CState) : CVal → Prop where
-  | env {v : Nat} : s.defs v → CReachVal s (s.env v)
+inductive CReachVal (p : Prog) (s : CState) : CVal → Prop where
+  | env {v : Nat} : s.defs v → CReachVal p s (s.env v)
   | cell {inst : Nat} {path path₀ : List CSel} {w : CVal} :
-      CReachVal s (.addr inst path₀) →
-      s.cells (inst, path) = some w → CReachVal s w
+      CReachVal p s (.addr inst path₀) →
+      s.cells (inst, path) = some w → CReachVal p s w
   | closureEnv {e : Nat} {env : Nat → CVal} {defs : Nat → Prop}
-      {v : Nat} : CReachVal s (.closure e env defs) → defs v →
-      CReachVal s (env v)
+      {v m : Nat} : CReachVal p s (.closure e env defs) → defs v →
+      s.defs m → p.ops[m]? = some (Op.mkClosure e) →
+      s.env m = .closure e env defs →
+      CReachVal p s (env v)
 
 /-- One step of a run. The instruction forms are `Op`'s, and the end of
 a block goes to a successor with its Phis, returns from a closure body
@@ -1814,9 +1825,9 @@ inductive CStep (p : Prog) : CState → CState → Prop where
   | unknown {s : CState} {x : Nat} {v : CVal}
       {heap' : Nat → Option CProv} {cells' : CCell → Option CVal} :
       (instrsOf p s.blk)[s.idx]? = some x → p.ops[x]? = some .unknown →
-      (∀ o, heap' o ≠ s.heap o → CReachVal s (.obj o)) →
+      (∀ o, heap' o ≠ s.heap o → CReachVal p s (.obj o)) →
       (∀ c, cells' c ≠ s.cells c →
-        ∃ path₀, CReachVal s (.addr c.1 path₀)) →
+        ∃ path₀, CReachVal p s (.addr c.1 path₀)) →
       CStep p s
         ({ s with
            idx := s.idx + 1,
