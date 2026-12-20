@@ -442,10 +442,10 @@ func (e *fixpointEngine) contributeGlobals(returnStates []*domainState) {
 			}
 			var addProv func(v domainValue)
 			addProv = func(v domainValue) {
-				for _, t := range v.tokens {
+				for _, t := range v.points.tokens {
 					if t >= 0 {
-						if prov, ok := ret.prov[t]; ok {
-							e.globals.prov[t] |= prov
+						if prov, ok := ret.prov[int(t)]; ok {
+							e.globals.prov[int(t)] |= prov
 						}
 					}
 				}

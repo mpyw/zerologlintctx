@@ -103,13 +103,13 @@ func (ctx *fixpointContext) transferIfEdge(st *domainState, instr *ssa.If, i int
 		holds := (i == 0) != negated // v == nil holds on this edge
 		if val, ok := edge.vals[v]; ok {
 			if holds {
-				if !val.hasToken(domainTokenNil) && len(val.tokens) > 0 {
+				if !val.hasToken(domainTokenNil) && len(val.points.tokens) > 0 {
 					return nil // v cannot be nil here
 				}
-				val.tokens = []int{domainTokenNil}
+				val.points.tokens = []domainToken{domainTokenNil}
 			} else {
 				val = val.withoutToken(domainTokenNil)
-				if len(val.tokens) == 0 {
+				if len(val.points.tokens) == 0 {
 					return nil // v is nil on every run here
 				}
 			}
@@ -153,8 +153,8 @@ func transferConstBool(ctx *fixpointContext, st *domainState, cond ssa.Value) (b
 			}
 		}
 		// A value the state knows is one constant.
-		if val, ok := st.vals[cond]; ok && val.hasConst {
-			return val.constStr == "true", true
+		if val, ok := st.vals[cond]; ok && val.constant.has {
+			return val.constant.str == "true", true
 		}
 	}
 	return false, false
@@ -357,7 +357,7 @@ func (ctx *fixpointContext) transferValue(st *domainState, v ssa.Value) domainVa
 	case *ssa.Const:
 		return transferConstValue(v)
 	case *ssa.Global:
-		return domainTokenValue(ctx.e.globalObj(v))
+		return domainObjectValue(ctx.e.globalObj(v))
 	case *ssa.Function:
 		obj := ctx.e.funcObj(v)
 		if v.Parent() == ctx.fn {
@@ -373,7 +373,7 @@ func (ctx *fixpointContext) transferValue(st *domainState, v ssa.Value) domainVa
 				ctx.e.closureCreations[obj] = creation
 			}
 		}
-		return domainTokenValue(obj)
+		return domainObjectValue(obj)
 	case *ssa.Builtin:
 		return domainTokenValue(domainTokenUnknown)
 	}
@@ -448,11 +448,11 @@ func (ctx *fixpointContext) transferUnknownResult(instr ssa.Instruction, typ typ
 // between objects of one type and a weak write is never keyed by a
 // type the object is not of.
 func (ctx *fixpointContext) transferRetypeValue(instr ssa.Instruction, val domainValue, typ types.Type) domainValue {
-	if len(val.tokens) == 0 || domainIsComposite(typ) {
+	if len(val.points.tokens) == 0 || domainIsComposite(typ) {
 		return val
 	}
 	out := domainValue{fresh: val.fresh, fields: val.fields}
-	for _, t := range val.tokens {
+	for _, t := range val.points.tokens {
 		switch {
 		case t == domainTokenNil:
 			out.addToken(t)
@@ -499,16 +499,16 @@ func transferConstValue(c *ssa.Const) domainValue {
 		}
 		return v
 	}
-	v := domainValue{constStr: c.Value.String(), hasConst: true}
+	v := domainValue{constant: domainConst{str: c.Value.String(), has: true}}
 	if c.Value.Kind() == constant.Int {
 		if n, ok := constant.Int64Val(c.Value); ok {
-			v.constInt = n
+			v.constant.num = n
 		} else {
-			v.hasConst = false
+			v.constant.has = false
 		}
 	}
 	if c.Value.Kind() == constant.Bool {
-		v.constStr = strconv.FormatBool(constant.BoolVal(c.Value))
+		v.constant.str = strconv.FormatBool(constant.BoolVal(c.Value))
 	}
 	return v
 }
@@ -540,7 +540,7 @@ func (ctx *fixpointContext) transferInstruction(st *domainState, instr ssa.Instr
 		}
 		obj := e.siteObj(instr, domainObjectCell, instr.Type(), ctx.transferLoopSite(instr))
 		ctx.transferInitCell(st, domainCell{obj: obj}, elem, obj)
-		ctx.transferSetResult(st, instr, domainTokenValue(obj))
+		ctx.transferSetResult(st, instr, domainObjectValue(obj))
 	case *ssa.MakeSlice:
 		if !e.domainRelevantType(instr.Type()) {
 			ctx.transferSetResult(st, instr, domainValue{})
@@ -548,7 +548,7 @@ func (ctx *fixpointContext) transferInstruction(st *domainState, instr ssa.Instr
 		}
 		obj := e.siteObj(instr, domainObjectCell, instr.Type(), ctx.transferLoopSite(instr))
 		ctx.transferInitCell(st, domainCell{obj: obj, path: "*"}, instr.Type().Underlying().(*types.Slice).Elem(), -1)
-		ctx.transferSetResult(st, instr, domainTokenValue(obj))
+		ctx.transferSetResult(st, instr, domainObjectValue(obj))
 	case *ssa.MakeMap:
 		if !e.domainRelevantType(instr.Type()) {
 			ctx.transferSetResult(st, instr, domainValue{})
@@ -556,7 +556,7 @@ func (ctx *fixpointContext) transferInstruction(st *domainState, instr ssa.Instr
 		}
 		obj := e.siteObj(instr, domainObjectCell, instr.Type(), ctx.transferLoopSite(instr))
 		ctx.transferInitCell(st, domainCell{obj: obj, path: "*"}, instr.Type().Underlying().(*types.Map).Elem(), -1)
-		ctx.transferSetResult(st, instr, domainTokenValue(obj))
+		ctx.transferSetResult(st, instr, domainObjectValue(obj))
 	case *ssa.MakeChan:
 		if !e.domainRelevantType(instr.Type()) {
 			ctx.transferSetResult(st, instr, domainValue{})
@@ -564,7 +564,7 @@ func (ctx *fixpointContext) transferInstruction(st *domainState, instr ssa.Instr
 		}
 		obj := e.siteObj(instr, domainObjectCell, instr.Type(), ctx.transferLoopSite(instr))
 		ctx.transferInitCell(st, domainCell{obj: obj, path: "*"}, instr.Type().Underlying().(*types.Chan).Elem(), -1)
-		ctx.transferSetResult(st, instr, domainTokenValue(obj))
+		ctx.transferSetResult(st, instr, domainObjectValue(obj))
 	case *ssa.MakeClosure:
 		fn := instr.Fn.(*ssa.Function)
 		e.recordCallEdge(ctx.fn, fn)
@@ -580,7 +580,7 @@ func (ctx *fixpointContext) transferInstruction(st *domainState, instr ssa.Instr
 		} else {
 			e.closureCreations[obj] = creation
 		}
-		ctx.transferSetResult(st, instr, domainTokenValue(obj))
+		ctx.transferSetResult(st, instr, domainObjectValue(obj))
 	case *ssa.MakeInterface, *ssa.ChangeInterface, *ssa.ChangeType,
 		*ssa.Convert, *ssa.MultiConvert, *ssa.SliceToArrayPointer:
 		x := instr.Operands(nil)[0]
@@ -755,59 +755,59 @@ func (ctx *fixpointContext) transferSelect(st *domainState, instr *ssa.Select) {
 func (ctx *fixpointContext) transferBinOp(st *domainState, instr *ssa.BinOp) domainValue {
 	x := ctx.transferValue(st, instr.X)
 	y := ctx.transferValue(st, instr.Y)
-	if x.hasConst && y.hasConst {
+	if x.constant.has && y.constant.has {
 		switch instr.Op {
 		case token.ADD, token.SUB, token.MUL, token.QUO, token.REM,
 			token.AND, token.OR, token.XOR, token.SHL, token.SHR, token.AND_NOT:
 			var n int64
 			switch instr.Op {
 			case token.ADD:
-				n = x.constInt + y.constInt
+				n = x.constant.num + y.constant.num
 			case token.SUB:
-				n = x.constInt - y.constInt
+				n = x.constant.num - y.constant.num
 			case token.MUL:
-				n = x.constInt * y.constInt
+				n = x.constant.num * y.constant.num
 			case token.QUO:
-				if y.constInt == 0 {
+				if y.constant.num == 0 {
 					return domainValue{}
 				}
-				n = x.constInt / y.constInt
+				n = x.constant.num / y.constant.num
 			case token.REM:
-				if y.constInt == 0 {
+				if y.constant.num == 0 {
 					return domainValue{}
 				}
-				n = x.constInt % y.constInt
+				n = x.constant.num % y.constant.num
 			case token.AND:
-				n = x.constInt & y.constInt
+				n = x.constant.num & y.constant.num
 			case token.OR:
-				n = x.constInt | y.constInt
+				n = x.constant.num | y.constant.num
 			case token.XOR:
-				n = x.constInt ^ y.constInt
+				n = x.constant.num ^ y.constant.num
 			case token.SHL:
-				n = x.constInt << y.constInt
+				n = x.constant.num << y.constant.num
 			case token.SHR:
-				n = x.constInt >> y.constInt
+				n = x.constant.num >> y.constant.num
 			case token.AND_NOT:
-				n = x.constInt &^ y.constInt
+				n = x.constant.num &^ y.constant.num
 			}
-			return domainValue{constStr: strconv.FormatInt(n, 10), constInt: n, hasConst: true}
+			return domainValue{constant: domainConst{str: strconv.FormatInt(n, 10), num: n, has: true}}
 		case token.EQL, token.NEQ, token.LSS, token.LEQ, token.GTR, token.GEQ:
 			var holds bool
 			switch instr.Op {
 			case token.EQL:
-				holds = x.constStr == y.constStr
+				holds = x.constant.str == y.constant.str
 			case token.NEQ:
-				holds = x.constStr != y.constStr
+				holds = x.constant.str != y.constant.str
 			case token.LSS:
-				holds = x.constInt < y.constInt
+				holds = x.constant.num < y.constant.num
 			case token.LEQ:
-				holds = x.constInt <= y.constInt
+				holds = x.constant.num <= y.constant.num
 			case token.GTR:
-				holds = x.constInt > y.constInt
+				holds = x.constant.num > y.constant.num
 			case token.GEQ:
-				holds = x.constInt >= y.constInt
+				holds = x.constant.num >= y.constant.num
 			}
-			return domainValue{constStr: strconv.FormatBool(holds), hasConst: true}
+			return domainValue{constant: domainConst{str: strconv.FormatBool(holds), has: true}}
 		}
 	}
 	if _, isPtr := instr.Type().Underlying().(*types.Pointer); isPtr {
@@ -825,16 +825,16 @@ func (ctx *fixpointContext) transferUnOp(st *domainState, instr *ssa.UnOp) domai
 	case token.ARROW: // <-ch
 		return ctx.transferLoadElem(st, ctx.transferValue(st, instr.X), instr.Type())
 	case token.NOT:
-		if x := ctx.transferValue(st, instr.X); x.hasConst {
-			return domainValue{constStr: strconv.FormatBool(x.constStr != "true"), hasConst: true}
+		if x := ctx.transferValue(st, instr.X); x.constant.has {
+			return domainValue{constant: domainConst{str: strconv.FormatBool(x.constant.str != "true"), has: true}}
 		}
 	case token.SUB:
-		if x := ctx.transferValue(st, instr.X); x.hasConst {
-			return domainValue{constStr: strconv.FormatInt(-x.constInt, 10), constInt: -x.constInt, hasConst: true}
+		if x := ctx.transferValue(st, instr.X); x.constant.has {
+			return domainValue{constant: domainConst{str: strconv.FormatInt(-x.constant.num, 10), num: -x.constant.num, has: true}}
 		}
 	case token.XOR:
-		if x := ctx.transferValue(st, instr.X); x.hasConst {
-			return domainValue{constStr: strconv.FormatInt(^x.constInt, 10), constInt: ^x.constInt, hasConst: true}
+		if x := ctx.transferValue(st, instr.X); x.constant.has {
+			return domainValue{constant: domainConst{str: strconv.FormatInt(^x.constant.num, 10), num: ^x.constant.num, has: true}}
 		}
 	}
 	if _, isPtr := instr.Type().Underlying().(*types.Pointer); isPtr {
@@ -846,8 +846,8 @@ func (ctx *fixpointContext) transferUnOp(st *domainState, instr *ssa.UnOp) domai
 // transferConstIndex is the constant index of an index value, if it has one.
 func (ctx *fixpointContext) transferConstIndex(st *domainState, index ssa.Value) (int, bool) {
 	val := ctx.transferValue(st, index)
-	if val.hasConst && val.constInt >= 0 && val.constInt < 1<<20 {
-		return int(val.constInt), true
+	if val.constant.has && val.constant.num >= 0 && val.constant.num < 1<<20 {
+		return int(val.constant.num), true
 	}
 	return 0, false
 }
@@ -867,12 +867,12 @@ func (ctx *fixpointContext) transferSlice(st *domainState, instr *ssa.Slice) dom
 		return x
 	}
 	val := domainBottomValue()
-	for _, t := range x.tokens {
+	for _, t := range x.points.tokens {
 		if t < 0 {
 			val.joinInto(domainTokenValue(t))
 			continue
 		}
-		base := e.transferCellOfAddr(t)
+		base := e.transferCellOfAddr(int(t))
 		path := "@"
 		if known {
 			start := 0
@@ -881,9 +881,9 @@ func (ctx *fixpointContext) transferSlice(st *domainState, instr *ssa.Slice) dom
 			}
 			path = "@" + strconv.Itoa(start+offset)
 		}
-		val.joinInto(domainTokenValue(e.addrObj(base.obj, path, instr.Type())))
+		val.joinInto(domainObjectValue(e.addrObj(base.obj, path, instr.Type())))
 	}
-	if len(x.tokens) == 0 {
+	if len(x.points.tokens) == 0 {
 		return e.domainUnknownValue(instr.Type())
 	}
 	return val
@@ -926,7 +926,7 @@ func (ctx *fixpointContext) transferLoad(st *domainState, addr domainValue, typ 
 	e := ctx.e
 	val := domainBottomValue()
 	seen := false
-	for _, t := range addr.tokens {
+	for _, t := range addr.points.tokens {
 		seen = true
 		switch t {
 		case domainTokenNil:
@@ -934,7 +934,7 @@ func (ctx *fixpointContext) transferLoad(st *domainState, addr domainValue, typ 
 		case domainTokenUnknown:
 			val.joinInto(e.domainUnknownValue(typ))
 		default:
-			val.joinInto(ctx.transferLoadCell(st, e.transferCellOfAddr(t), typ))
+			val.joinInto(ctx.transferLoadCell(st, e.transferCellOfAddr(int(t)), typ))
 		}
 	}
 	if !seen {
@@ -948,7 +948,7 @@ func (ctx *fixpointContext) transferLoadElem(st *domainState, x domainValue, typ
 	e := ctx.e
 	val := domainBottomValue()
 	seen := false
-	for _, t := range x.tokens {
+	for _, t := range x.points.tokens {
 		seen = true
 		switch t {
 		case domainTokenNil:
@@ -956,7 +956,7 @@ func (ctx *fixpointContext) transferLoadElem(st *domainState, x domainValue, typ
 		case domainTokenUnknown:
 			val.joinInto(e.domainUnknownValue(typ))
 		default:
-			val.joinInto(ctx.transferLoadCell(st, domainCell{obj: e.transferCellOfAddr(t).obj, path: "*"}, typ))
+			val.joinInto(ctx.transferLoadCell(st, domainCell{obj: e.transferCellOfAddr(int(t)).obj, path: "*"}, typ))
 		}
 	}
 	if !seen {
@@ -1022,7 +1022,7 @@ func (ctx *fixpointContext) transferLoadCell(st *domainState, cell domainCell, t
 		val = e.domainMaterializedValue(typ, cell)
 		st.cells[cell] = val
 		e.registerCell(cell)
-	} else if sibling, ok := transferSummarySibling(cell); ok && st.cells[sibling].tokens != nil {
+	} else if sibling, ok := transferSummarySibling(cell); ok && st.cells[sibling].points.tokens != nil {
 		val = st.cells[sibling]
 		joined := val
 		joined.joinInto(e.domainZeroValue(typ, -1))
@@ -1100,7 +1100,7 @@ func (ctx *fixpointContext) transferStore(st *domainState, addr domainValue, add
 	e := ctx.e
 	var targets []domainCell
 	seen := make(map[domainCell]bool)
-	for _, t := range addr.tokens {
+	for _, t := range addr.points.tokens {
 		var cell domainCell
 		switch t {
 		case domainTokenNil:
@@ -1108,14 +1108,14 @@ func (ctx *fixpointContext) transferStore(st *domainState, addr domainValue, add
 		case domainTokenUnknown:
 			cell = domainCell{obj: e.originObj("", transferAddrType(addrVal), false, nil, 0)}
 		default:
-			cell = e.transferCellOfAddr(t)
+			cell = e.transferCellOfAddr(int(t))
 		}
 		if !seen[cell] {
 			seen[cell] = true
 			targets = append(targets, cell)
 		}
 	}
-	strong := len(addr.tokens) == 1 && len(targets) == 1 &&
+	strong := len(addr.points.tokens) == 1 && len(targets) == 1 &&
 		ctx.transferExactCell(st, targets[0], addrVal)
 	for _, cell := range targets {
 		ctx.transferStoreCell(st, cell, val, typ, strong, true)
@@ -1141,7 +1141,7 @@ func (ctx *fixpointContext) transferStore(st *domainState, addr domainValue, add
 			// address of a local stored there may be written
 			// through by anyone who reads it.
 			escapes = true
-			for _, t := range val.tokens {
+			for _, t := range val.points.tokens {
 				if t >= 0 && e.objects[t].siteFn == ctx.fn &&
 					(e.objects[t].kind == domainObjectAddr ||
 						e.objects[t].kind == domainObjectCell) {
@@ -1209,9 +1209,9 @@ func (ctx *fixpointContext) transferExactObjectReachable(st *domainState, obj in
 // transferStoreElem writes val to the element cell of a slice, map or
 // channel value, weakly: a summary cell stands for many elements.
 func (ctx *fixpointContext) transferStoreElem(st *domainState, x, val domainValue, typ types.Type) {
-	for _, t := range x.tokens {
+	for _, t := range x.points.tokens {
 		if t >= 0 {
-			ctx.transferStoreCell(st, domainCell{obj: ctx.e.transferCellOfAddr(t).obj, path: "*"}, val, typ, false, true)
+			ctx.transferStoreCell(st, domainCell{obj: ctx.e.transferCellOfAddr(int(t)).obj, path: "*"}, val, typ, false, true)
 		}
 	}
 	ctx.transferEscapeFuncs(st, val)
@@ -1348,20 +1348,20 @@ func transferIsConstSibling(cell, sibling domainCell) bool {
 func (ctx *fixpointContext) transferFieldAddr(st *domainState, x domainValue, xType types.Type, field int, resultType types.Type) domainValue {
 	e := ctx.e
 	val := domainBottomValue()
-	for _, t := range x.tokens {
+	for _, t := range x.points.tokens {
 		switch t {
 		case domainTokenNil:
 			val.joinInto(domainTokenValue(domainTokenNil))
 		case domainTokenUnknown:
 			base := e.originObj("", xType, false, nil, 0)
-			val.joinInto(domainTokenValue(e.addrObj(base, strconv.Itoa(field), resultType)))
+			val.joinInto(domainObjectValue(e.addrObj(base, strconv.Itoa(field), resultType)))
 		default:
-			base := e.transferCellOfAddr(t)
+			base := e.transferCellOfAddr(int(t))
 			path := domainFieldPath(base.path, strconv.Itoa(field))
-			val.joinInto(domainTokenValue(e.addrObj(base.obj, path, resultType)))
+			val.joinInto(domainObjectValue(e.addrObj(base.obj, path, resultType)))
 		}
 	}
-	if len(x.tokens) == 0 {
+	if len(x.points.tokens) == 0 {
 		return e.domainUnknownValue(resultType)
 	}
 	return val
@@ -1372,15 +1372,15 @@ func (ctx *fixpointContext) transferFieldAddr(st *domainState, x domainValue, xT
 func (ctx *fixpointContext) transferElemAddr(st *domainState, x domainValue, xType types.Type, sel string, resultType types.Type) domainValue {
 	e := ctx.e
 	val := domainBottomValue()
-	for _, t := range x.tokens {
+	for _, t := range x.points.tokens {
 		switch t {
 		case domainTokenNil:
 			val.joinInto(domainTokenValue(domainTokenNil))
 		case domainTokenUnknown:
 			base := e.originObj("", xType, false, nil, 0)
-			val.joinInto(domainTokenValue(e.addrObj(base, sel, resultType)))
+			val.joinInto(domainObjectValue(e.addrObj(base, sel, resultType)))
 		default:
-			base := e.transferCellOfAddr(t)
+			base := e.transferCellOfAddr(int(t))
 			if len(base.path) > 0 && base.path[0] == '@' {
 				// An element of a sub-slice view is at the
 				// view's offset plus the index in the base.
@@ -1390,7 +1390,7 @@ func (ctx *fixpointContext) transferElemAddr(st *domainState, x domainValue, xTy
 					index, _ := strconv.Atoi(sel)
 					path = strconv.Itoa(offset + index)
 				}
-				val.joinInto(domainTokenValue(e.addrObj(base.obj, path, resultType)))
+				val.joinInto(domainObjectValue(e.addrObj(base.obj, path, resultType)))
 				continue
 			}
 			path := domainFieldPath(base.path, sel)
@@ -1399,10 +1399,10 @@ func (ctx *fixpointContext) transferElemAddr(st *domainState, x domainValue, xTy
 			if base.path == "" && e.objects[t].kind == domainObjectCell {
 				path = sel
 			}
-			val.joinInto(domainTokenValue(e.addrObj(base.obj, path, resultType)))
+			val.joinInto(domainObjectValue(e.addrObj(base.obj, path, resultType)))
 		}
 	}
-	if len(x.tokens) == 0 {
+	if len(x.points.tokens) == 0 {
 		return e.domainUnknownValue(resultType)
 	}
 	return val
@@ -1423,11 +1423,11 @@ func (e *fixpointEngine) transferReachableObjects(st *domainState, roots []domai
 	var queue []int
 	var add func(val domainValue, d int)
 	add = func(val domainValue, d int) {
-		for _, t := range val.tokens {
-			if t >= 0 && !seen[t] {
-				seen[t] = true
-				depth[t] = d
-				queue = append(queue, t)
+		for _, t := range val.points.tokens {
+			if obj, isObj := t.object(); isObj && !seen[obj] {
+				seen[obj] = true
+				depth[obj] = d
+				queue = append(queue, obj)
 			}
 		}
 		for _, f := range val.fields {
@@ -1604,9 +1604,9 @@ func (ctx *fixpointContext) transferOtherLiveReachable(st *domainState, exclude 
 			if !isLoad || load.Op != token.MUL {
 				continue
 			}
-			for _, t := range ctx.transferValueOf(st, load.X).tokens {
+			for _, t := range ctx.transferValueOf(st, load.X).points.tokens {
 				if t >= 0 {
-					cell := ctx.e.transferCellOfAddr(t)
+					cell := ctx.e.transferCellOfAddr(int(t))
 					if !ctx.e.objects[cell.obj].global {
 						excludedCells[cell] = true
 					}
@@ -1622,7 +1622,7 @@ func (ctx *fixpointContext) transferOtherLiveReachable(st *domainState, exclude 
 // interference: it may run at any later point.
 func (ctx *fixpointContext) transferEscapeFuncs(st *domainState, val domainValue) {
 	e := ctx.e
-	for _, t := range val.tokens {
+	for _, t := range val.points.tokens {
 		if t < 0 || e.objects[t].kind != domainObjectFunc {
 			continue
 		}
@@ -1630,9 +1630,9 @@ func (ctx *fixpointContext) transferEscapeFuncs(st *domainState, val domainValue
 		if fn == nil {
 			continue
 		}
-		e.markEscaped(t)
+		e.markEscaped(int(t))
 		e.recordCallEdge(ctx.fn, fn)
-		bindings := ctx.transferBindingsOf(st, t)
+		bindings := ctx.transferBindingsOf(st, int(t))
 		// The objects it captured may be written concurrently.
 		for obj := range e.transferReachableObjects(st, bindings, false, nil, 0) {
 			st.concurrent[obj] = true
@@ -1857,7 +1857,7 @@ func (ctx *fixpointContext) transferResolveCall(st *domainState, cc *ssa.CallCom
 		// An invoke on a value that may hold an event is checked
 		// as the terminator it names; on a Logger, as direct
 		// logging. Anything else is unseen.
-		for _, t := range recv.tokens {
+		for _, t := range recv.points.tokens {
 			if t < 0 {
 				continue
 			}
@@ -1909,15 +1909,15 @@ func (ctx *fixpointContext) transferResolveCall(st *domainState, cc *ssa.CallCom
 	// A call through a value.
 	callee := ctx.transferValue(st, cc.Value)
 	var plans []transferCallPlan
-	unseen := len(callee.tokens) == 0
-	for _, t := range callee.tokens {
+	unseen := len(callee.points.tokens) == 0
+	for _, t := range callee.points.tokens {
 		switch {
 		case t == domainTokenNil:
 		case t == domainTokenUnknown:
 			unseen = true
 		case e.objects[t].kind == domainObjectFunc:
 			fn := e.objects[t].fn
-			bindings := ctx.transferBindingsOf(st, t)
+			bindings := ctx.transferBindingsOf(st, int(t))
 			if plan, ok := ctx.transferWrapperPlan(st, cc, fn, bindings, args, result); ok {
 				plans = append(plans, plan)
 			} else {
@@ -2110,7 +2110,7 @@ func (ctx *fixpointContext) transferResolveEmbeddedValue(st *domainState, recv d
 	// holds it in a field cell. Either is found by looking for a
 	// field whose value is of the receiver's zerolog type.
 	for _, f := range recv.fields {
-		for _, t := range f.tokens {
+		for _, t := range f.points.tokens {
 			if t >= 0 && zerologapi.TypeOf(ctx.e.objects[t].typ) == api.Recv {
 				return f.clone()
 			}
@@ -2216,12 +2216,12 @@ func (ctx *fixpointContext) transferApplyPlan(st *domainState, instr ssa.Instruc
 	case transferCallZerolog:
 		return ctx.transferZerolog(st, instr, cc, plan, mode)
 	case transferCallFreshContext:
-		return domainValue{fresh: domainFreshOnly, tokens: []int{domainTokenUnknown}}
+		return domainValue{fresh: domainFreshOnly, points: domainPointsTo{tokens: []domainToken{domainTokenUnknown}}}
 	case transferCallDerivedContext:
 		for _, arg := range plan.args {
 			ctx.transferEscapeFuncs(st, arg)
 		}
-		return domainValue{fresh: domainOtherOnly, tokens: []int{domainTokenUnknown}}
+		return domainValue{fresh: domainOtherOnly, points: domainPointsTo{tokens: []domainToken{domainTokenUnknown}}}
 	case transferCallPool:
 		return ctx.transferPool(st, instr, plan)
 	case transferCallBuiltin:
@@ -2378,12 +2378,12 @@ func transferHavocCellType(o domainObject) types.Type {
 func (ctx *fixpointContext) transferPool(st *domainState, instr ssa.Instruction, plan transferCallPlan) domainValue {
 	e := ctx.e
 	result := domainBottomValue()
-	for _, t := range plan.recv.tokens {
+	for _, t := range plan.recv.points.tokens {
 		if t < 0 {
 			result.joinInto(ctx.transferUnknownResult(instr, plan.result))
 			continue
 		}
-		base := e.transferCellOfAddr(t)
+		base := e.transferCellOfAddr(int(t))
 		cell := domainCell{obj: base.obj, path: domainFieldPath(base.path, "pool")}
 		if plan.tf.Name() == "Put" {
 			if len(plan.args) > 0 {
@@ -2394,11 +2394,11 @@ func (ctx *fixpointContext) transferPool(st *domainState, instr ssa.Instruction,
 		}
 		// Get reads the cell, and what New makes.
 		result.joinInto(ctx.transferLoadCell(st, cell, plan.result))
-		if newVal, ok := ctx.transferPoolNew(st, t); ok {
-			for _, nt := range newVal.tokens {
+		if newVal, ok := ctx.transferPoolNew(st, int(t)); ok {
+			for _, nt := range newVal.points.tokens {
 				if nt >= 0 && e.objects[nt].kind == domainObjectFunc {
 					fn := e.objects[nt].fn
-					bindings := ctx.transferBindingsOf(st, nt)
+					bindings := ctx.transferBindingsOf(st, int(nt))
 					if e.summaryJoinEntry(fn, st, nil, bindings) {
 						e.dirty = true
 					}
@@ -2407,7 +2407,7 @@ func (ctx *fixpointContext) transferPool(st *domainState, instr ssa.Instruction,
 			}
 		}
 	}
-	if len(plan.recv.tokens) == 0 {
+	if len(plan.recv.points.tokens) == 0 {
 		return ctx.transferUnknownResult(instr, plan.result)
 	}
 	return result
@@ -2450,8 +2450,8 @@ func (ctx *fixpointContext) transferBuiltin(st *domainState, instr ssa.Instructi
 		slice := plan.args[0].clone()
 		elem := plan.result.Underlying().(*types.Slice).Elem()
 		// Appending to a nil or unknown slice makes a new one.
-		needsNew := len(slice.tokens) == 0
-		for _, t := range slice.tokens {
+		needsNew := len(slice.points.tokens) == 0
+		for _, t := range slice.points.tokens {
 			if t < 0 {
 				needsNew = true
 			}
@@ -2459,7 +2459,7 @@ func (ctx *fixpointContext) transferBuiltin(st *domainState, instr ssa.Instructi
 		if needsNew && instr != nil {
 			obj := e.siteObj(instr, domainObjectCell, plan.result, ctx.transferLoopSite(instr))
 			ctx.transferInitCell(st, domainCell{obj: obj, path: "*"}, elem, -1)
-			slice.addToken(obj)
+			slice.addToken(domainToken(obj))
 		}
 		for _, arg := range plan.args[1:] {
 			if len(plan.args) == 2 && types.Identical(cc.Args[1].Type(), plan.result) {
@@ -2478,9 +2478,9 @@ func (ctx *fixpointContext) transferBuiltin(st *domainState, instr ssa.Instructi
 		return domainValue{}
 	case "clear":
 		if len(plan.args) == 1 {
-			for _, t := range plan.args[0].tokens {
+			for _, t := range plan.args[0].points.tokens {
 				if t >= 0 {
-					cell := domainCell{obj: t, path: "*"}
+					cell := domainCell{obj: int(t), path: "*"}
 					if typ := e.cellTypes[cell]; typ != nil {
 						ctx.transferStoreCell(st, cell, e.domainZeroValue(typ, -1), typ, false, true)
 					}
@@ -2558,9 +2558,9 @@ func (ctx *fixpointContext) transferZerolog(st *domainState, instr ssa.Instructi
 		// provenance is replaced by disabled alone; otherwise
 		// disabled joins it and, as a weak write, its aliases.
 		strong := mode != transferModeGo && ctx.transferStrongProv(st, plan)
-		for _, t := range plan.recv.tokens {
+		for _, t := range plan.recv.points.tokens {
 			if t >= 0 {
-				ctx.transferWriteProv(st, t, domainProvDisabled, strong)
+				ctx.transferWriteProv(st, int(t), domainProvDisabled, strong)
 			}
 		}
 		return domainTokenValue(domainTokenNil)
@@ -2595,7 +2595,7 @@ func (ctx *fixpointContext) transferZerolog(st *domainState, instr ssa.Instructi
 //declscope:shared // fixpoint.go use it across the abstract interpretation
 func (ctx *fixpointContext) transferVerdictRecv(plan transferCallPlan, st *domainState, reload bool) bool {
 	recv := plan.recv
-	if reload && plan.recvType != nil && len(plan.recvAddr.tokens) > 0 {
+	if reload && plan.recvType != nil && len(plan.recvAddr.points.tokens) > 0 {
 		recv = ctx.transferLoad(st, plan.recvAddr, plan.recvType)
 		if plan.tf != nil {
 			recv = ctx.transferResolveEmbeddedValue(st, recv, plan.tf, plan.api)
@@ -2611,7 +2611,7 @@ func (ctx *fixpointContext) transferVerdictRecv(plan transferCallPlan, st *domai
 	} else if plan.api.Recv == zerologapi.TypeLogger {
 		// A bound method on a Logger pointer: the receiver is
 		// read through at the call, as above.
-		for _, t := range recv.tokens {
+		for _, t := range recv.points.tokens {
 			if t < 0 {
 				continue
 			}
@@ -2639,14 +2639,14 @@ func (ctx *fixpointContext) transferRecordDeferred(cc *ssa.CallCommon, direct, r
 func (ctx *fixpointContext) transferRecvProv(st *domainState, recv domainValue, keeps zerologapi.Sources) domainProv {
 	e := ctx.e
 	var prov domainProv
-	for _, t := range recv.tokens {
+	for _, t := range recv.points.tokens {
 		switch t {
 		case domainTokenNil:
 			prov |= domainProvDisabled
 		case domainTokenUnknown:
 			prov |= domainKeepsProv(domainProvUnknown, keeps)
 		default:
-			prov |= domainKeepsProv(e.domainProvOf(st, t), keeps)
+			prov |= domainKeepsProv(e.domainProvOf(st, int(t)), keeps)
 		}
 	}
 	if prov == 0 {
@@ -2685,11 +2685,11 @@ func (ctx *fixpointContext) transferMakeZerologValue(st *domainState, instr ssa.
 		st.prov[obj] = prov
 	}
 	ctx.writes.prov[obj] = true
-	val := domainTokenValue(obj)
-	if recv.hasToken(domainTokenNil) && len(recv.tokens) > 1 {
+	val := domainObjectValue(obj)
+	if recv.hasToken(domainTokenNil) && len(recv.points.tokens) > 1 {
 		val.addToken(domainTokenNil)
 	}
-	if len(recv.tokens) == 1 && recv.hasToken(domainTokenNil) {
+	if len(recv.points.tokens) == 1 && recv.hasToken(domainTokenNil) {
 		return domainTokenValue(domainTokenNil)
 	}
 	return val
@@ -2698,7 +2698,7 @@ func (ctx *fixpointContext) transferMakeZerologValue(st *domainState, instr ssa.
 // transferSource transfers a Ctx call.
 func (ctx *fixpointContext) transferSource(st *domainState, instr ssa.Instruction, plan transferCallPlan, mode transferCallMode) domainValue {
 	api := plan.api
-	fresh := uint8(0)
+	fresh := domainFreshness(0)
 	if len(plan.args) > 0 {
 		fresh = plan.args[0].fresh
 	}
@@ -2708,17 +2708,17 @@ func (ctx *fixpointContext) transferSource(st *domainState, instr ssa.Instructio
 		// Event.Ctx writes the objects its receiver may hold, in
 		// place, and returns its receiver.
 		strong := mode != transferModeGo && ctx.transferStrongProv(st, plan)
-		for _, t := range plan.recv.tokens {
+		for _, t := range plan.recv.points.tokens {
 			if t < 0 {
 				continue
 			}
 			if strong {
 				// Disabled is kept: a disabled event that gets a
 				// context still logs nothing.
-				ctx.transferWriteProv(st, t,
-					prov|(ctx.e.domainOwnProvOf(st, t)&domainProvDisabled), true)
+				ctx.transferWriteProv(st, int(t),
+					prov|(ctx.e.domainOwnProvOf(st, int(t))&domainProvDisabled), true)
 			} else {
-				ctx.transferWriteProv(st, t, prov, false)
+				ctx.transferWriteProv(st, int(t), prov, false)
 			}
 		}
 		return plan.recv.clone()
@@ -2740,11 +2740,11 @@ func (ctx *fixpointContext) transferSource(st *domainState, instr ssa.Instructio
 // exactly that one object, and the object is exact as a cell of
 // it would be (transferExactObject).
 func (ctx *fixpointContext) transferStrongProv(st *domainState, plan transferCallPlan) bool {
-	if len(plan.recv.tokens) != 1 {
+	if len(plan.recv.points.tokens) != 1 {
 		return false
 	}
-	t := plan.recv.tokens[0]
-	return t >= 0 && ctx.transferExactObject(st, t, plan.recvVal)
+	t := plan.recv.points.tokens[0]
+	return t >= 0 && ctx.transferExactObject(st, int(t), plan.recvVal)
 }
 
 // transferUpdateContext transfers Logger.UpdateContext: the func
@@ -2764,10 +2764,10 @@ func (ctx *fixpointContext) transferUpdateContext(st *domainState, instr ssa.Ins
 	// cannot see changes the Logger in place from a Context it
 	// does not name, so the Logger and its aliases join unknown.
 	ran := false
-	for _, t := range plan.args[0].tokens {
+	for _, t := range plan.args[0].points.tokens {
 		if t >= 0 && e.objects[t].kind == domainObjectFunc {
 			fn := e.objects[t].fn
-			bindings := ctx.transferBindingsOf(st, t)
+			bindings := ctx.transferBindingsOf(st, int(t))
 			if e.summaryJoinEntry(fn, st, []domainValue{contextVal}, bindings) {
 				e.dirty = true
 			}
@@ -2777,9 +2777,9 @@ func (ctx *fixpointContext) transferUpdateContext(st *domainState, instr ssa.Ins
 	}
 	if !ran {
 		ctx.transferEscapeFuncs(st, plan.args[0])
-		for _, t := range plan.recv.tokens {
+		for _, t := range plan.recv.points.tokens {
 			if t >= 0 {
-				ctx.transferWriteProv(st, t, domainProvUnknown, false)
+				ctx.transferWriteProv(st, int(t), domainProvUnknown, false)
 			}
 		}
 	}

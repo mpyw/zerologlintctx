@@ -267,16 +267,16 @@ func (ctx *fixpointContext) checkRecord(instr ssa.Instruction, direct, report bo
 //
 //declscope:shared // fixpoint.go, transfer.go use it across the abstract interpretation
 func (e *fixpointEngine) checkVerdict(recv domainValue, st *domainState) bool {
-	if len(recv.tokens) == 0 {
+	if len(recv.points.tokens) == 0 {
 		return true
 	}
-	for _, t := range recv.tokens {
+	for _, t := range recv.points.tokens {
 		switch t {
 		case domainTokenNil:
 		case domainTokenUnknown:
 			return true
 		default:
-			prov := e.domainProvOf(st, t)
+			prov := e.domainProvOf(st, int(t))
 			if prov.mustHaveContext() || prov == domainProvDisabled {
 				continue
 			}

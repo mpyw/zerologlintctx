@@ -58,7 +58,7 @@ func (p domainProv) mustHaveContext() bool {
 // must be fresh.
 //
 //declscope:shared // transfer.go use it across the abstract interpretation
-func domainSourceProv(s zerologapi.Sources, fresh uint8) domainProv {
+func domainSourceProv(s zerologapi.Sources, fresh domainFreshness) domainProv {
 	if fresh == domainFreshOnly {
 		return domainProvFresh
 	}
@@ -103,42 +103,192 @@ func domainKeepsProv(p domainProv, keeps zerologapi.Sources) domainProv {
 	return out
 }
 
-// Freshness of a context value: fresh, other, or both.
+// domainFreshness is the freshness of a context value: fresh,
+// other, or both, joined by union.
 //
-//declscope:shared // transfer.go use it across the abstract interpretation
+//declscope:shared // transfer.go uses it across the abstract interpretation
+type domainFreshness uint8
+
+//declscope:shared // transfer.go uses it across the abstract interpretation
 const (
-	domainFreshOnly uint8 = 1 << iota
+	domainFreshOnly domainFreshness = 1 << iota
 	domainOtherOnly
 )
 
-// Tokens of an abstract value that are not objects.
+// domainToken is one token of a points-to set: an abstract object
+// by its index, or one of the two tokens that are not objects.
 //
 //declscope:shared // check.go, transfer.go use it across the abstract interpretation
+type domainToken int
+
+//declscope:shared // check.go, transfer.go use it across the abstract interpretation
 const (
-	domainTokenNil     = -1
-	domainTokenUnknown = -2
+	domainTokenNil     domainToken = -1
+	domainTokenUnknown domainToken = -2
 )
 
-// domainValue is an abstract value: a set of tokens, the freshness of a
-// context value, the fields of a struct, array or tuple value, and a
-// constant when every run gives the same one. The token set is a
-// sorted slice, shared between copies: a join that grows it makes a
-// new slice, and a join that grows a field copies the field map, so
-// a value can be copied by copying the struct.
+// object is the abstract object t names, and whether it names one.
+//
+//declscope:shared // check.go, transfer.go use it across the abstract interpretation
+func (t domainToken) object() (int, bool) {
+	return int(t), t >= 0
+}
+
+// domainPointsTo is the points-to part of an abstract value: a
+// sorted set of tokens, shared between copies, so a join that
+// grows it makes a new slice. A set naming more objects than the
+// cap collapses to the unknown token, keeping nil, and the
+// collapse is sticky under join, so which objects arrived first
+// does not reach the verdict.
+//
+//declscope:shared // check.go, transfer.go use it across the abstract interpretation
+type domainPointsTo struct {
+	//declscope:shared // check.go, transfer.go read it across the abstract interpretation
+	tokens []domainToken
+	//
+	//declscope:private
+	collapsed bool
+}
+
+// has reports whether p may hold token t.
+func (p domainPointsTo) has(t domainToken) bool {
+	for _, token := range p.tokens {
+		if token == t {
+			return true
+		}
+		if token > t {
+			return false
+		}
+	}
+	return false
+}
+
+// add adds token t to p, in place on a copy the caller owns.
+func (p *domainPointsTo) add(t domainToken) {
+	if p.collapsed {
+		if t == domainTokenNil && !p.has(t) {
+			p.tokens = []domainToken{domainTokenNil, domainTokenUnknown}
+		}
+		return
+	}
+	if p.has(t) {
+		return
+	}
+	if t >= 0 && len(p.tokens) >= 64 {
+		tokens := []domainToken{domainTokenUnknown}
+		if p.has(domainTokenNil) {
+			tokens = []domainToken{domainTokenNil, domainTokenUnknown}
+		}
+		p.tokens = tokens
+		p.collapsed = true
+		return
+	}
+	tokens := make([]domainToken, 0, len(p.tokens)+1)
+	inserted := false
+	for _, token := range p.tokens {
+		if !inserted && t < token {
+			tokens = append(tokens, t)
+			inserted = true
+		}
+		tokens = append(tokens, token)
+	}
+	if !inserted {
+		tokens = append(tokens, t)
+	}
+	p.tokens = tokens
+}
+
+// without is p with token t removed.
+func (p domainPointsTo) without(t domainToken) domainPointsTo {
+	if !p.has(t) {
+		return p
+	}
+	tokens := make([]domainToken, 0, len(p.tokens)-1)
+	for _, token := range p.tokens {
+		if token != t {
+			tokens = append(tokens, token)
+		}
+	}
+	p.tokens = tokens
+	return p
+}
+
+// joinInto joins o into p and reports whether p changed.
+func (p *domainPointsTo) joinInto(o domainPointsTo) bool {
+	changed := false
+	if o.collapsed && !p.collapsed {
+		p.collapsed = true
+		tokens := []domainToken{domainTokenUnknown}
+		if p.has(domainTokenNil) || o.has(domainTokenNil) {
+			tokens = []domainToken{domainTokenNil, domainTokenUnknown}
+		}
+		p.tokens = tokens
+		changed = true
+	}
+	for _, t := range o.tokens {
+		if !p.has(t) {
+			p.add(t)
+			changed = true
+		}
+	}
+	return changed
+}
+
+// equal reports whether p and o are the same points-to set.
+func (p domainPointsTo) equal(o domainPointsTo) bool {
+	if p.collapsed != o.collapsed || len(p.tokens) != len(o.tokens) {
+		return false
+	}
+	for i, t := range p.tokens {
+		if o.tokens[i] != t {
+			return false
+		}
+	}
+	return true
+}
+
+// domainConst is the flat constant lattice of an abstract value:
+// one constant when every run gives the same one, and nothing
+// when they may differ. It is outside the domain the verdict
+// reads; it folds branches and indexes.
+//
+//declscope:shared // transfer.go uses it across the abstract interpretation
+type domainConst struct {
+	//declscope:shared // transfer.go reads and writes it across the abstract interpretation
+	str string
+	//declscope:shared // transfer.go reads and writes it across the abstract interpretation
+	num int64
+	//declscope:shared // transfer.go reads and writes it across the abstract interpretation
+	has bool
+}
+
+// joinInto joins o into c and reports whether c changed: two
+// different constants, or a constant and no constant, join to no
+// constant.
+func (c *domainConst) joinInto(o domainConst) bool {
+	if c.has && (!o.has || o.str != c.str) {
+		*c = domainConst{}
+		return true
+	}
+	return false
+}
+
+// domainValue is an abstract value: its points-to set, the
+// freshness of a context value, the fields of a struct, array or
+// tuple value, and a constant. The field map is shared between
+// copies; a join that grows a field copies it, so a value can be
+// copied by copying the struct.
 //
 //declscope:shared // check.go, fixpoint.go, summary.go, transfer.go use it across the abstract interpretation
 type domainValue struct {
-	tokens   []int
-	fresh    uint8
-	fields   map[int]*domainValue
-	constStr string
-	constInt int64
-	hasConst bool
-	// collapsed reports whether the token set named more objects
-	// than the cap and collapsed to the unknown token. It is
-	// sticky under join, so which objects arrived first does not
-	// reach the verdict.
-	collapsed bool
+	//declscope:shared // check.go, transfer.go read it across the abstract interpretation
+	points domainPointsTo
+	//declscope:shared // transfer.go reads and writes it across the abstract interpretation
+	fresh domainFreshness
+	//declscope:shared // summary.go, transfer.go read it across the abstract interpretation
+	fields map[int]*domainValue
+	//declscope:shared // transfer.go reads and writes it across the abstract interpretation
+	constant domainConst
 	//
 	//declscope:private
 	bottom bool
@@ -154,78 +304,28 @@ func (v domainValue) clone() domainValue {
 
 // hasToken reports whether v may hold token t.
 //
-//declscope:shared // transfer.go use it across the abstract interpretation
-func (v domainValue) hasToken(t int) bool {
-	for _, token := range v.tokens {
-		if token == t {
-			return true
-		}
-		if token > t {
-			return false
-		}
-	}
-	return false
+//declscope:shared // transfer.go uses it across the abstract interpretation
+func (v domainValue) hasToken(t domainToken) bool {
+	return v.points.has(t)
 }
 
 // addToken adds token t to v, in place on a copy the caller owns.
 //
-//declscope:shared // transfer.go use it across the abstract interpretation
-func (v *domainValue) addToken(t int) {
-	if v.collapsed {
-		if t == domainTokenNil && !v.hasToken(t) {
-			v.tokens = []int{domainTokenNil, domainTokenUnknown}
-		}
-		return
-	}
-	if v.hasToken(t) {
-		return
-	}
-	if t >= 0 && len(v.tokens) >= 64 {
-		// A value naming more objects than the cap collapses
-		// to the unknown token, keeping nil: the state bound
-		// of docs/REDESIGN.md.
-		tokens := []int{domainTokenUnknown}
-		if v.hasToken(domainTokenNil) {
-			tokens = []int{domainTokenNil, domainTokenUnknown}
-		}
-		v.tokens = tokens
-		v.collapsed = true
-		return
-	}
-	tokens := make([]int, 0, len(v.tokens)+1)
-	inserted := false
-	for _, token := range v.tokens {
-		if !inserted && t < token {
-			tokens = append(tokens, t)
-			inserted = true
-		}
-		tokens = append(tokens, token)
-	}
-	if !inserted {
-		tokens = append(tokens, t)
-	}
-	v.tokens = tokens
+//declscope:shared // transfer.go uses it across the abstract interpretation
+func (v *domainValue) addToken(t domainToken) {
+	v.points.add(t)
 }
 
 // withoutToken is v with token t removed.
 //
-//declscope:shared // transfer.go use it across the abstract interpretation
-func (v domainValue) withoutToken(t int) domainValue {
-	if !v.hasToken(t) {
-		return v
-	}
-	tokens := make([]int, 0, len(v.tokens)-1)
-	for _, token := range v.tokens {
-		if token != t {
-			tokens = append(tokens, token)
-		}
-	}
-	v.tokens = tokens
+//declscope:shared // transfer.go uses it across the abstract interpretation
+func (v domainValue) withoutToken(t domainToken) domainValue {
+	v.points = v.points.without(t)
 	return v
 }
 
 // joinInto joins o into v, in place on a copy the caller owns, and
-// reports whether v changed.
+// reports whether v changed: the join of each part of the value.
 //
 //declscope:shared // fixpoint.go, summary.go, transfer.go use it across the abstract interpretation
 func (v *domainValue) joinInto(o domainValue) bool {
@@ -236,22 +336,7 @@ func (v *domainValue) joinInto(o domainValue) bool {
 		*v = o
 		return true
 	}
-	changed := false
-	if o.collapsed && !v.collapsed {
-		v.collapsed = true
-		tokens := []int{domainTokenUnknown}
-		if v.hasToken(domainTokenNil) || o.hasToken(domainTokenNil) {
-			tokens = []int{domainTokenNil, domainTokenUnknown}
-		}
-		v.tokens = tokens
-		changed = true
-	}
-	for _, t := range o.tokens {
-		if !v.hasToken(t) {
-			v.addToken(t)
-			changed = true
-		}
-	}
+	changed := v.points.joinInto(o.points)
 	if v.fresh|o.fresh != v.fresh {
 		v.fresh |= o.fresh
 		changed = true
@@ -280,8 +365,7 @@ func (v *domainValue) joinInto(o domainValue) bool {
 			changed = true
 		}
 	}
-	if v.hasConst && (!o.hasConst || o.constStr != v.constStr) {
-		v.hasConst, v.constStr, v.constInt = false, "", 0
+	if v.constant.joinInto(o.constant) {
 		changed = true
 	}
 	return changed
@@ -298,14 +382,9 @@ func domainBottomValue() domainValue {
 //
 //declscope:shared // summary.go, transfer.go use it across the abstract interpretation
 func (v domainValue) equal(o domainValue) bool {
-	if v.bottom != o.bottom || v.collapsed != o.collapsed || v.fresh != o.fresh || v.hasConst != o.hasConst || v.constStr != o.constStr ||
-		len(v.tokens) != len(o.tokens) || len(v.fields) != len(o.fields) {
+	if v.bottom != o.bottom || !v.points.equal(o.points) || v.fresh != o.fresh ||
+		v.constant != o.constant || len(v.fields) != len(o.fields) {
 		return false
-	}
-	for i, t := range v.tokens {
-		if o.tokens[i] != t {
-			return false
-		}
 	}
 	for i, f := range v.fields {
 		g, ok := o.fields[i]
@@ -318,9 +397,16 @@ func (v domainValue) equal(o domainValue) bool {
 
 // domainTokenValue is the value holding only token t.
 //
-//declscope:shared // transfer.go use it across the abstract interpretation
-func domainTokenValue(t int) domainValue {
-	return domainValue{tokens: []int{t}}
+//declscope:shared // transfer.go uses it across the abstract interpretation
+func domainTokenValue(t domainToken) domainValue {
+	return domainValue{points: domainPointsTo{tokens: []domainToken{t}}}
+}
+
+// domainObjectValue is the value holding only object obj.
+//
+//declscope:shared // fixpoint.go, transfer.go use it across the abstract interpretation
+func domainObjectValue(obj int) domainValue {
+	return domainTokenValue(domainToken(obj))
 }
 
 // domainObjectKind is what an abstract object stands for.
@@ -1014,7 +1100,7 @@ func (e *fixpointEngine) domainUnknownOriginDepth(t types.Type, origin string, s
 	}
 	switch t.Underlying().(type) {
 	case *types.Pointer, *types.Interface, *types.Slice, *types.Map, *types.Chan:
-		v := domainTokenValue(e.originObj(origin, t, single, fn, depth))
+		v := domainObjectValue(e.originObj(origin, t, single, fn, depth))
 		if zerologapi.IsContextType(t) {
 			v.fresh = domainOtherOnly
 		}
@@ -1023,7 +1109,7 @@ func (e *fixpointEngine) domainUnknownOriginDepth(t types.Type, origin string, s
 		return domainTokenValue(domainTokenUnknown)
 	}
 	if zerologapi.TypeOf(t) != zerologapi.TypeNone {
-		return domainTokenValue(e.originObj(origin, t, single, fn, depth))
+		return domainObjectValue(e.originObj(origin, t, single, fn, depth))
 	}
 	return domainValue{}
 }
@@ -1064,7 +1150,7 @@ func (e *fixpointEngine) domainZeroValue(t types.Type, site int) domainValue {
 		if site < 0 {
 			return e.domainUnknownValue(t)
 		}
-		return domainTokenValue(site)
+		return domainObjectValue(site)
 	}
 	if domainIsComposite(t) {
 		v := domainValue{fields: make(map[int]*domainValue)}

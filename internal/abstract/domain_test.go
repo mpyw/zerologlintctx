@@ -9,17 +9,17 @@ import (
 // domainTestValues is a spread of domain values for the lattice laws:
 // bottom, token sets, freshness, fields and constants.
 func domainTestValues() []domainValue {
-	field := domainTokenValue(3)
+	field := domainObjectValue(3)
 	return []domainValue{
 		domainBottomValue(),
 		{},
 		domainTokenValue(domainTokenNil),
 		domainTokenValue(domainTokenUnknown),
-		domainTokenValue(1),
-		{tokens: []int{domainTokenNil, 1, 2}, fresh: domainFreshOnly},
-		{tokens: []int{2, 5}, fresh: domainOtherOnly},
+		domainObjectValue(1),
+		{points: domainPointsTo{tokens: []domainToken{domainTokenNil, 1, 2}}, fresh: domainFreshOnly},
+		{points: domainPointsTo{tokens: []domainToken{2, 5}}, fresh: domainOtherOnly},
 		{fields: map[int]*domainValue{0: &field}},
-		{tokens: []int{1}, fields: map[int]*domainValue{1: &field}, fresh: domainFreshOnly | domainOtherOnly},
+		{points: domainPointsTo{tokens: []domainToken{1}}, fields: map[int]*domainValue{1: &field}, fresh: domainFreshOnly | domainOtherOnly},
 	}
 }
 
@@ -108,10 +108,10 @@ func TestDomainStateJoinLaws(t *testing.T) {
 	e := newFixpointEngine()
 	mk := func() *domainState {
 		st := domainNewState()
-		st.cells[domainCell{obj: 1}] = domainTokenValue(2)
+		st.cells[domainCell{obj: 1}] = domainObjectValue(2)
 		st.prov[1] = domainProvContext
 		st.concurrent[2] = true
-		st.domainWeakCellWrite(domainWeakKey{typeKey: "T"}, 1, domainTokenValue(3))
+		st.domainWeakCellWrite(domainWeakKey{typeKey: "T"}, 1, domainObjectValue(3))
 		st.domainWeakProvWrite("T", 1, domainProvFresh)
 		return st
 	}
