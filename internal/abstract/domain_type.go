@@ -119,11 +119,20 @@ func (e *fixpointEngine) domainKeepType(t types.Type) bool {
 	return domainBasicType(t) || e.domainRelevantType(t)
 }
 
-// domainTypeString names a type with package paths, for unknown objects.
+// domainTypeString names a type with package paths, for unknown
+// objects, cached by type in the engine.
 //
 //declscope:shared // the abstract domain, read by every other stage
-func domainTypeString(t types.Type) string {
-	return types.TypeString(t, func(p *types.Package) string { return p.Path() })
+func (e *fixpointEngine) domainTypeString(t types.Type) string {
+	if s, ok := e.typeStrings[t]; ok {
+		return s
+	}
+	s := types.TypeString(t, func(p *types.Package) string { return p.Path() })
+	if e.typeStrings == nil {
+		e.typeStrings = make(map[types.Type]string)
+	}
+	e.typeStrings[t] = s
+	return s
 }
 
 // domainIsComposite reports whether a value of type t is held by its
@@ -182,12 +191,14 @@ func (e *fixpointEngine) domainUnknownValue(t types.Type) domainValue {
 	if t == nil {
 		return domainTokenValue(domainTokenUnknown)
 	}
-	key := domainTypeString(t)
-	if v, ok := e.unknownValues[key]; ok {
+	if v, ok := e.unknownValues[t]; ok {
 		return v
 	}
 	v := e.domainUnknownOriginValue(t, "", false, nil)
-	e.unknownValues[key] = v
+	if e.unknownValues == nil {
+		e.unknownValues = make(map[types.Type]domainValue)
+	}
+	e.unknownValues[t] = v
 	return v
 }
 

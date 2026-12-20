@@ -65,7 +65,13 @@ type fixpointEngine struct {
 	// default.
 	maxRoundsCap  int
 	entryWeakIDs  map[*ssa.Function]map[int64]bool
-	unknownValues map[string]domainValue
+	unknownValues map[types.Type]domainValue
+	// typeStrings caches domainTypeString by type, and
+	// initialCells the initial value of a cell: both are asked
+	// at every path join and every havoc, and a type string is
+	// built by walking the type.
+	typeStrings  map[types.Type]string
+	initialCells map[domainCell]domainValue
 	// capped is whether the round cap fired; check.go then
 	// reports every terminator.
 	capped bool
@@ -142,7 +148,9 @@ func newFixpointEngine() *fixpointEngine {
 		analyzedSummaryVersions: make(map[*ssa.Function]map[*ssa.Function]int),
 		analyzedEscapedVersion:  make(map[*ssa.Function]int),
 		entryWeakIDs:            make(map[*ssa.Function]map[int64]bool),
-		unknownValues:           make(map[string]domainValue),
+		unknownValues:           make(map[types.Type]domainValue),
+		typeStrings:             make(map[types.Type]string),
+		initialCells:            make(map[domainCell]domainValue),
 		writtenCells:            make(map[*ssa.Function]map[domainCell]bool),
 		identityCache:           make(map[ssa.Value]string),
 	}
@@ -171,6 +179,8 @@ func (e *fixpointEngine) fixpointRelease() {
 	e.identityAncestors = nil
 	e.infos = nil
 	e.unknownValues = nil
+	e.typeStrings = nil
+	e.initialCells = nil
 	e.relevantTypes = nil
 	e.objByKey = nil
 }
@@ -371,7 +381,7 @@ func (e *fixpointEngine) newObj(key string, obj domainObject) int {
 	if id, ok := e.objByKey[key]; ok {
 		return id
 	}
-	obj.typeKey = domainTypeString(obj.typ)
+	obj.typeKey = e.domainTypeString(obj.typ)
 	id := len(e.objects)
 	e.objects = append(e.objects, obj)
 	e.objByKey[key] = id
@@ -396,12 +406,12 @@ func (e *fixpointEngine) siteObj(instr ssa.Instruction, kind domainObjectKind, t
 //declscope:shared // the engine the other stages run on
 func (e *fixpointEngine) originObj(origin string, typ types.Type, single bool, fn *ssa.Function, depth int) int {
 	if origin == "" {
-		return e.newObj("unknown:"+domainTypeString(typ), domainObject{
+		return e.newObj("unknown:"+e.domainTypeString(typ), domainObject{
 			kind: domainObjectUnknown, typ: typ, loop: true, unknown: true, generic: true,
 			defaultProv: domainProvUnknown,
 		})
 	}
-	if _, ok := e.objByKey["origin:"+origin+":"+domainTypeString(typ)]; !ok && len(e.objects) >= 100000 {
+	if _, ok := e.objByKey["origin:"+origin+":"+e.domainTypeString(typ)]; !ok && len(e.objects) >= 100000 {
 		// Past the object cap a new origin is the generic
 		// unknown object of its type, and the run is capped:
 		// every terminator is reported rather than judged on
@@ -411,7 +421,7 @@ func (e *fixpointEngine) originObj(origin string, typ types.Type, single bool, f
 		e.capped = true
 		return e.originObj("", typ, false, nil, 0)
 	}
-	return e.newObj("origin:"+origin+":"+domainTypeString(typ), domainObject{
+	return e.newObj("origin:"+origin+":"+e.domainTypeString(typ), domainObject{
 		kind: domainObjectUnknown, typ: typ, siteFn: fn, unknown: true, single: single,
 		depth: depth, defaultProv: domainProvUnknown,
 	})

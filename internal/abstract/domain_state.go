@@ -804,6 +804,23 @@ func (e *fixpointEngine) domainOwnProvOf(s *domainState, obj int) domainProv {
 //
 //declscope:shared // the abstract domain, read by every other stage
 func (e *fixpointEngine) domainInitialCellValue(cell domainCell) domainValue {
+	if v, ok := e.initialCells[cell]; ok {
+		return v
+	}
+	v := e.domainInitialCellValueUncached(cell)
+	if e.cellTypes[cell] == nil {
+		// The cell's type is not recorded yet; what it holds
+		// is asked again once a store or load names it.
+		return v
+	}
+	if e.initialCells == nil {
+		e.initialCells = make(map[domainCell]domainValue)
+	}
+	e.initialCells[cell] = v
+	return v
+}
+
+func (e *fixpointEngine) domainInitialCellValueUncached(cell domainCell) domainValue {
 	obj := e.objects[cell.obj]
 	typ := e.cellTypes[cell]
 	if typ == nil {
