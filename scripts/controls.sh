@@ -537,7 +537,7 @@ control "Logger.Output keeps the context in the abstract domain" internal/abstra
     's/if keeps&zerologapi\.SourceContext != 0 && p&domainProvContext != 0/if p\&domainProvContext != 0/' \
     "${abstract_variables[@]}"
 control "a store weak-writes no may-alias cell in the abstract domain" internal/abstract/transfer_memory.go \
-    's/if weak && e\.domainRelevantType(typ) {/if false \&\& weak \&\& e.domainRelevantType(typ) {/' \
+    's/if weak && e\.domainRelevantType\(typ\) {/if false \&\& weak \&\& e.domainRelevantType(typ) {/' \
     "${abstract_memory[@]}"
 control "no context counts as context in the abstract verdict" internal/abstract/domain_value.go \
     's/return p != 0 && p&\^domainProvGood == 0/return p != 0 \&\& p\&^(domainProvGood|domainProvNone) == 0/' \
