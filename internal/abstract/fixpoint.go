@@ -1004,6 +1004,14 @@ func (e *fixpointEngine) analyzeFunction(fn *ssa.Function) bool {
 	e.contributeGlobals(ctx.returnStates)
 	sum := ctx.summarize(ins, blockWrites)
 	old := e.summaries[fn]
+	if old != nil && summaryEqual(e, old, sum) && summaryExitMustEqual(old.exit, sum.exit) {
+		// The accumulated summary is the old one: the new
+		// round's writes, return and exit are already in it,
+		// and its must-write facts are the old ones, so
+		// building the accumulation would clone the exit
+		// state to join it with a subset of itself.
+		return false
+	}
 	if old != nil {
 		sum = summaryAccumulate(e, old, sum)
 	}

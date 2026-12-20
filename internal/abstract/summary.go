@@ -471,3 +471,39 @@ func summaryEqual(e *fixpointEngine, a, b *functionSummary) bool {
 	}
 	return a.exit.Equal(&e.Table, b.exit)
 }
+
+// summaryExitMustEqual reports whether the must-write facts of
+// two exit states are the same facts with the same values: the
+// accumulation takes the latest round's facts, so an old summary
+// is the accumulated one only where they already agree.
+func summaryExitMustEqual(a, b *domain.State) bool {
+	if a.Bottom || b.Bottom {
+		return a.Bottom == b.Bottom
+	}
+	if len(a.MustCells) != len(b.MustCells) || len(a.MustProv) != len(b.MustProv) ||
+		len(a.MustAlias) != len(b.MustAlias) {
+		return false
+	}
+	for key, fact := range a.MustCells {
+		other, ok := b.MustCells[key]
+		if !ok || !fact.Val.Equal(other.Val) || len(fact.Cells) != len(other.Cells) {
+			return false
+		}
+		for i, cell := range fact.Cells {
+			if other.Cells[i] != cell {
+				return false
+			}
+		}
+	}
+	for key, prov := range a.MustProv {
+		if b.MustProv[key] != prov {
+			return false
+		}
+	}
+	for key, alias := range a.MustAlias {
+		if b.MustAlias[key] != alias {
+			return false
+		}
+	}
+	return true
+}

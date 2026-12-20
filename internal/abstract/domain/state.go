@@ -847,17 +847,116 @@ func (s *State) JoinIntoMust(e *Table, o *State, pathJoin, mustIntersect bool) b
 	return changed
 }
 
-// Equal reports whether s and o are the same state.
+// Equal reports whether joining o into s changes nothing and
+// the two hold the same keys: the summary accumulation asks it
+// of the old summary and the accumulated one, where the
+// accumulated is the join of the two, so no change is the
+// summary having settled. It reads the parts directly; cloning
+// s to join o into the copy copies every map of the state to
+// answer a question about subsets.
 func (s *State) Equal(e *Table, o *State) bool {
 	if s.Bottom || o.Bottom {
 		return s.Bottom == o.Bottom
 	}
-	probe := s.Clone()
-	return !probe.JoinInto(e, o, false) && len(s.Vals) == len(o.Vals) &&
-		len(s.Cells) == len(o.Cells) && len(s.Prov) == len(o.Prov) &&
-		len(s.WeakCells) == len(o.WeakCells) && len(s.WeakProv) == len(o.WeakProv) &&
-		len(s.MustCells) == len(o.MustCells) && len(s.MustProv) == len(o.MustProv) &&
-		len(s.MustAlias) == len(o.MustAlias)
+	if len(s.Vals) != len(o.Vals) || len(s.Cells) != len(o.Cells) ||
+		len(s.Prov) != len(o.Prov) || len(s.WeakCells) != len(o.WeakCells) ||
+		len(s.WeakProv) != len(o.WeakProv) || len(s.MustCells) != len(o.MustCells) ||
+		len(s.MustProv) != len(o.MustProv) || len(s.MustAlias) != len(o.MustAlias) {
+		return false
+	}
+	for v, val := range o.Vals {
+		cur, ok := s.Vals[v]
+		if !ok {
+			return false
+		}
+		joined := cur
+		if joined.JoinInto(val) {
+			return false
+		}
+	}
+	for c, val := range o.Cells {
+		cur, ok := s.Cells[c]
+		if !ok {
+			return false
+		}
+		joined := cur
+		if joined.JoinInto(val) {
+			return false
+		}
+	}
+	for obj, p := range o.Prov {
+		if s.Prov[obj]|p != s.Prov[obj] {
+			return false
+		}
+	}
+	for obj := range o.Concurrent {
+		if !s.Concurrent[obj] {
+			return false
+		}
+	}
+	for instr, d := range o.Deferred {
+		cur, ok := s.Deferred[instr]
+		if !ok || cur.Clone().JoinInto(d) {
+			return false
+		}
+	}
+	// Must-write facts intersect at a join: a fact of s that o
+	// does not hold, or holds with a larger value, changes s.
+	for key, fact := range s.MustCells {
+		other, ok := o.MustCells[key]
+		if !ok {
+			return false
+		}
+		joined := fact.Val
+		if joined.JoinInto(other.Val) {
+			return false
+		}
+	}
+	for key, prov := range s.MustProv {
+		if other, ok := o.MustProv[key]; !ok || prov|other != prov {
+			return false
+		}
+	}
+	for key, alias := range s.MustAlias {
+		if o.MustAlias[key] != alias {
+			return false
+		}
+	}
+	if s.WeakID != 0 && s.WeakID == o.WeakID {
+		return true
+	}
+	for key, writers := range o.WeakCells {
+		if s.WeakCells[key] == writers {
+			continue
+		}
+		for writer, val := range writers.Writers {
+			var cur Value
+			if held := s.WeakCells[key]; held != nil {
+				var ok bool
+				if cur, ok = held.Writers[writer]; !ok {
+					return false
+				}
+			} else {
+				return false
+			}
+			joined := cur
+			if joined.JoinInto(val) {
+				return false
+			}
+		}
+	}
+	for typeKey, writers := range o.WeakProv {
+		if s.WeakProv[typeKey] == writers {
+			continue
+		}
+		for writer, prov := range writers.Writers {
+			held := s.WeakProv[typeKey]
+			if held == nil || held.Writers[writer]|prov != held.Writers[writer] {
+				return false
+			}
+		}
+	}
+	return true
 }
 
 // ProvOf is the provenance of obj in s: its own, or its
