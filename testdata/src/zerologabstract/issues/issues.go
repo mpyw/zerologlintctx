@@ -418,3 +418,50 @@ func corpusGlobalFreshContext(ctx context.Context, log zerolog.Logger) {
 	corpusGlobalContext = context.Background()
 	log.Info().Ctx(corpusGlobalContext).Msg("global context") // OK
 }
+
+// ===== Corpus: must-write facts across a closure =====
+
+// A global field stored before an IIFE is what the literal reads:
+// the fact crosses into the entry.
+var corpusGlobalHolder4 corpusService
+
+func corpusGlobalReadInIIFE(ctx context.Context) {
+	corpusGlobalHolder4.log = zerolog.Ctx(ctx).With().Logger()
+	func() { corpusGlobalHolder4.log.Info().Msg("global, in IIFE") }() // OK
+}
+
+// The same read of a plain Logger reports.
+var corpusGlobalHolder5 corpusService
+
+func corpusGlobalPlainReadInIIFE(ctx context.Context, l zerolog.Logger) {
+	corpusGlobalHolder5.log = l
+	func() { corpusGlobalHolder5.log.Info().Msg("global plain, in IIFE") }() // want `zerolog call chain missing .Ctx\(ctx\)`
+}
+
+// The holder a nested literal writes through is the holder its
+// maker reads after the call: a free variable's identity is the
+// identity of the value it captures.
+func corpusNestedIIFEInPlace(ctx context.Context, h *issue441Holder) {
+	func() {
+		func() { h.e.Ctx(ctx) }()
+	}()
+	h.e.Msg("nested IIFE") // OK
+}
+
+// A fact carried into a callee that does not write is not
+// installed at another call: the plain store before the second
+// call is what the read after it sees.
+var corpusGlobalHolder6 corpusService
+
+func corpusNoWriteHelper() {}
+
+func corpusGlobalCtxThenHelper(ctx context.Context) {
+	corpusGlobalHolder6.log = zerolog.Ctx(ctx).With().Logger()
+	corpusNoWriteHelper()
+}
+
+func corpusGlobalPlainThenHelper(ctx context.Context, l zerolog.Logger) {
+	corpusGlobalHolder6.log = l
+	corpusNoWriteHelper()
+	corpusGlobalHolder6.log.Info().Msg("global plain, after helper") // want `zerolog call chain missing .Ctx\(ctx\)`
+}

@@ -838,7 +838,19 @@ cells and functions the state holds at all.
   tuple extractions, loads and field addresses of a place,
   and a Phi whose edges hold one choice; a store into a place
   aliases the place's load identity to the stored value's
-  identity, as a prefix for field loads through a copy. Two
+  identity, as a prefix for field loads through a copy. A free
+  variable's identity is the identity of the value it captures,
+  recorded where the closure is made, so the holder a literal
+  writes through is the holder its maker reads after the call; a
+  literal made with two identities for one free variable keeps
+  the free variable's own, and no fact crosses. The facts a call
+  can reach cross into the callee's entry guarded as they were —
+  a global field stored before an IIFE is what the literal
+  reads — and intersect where entries join, so a fact only one
+  call carries does not survive; a summary installs back only
+  the facts it wrote on every path to a return, since a fact
+  carried in is true at the call that carried it, not after
+  every call. Two
   receives, two calls and two Phis are different identities
   however alike their token sets are, so a fact does not
   silence a read of another instance; a read through a subset

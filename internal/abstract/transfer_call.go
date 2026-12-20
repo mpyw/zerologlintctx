@@ -24,6 +24,9 @@ func (ctx *fixpointContext) transferMakeClosure(st *domainState, instr *ssa.Make
 	e.recordCallEdge(ctx.fn, fn)
 	obj := e.closureObj(instr, fn, ctx.transferLoopSite(instr))
 	for i, binding := range instr.Bindings {
+		if i < len(fn.FreeVars) {
+			ctx.transferRecordBindingIdentity(fn.FreeVars[i], binding)
+		}
 		cell := domainCell{obj: obj, path: "bind" + strconv.Itoa(i)}
 		e.cellTypes[cell] = binding.Type()
 		val := ctx.transferValue(st, binding)
@@ -36,6 +39,38 @@ func (ctx *fixpointContext) transferMakeClosure(st *domainState, instr *ssa.Make
 		e.closureCreations[obj] = creation
 	}
 	ctx.transferSetResult(st, instr, domainObjectValue(obj))
+}
+
+// transferRecordBindingIdentity records that free captures the
+// choice binding holds, so the identity of free is the identity of
+// binding: the holder a literal writes through is the holder its
+// maker reads after the call, and a must-write fact guarded by the
+// one is guarded by the other. A free variable made with two
+// identities keeps its own, and no fact crosses.
+func (ctx *fixpointContext) transferRecordBindingIdentity(free *ssa.FreeVar, binding ssa.Value) {
+	e := ctx.e
+	if e.bindingAmbiguous[free] {
+		return
+	}
+	identity := ctx.transferMustIdentity(binding)
+	if identity == "" {
+		e.bindingAmbiguous[free] = true
+		delete(e.bindingIdentities, free)
+		e.identityCache = make(map[ssa.Value]string)
+		return
+	}
+	if cur, ok := e.bindingIdentities[free]; ok {
+		if cur != identity {
+			e.bindingAmbiguous[free] = true
+			delete(e.bindingIdentities, free)
+			e.identityCache = make(map[ssa.Value]string)
+		}
+		return
+	}
+	e.bindingIdentities[free] = identity
+	// Identities derived from free may already be memoized under
+	// its own name.
+	e.identityCache = make(map[ssa.Value]string)
 }
 
 // transferEscapeFuncs seeds every func literal in val with an unknown

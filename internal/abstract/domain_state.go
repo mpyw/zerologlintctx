@@ -608,6 +608,18 @@ func (s *domainState) clone() *domainState {
 //
 //declscope:shared // the abstract domain, read by every other stage
 func (s *domainState) joinInto(e *fixpointEngine, o *domainState, pathJoin bool) bool {
+	return s.joinIntoMust(e, o, pathJoin, true)
+}
+
+// joinIntoMust is joinInto, with mustIntersect saying whether
+// must-write facts intersect. They do at a path join and an entry
+// accumulation over calls. They do not when the global state joins
+// an entry: that join is not another path or call, and clearing
+// the facts there made a global field stored before an IIFE report
+// inside it, however the entry had carried the fact in.
+//
+//declscope:shared // the abstract domain, read by every other stage
+func (s *domainState) joinIntoMust(e *fixpointEngine, o *domainState, pathJoin, mustIntersect bool) bool {
 	if o.bottom {
 		return false
 	}
@@ -694,36 +706,38 @@ func (s *domainState) joinInto(e *fixpointEngine, o *domainState, pathJoin bool)
 	// not a fact of the join, and where both sides wrote, the
 	// value or provenance is their join. This is the same for
 	// a path join and an entry accumulation over calls.
-	for key, fact := range s.mustCells {
-		other, ok := o.mustCells[key]
-		if !ok {
-			delete(s.mustCells, key)
-			changed = true
-			continue
+	if mustIntersect {
+		for key, fact := range s.mustCells {
+			other, ok := o.mustCells[key]
+			if !ok {
+				delete(s.mustCells, key)
+				changed = true
+				continue
+			}
+			joined := fact.val
+			if joined.joinInto(other.val) {
+				fact.val = joined
+				s.mustCells[key] = fact
+				changed = true
+			}
 		}
-		joined := fact.val
-		if joined.joinInto(other.val) {
-			fact.val = joined
-			s.mustCells[key] = fact
-			changed = true
+		for key, prov := range s.mustProv {
+			other, ok := o.mustProv[key]
+			if !ok {
+				delete(s.mustProv, key)
+				changed = true
+				continue
+			}
+			if prov|other != prov {
+				s.mustProv[key] = prov | other
+				changed = true
+			}
 		}
-	}
-	for key, prov := range s.mustProv {
-		other, ok := o.mustProv[key]
-		if !ok {
-			delete(s.mustProv, key)
-			changed = true
-			continue
-		}
-		if prov|other != prov {
-			s.mustProv[key] = prov | other
-			changed = true
-		}
-	}
-	for key, alias := range s.mustAlias {
-		if o.mustAlias[key] != alias {
-			delete(s.mustAlias, key)
-			changed = true
+		for key, alias := range s.mustAlias {
+			if o.mustAlias[key] != alias {
+				delete(s.mustAlias, key)
+				changed = true
+			}
 		}
 	}
 	if s.weakID != 0 && s.weakID == o.weakID {

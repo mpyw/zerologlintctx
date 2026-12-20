@@ -534,6 +534,14 @@ control "every unseen call reaches every global in the abstract domain" internal
     's/reachable := e\.transferReachableObjects\(st, roots, false, false, nil, 0\)/reachable := e.transferReachableObjects(st, roots, false, true, nil, 0)/' \
     go test -count=1 -run TestAbstractIssues .
 
+control "a free variable keeps its own identity in the abstract domain" internal/abstract/transfer_call.go \
+    's/ctx\.transferRecordBindingIdentity\(fn\.FreeVars\[i\], binding\)/_ = binding/' \
+    go test -count=1 -run TestAbstractIssues .
+
+control "must-write facts do not cross into a callee entry in the abstract domain" internal/abstract/summary.go \
+    's/call\.mustCells\[key\] = fact/delete(call.mustCells, key)/' \
+    go test -count=1 -run TestAbstractIssues .
+
 # The abstract interpretation against the Lean domain
 # (lean_abstract_test.go): a bug in a Go transfer or in the Lean
 # finite iteration widens a verdict difference past the budget the

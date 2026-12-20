@@ -557,6 +557,11 @@ func (ctx *fixpointContext) transferMustIdentitySeen(v ssa.Value, seen map[ssa.V
 	if identity, ok := ctx.e.identityCache[v]; ok {
 		return identity
 	}
+	if free, isFree := v.(*ssa.FreeVar); isFree {
+		if identity, ok := ctx.e.bindingIdentities[free]; ok {
+			return identity
+		}
+	}
 	seen[v] = true
 	defer func() {
 		delete(seen, v)

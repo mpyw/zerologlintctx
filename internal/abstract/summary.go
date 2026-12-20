@@ -255,6 +255,32 @@ func (e *fixpointEngine) summaryJoinEntry(fn *ssa.Function, st *domainState, arg
 			call.concurrent[obj] = true
 		}
 	}
+	// The must-write facts the call can reach cross into the
+	// entry, guarded as they were: a global field stored before
+	// an IIFE is what the literal reads, and a captured holder is
+	// the holder the maker held. Facts intersect where entries
+	// join, so a fact only one call carries, or carries with
+	// another value, does not survive the join of the calls; a
+	// seed from an unknown caller carries none and clears them.
+	for key, fact := range st.mustCells {
+		for _, cell := range fact.cells {
+			if reachable[cell.obj] || e.objects[cell.obj].global {
+				call.mustCells[key] = fact
+				break
+			}
+		}
+	}
+	for key, prov := range st.mustProv {
+		for _, t := range domainMustTokens(key) {
+			if t < 0 || reachable[int(t)] || e.objects[t].global {
+				call.mustProv[key] = prov
+				break
+			}
+		}
+	}
+	for key, alias := range st.mustAlias {
+		call.mustAlias[key] = alias
+	}
 	// The global state joins every entry, as joinGlobalsIntoEntries
 	// joins it into the entries that already exist.
 	for cell, val := range e.globals.cells {
@@ -375,6 +401,17 @@ func summaryAccumulate(e *fixpointEngine, old, sum *functionSummary) *functionSu
 	default:
 		out.exit = old.exit.clone()
 		out.exit.joinInto(e, sum.exit, false)
+		// The must-write facts and aliases of the exit are the
+		// latest round's, not the intersection over rounds: an
+		// early round whose callee summary was not yet built
+		// holds no fact, and intersecting with it would keep
+		// every later fact out however the entry grows. The
+		// latest round is the one built from the largest entry,
+		// and a fact that appears or changes moves the summary
+		// version, so callers reapply it.
+		out.exit.mustCells = sum.exit.mustCells
+		out.exit.mustProv = sum.exit.mustProv
+		out.exit.mustAlias = sum.exit.mustAlias
 	}
 	return out
 }

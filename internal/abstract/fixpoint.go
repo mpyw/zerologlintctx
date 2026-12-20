@@ -110,6 +110,14 @@ type fixpointEngine struct {
 	// chain of Phis each holding the previous one is otherwise
 	// exponential in the length of the chain.
 	identityCache map[ssa.Value]string
+	// bindingIdentities is the derivation identity of the value
+	// each free variable captures, recorded where the closure is
+	// made: a captured holder is the holder the maker held, so a
+	// must-write fact guarded by it inside the literal is the
+	// fact the maker reads after the call. A free variable made
+	// with two identities is ambiguous and keeps its own.
+	bindingIdentities map[*ssa.FreeVar]string
+	bindingAmbiguous  map[*ssa.FreeVar]bool
 }
 
 // fixpointStats is the size of the analysis, for the debug log:
@@ -153,6 +161,8 @@ func newFixpointEngine() *fixpointEngine {
 		initialCells:            make(map[domainCell]domainValue),
 		writtenCells:            make(map[*ssa.Function]map[domainCell]bool),
 		identityCache:           make(map[ssa.Value]string),
+		bindingIdentities:       make(map[*ssa.FreeVar]string),
+		bindingAmbiguous:        make(map[*ssa.FreeVar]bool),
 	}
 }
 
@@ -176,6 +186,8 @@ func (e *fixpointEngine) fixpointRelease() {
 	e.cellsByObj = nil
 	e.cellSeen = nil
 	e.identityCache = nil
+	e.bindingIdentities = nil
+	e.bindingAmbiguous = nil
 	e.identityAncestors = nil
 	e.infos = nil
 	e.unknownValues = nil
@@ -478,7 +490,7 @@ func (e *fixpointEngine) joinGlobalsIntoEntries() bool {
 		for obj := range e.globals.concurrent {
 			call.concurrent[obj] = true
 		}
-		if entry.joinInto(e, call, false) {
+		if entry.joinIntoMust(e, call, false, false) {
 			e.entryVersions[fn]++
 			changed = true
 		}
@@ -1090,11 +1102,33 @@ func (ctx *fixpointContext) summarize(ins []*domainState, blockWrites []*fixpoin
 		for obj := range exit.concurrent {
 			filtered.concurrent[obj] = true
 		}
+		// A must-write fact crosses back to a caller only where
+		// this function wrote what it guards on every path to a
+		// return: a fact carried into the entry is true at the
+		// call that carried it, not after every call, and
+		// installing it at another call would silence a read of
+		// what that caller stored before the call.
 		for key, fact := range exit.mustCells {
-			filtered.mustCells[key] = fact
+			written := len(fact.cells) > 0
+			for _, cell := range fact.cells {
+				if !sum.mustCells[cell] {
+					written = false
+				}
+			}
+			if written {
+				filtered.mustCells[key] = fact
+			}
 		}
 		for key, prov := range exit.mustProv {
-			filtered.mustProv[key] = prov
+			written := false
+			for _, t := range domainMustTokens(key) {
+				if t >= 0 && sum.mustProv[int(t)] {
+					written = true
+				}
+			}
+			if written {
+				filtered.mustProv[key] = prov
+			}
 		}
 		for key, alias := range exit.mustAlias {
 			filtered.mustAlias[key] = alias
