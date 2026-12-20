@@ -7801,4 +7801,87 @@ theorem CellSupport.abstract {p : Prog} {pt : Point} {c : ACell}
     (abstractStates p pt).cells c t :=
   Support.abstract h
 
+/-- The address token of a place is supported at every point, by
+the chain of selections from its root. -/
+theorem ValSupport.place_addr {p : Prog} {pt : Point} {a r : Nat}
+    {path : List Sel} {known : Bool}
+    (hplace : p.place a = some ⟨r, path⟩)
+    (hroot : p.ops[r]? = some (.root known)) :
+    ValSupport p pt a
+      (.addr ⟨if known then .site r else .unknown r (.other 0),
+        path⟩) := by
+  have key : ∀ (f a r : Nat) (path : List Sel) (known : Bool),
+      p.placeOf f a = some ⟨r, path⟩ →
+      p.ops[r]? = some (.root known) →
+      ValSupport p pt a
+        (.addr ⟨if known then .site r else .unknown r (.other 0),
+          path⟩) := by
+    intro f
+    induction f with
+    | zero => intro a r path known h; simp [Prog.placeOf] at h
+    | succ f ih =>
+      intro a r path known hplace hroot
+      unfold Prog.placeOf at hplace
+      cases hop : p.ops[a]? with
+      | none => simp [hop] at hplace
+      | some op =>
+        cases op with
+        | root k =>
+          simp only [hop, Option.some.injEq] at hplace
+          obtain ⟨rfl, rfl⟩ := hplace
+          rw [hop] at hroot
+          simp only [Option.some.injEq, Op.root.injEq] at hroot
+          subst hroot
+          exact Support.valDerivedRoot hop
+        | fieldAddr b k =>
+          simp only [hop, Option.map_eq_some_iff] at hplace
+          obtain ⟨⟨r', path'⟩, hb, hEq⟩ := hplace
+          have hr : r' = r := congrArg Place.root hEq
+          have hpath : path = path' ++ [.fld k] :=
+            (congrArg Place.path hEq).symm
+          subst hpath
+          have hb' := ih b r' path' known hb (hr.symm ▸ hroot)
+          rw [hr] at hb'
+          exact Support.valDerivedField hop
+            (Or.inl ⟨_, rfl, rfl⟩) hb'
+        | indexAddr b ix =>
+          simp only [hop, Option.map_eq_some_iff] at hplace
+          obtain ⟨⟨r', path'⟩, hb, hEq⟩ := hplace
+          have hr : r' = r := congrArg Place.root hEq
+          have hpath : path = path' ++ [.elem ix] :=
+            (congrArg Place.path hEq).symm
+          subst hpath
+          have hb' := ih b r' path' known hb (hr.symm ▸ hroot)
+          rw [hr] at hb'
+          exact Support.valDerivedIndex hop
+            (Or.inl ⟨_, rfl, rfl⟩) hb'
+        | _ => simp [hop] at hplace
+  exact key p.ops.length a r path known hplace hroot
+
+/-- A store's address holds a supported token, where the program
+is well formed: every address names a place. -/
+theorem ValSupport.store_addr {p : Prog} (hwf : p.wf = true)
+    {pt : Point} {x a v : Nat}
+    (hop : p.ops[x]? = some (.store a v)) :
+    ∃ t, ValSupport p pt a t := by
+  have hm := Prog.wf_mem hwf
+  unfold Prog.wfMem at hm
+  simp only [Bool.and_eq_true] at hm
+  have hlt : x < p.ops.length := (List.getElem?_eq_some_iff.1 hop).1
+  have hmem : p.ops[x] ∈ p.ops := List.getElem_mem hlt
+  have hplace : (p.place a).isSome = true := by
+    have h1 := List.all_eq_true.1 hm.1.1.1 _ hmem
+    have hx : p.ops[x] = .store a v := by
+      have := List.getElem?_eq_getElem hlt
+      rw [hop] at this
+      exact Option.some.inj this.symm
+    rw [hx] at h1
+    exact h1
+  cases hp : p.place a with
+  | none => simp [hp] at hplace
+  | some place =>
+    obtain ⟨r, path⟩ := place
+    obtain ⟨known, hroot⟩ := place_root_op hp
+    exact ⟨_, ValSupport.place_addr hp hroot⟩
+
 end Abstract
