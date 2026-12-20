@@ -7,6 +7,7 @@ package issues
 
 import (
 	"context"
+	"sync"
 
 	"github.com/rs/zerolog"
 )
@@ -304,4 +305,36 @@ func step4FreshCtxOtherPointer(ctx context.Context, p, q **zerolog.Event) {
 	(*p).Ctx(ctx)
 	(*q).Ctx(context.Background())
 	(*p).Msg("fresh through other") // want `zerolog call chain missing .Ctx\(ctx\)`
+}
+
+// ===== Step 5: a single-value type assertion is the value itself =====
+
+// The asserted event is the event boxed in the interface, with
+// the context it was given.
+func step5AssertWithCtx(ctx context.Context, log zerolog.Logger) {
+	var i interface{} = log.Info().Ctx(ctx)
+	e := i.(*zerolog.Event)
+	e.Msg("assert with ctx") // OK
+}
+
+func step5AssertWithoutCtx(ctx context.Context, log zerolog.Logger) {
+	var i interface{} = log.Info()
+	e := i.(*zerolog.Event)
+	e.Msg("assert without ctx") // want `zerolog call chain missing .Ctx\(ctx\)`
+}
+
+// ===== Step 5: sync.Pool is a cell, its New a summary =====
+
+// Get reads what Put stored and what New makes; both carry the
+// context here.
+func step5PoolWithCtx(ctx context.Context, log zerolog.Logger) {
+	pool := &sync.Pool{New: func() interface{} { return log.Info().Ctx(ctx) }}
+	e := pool.Get().(*zerolog.Event)
+	e.Msg("pool with ctx") // OK
+}
+
+func step5PoolWithoutCtx(ctx context.Context, log zerolog.Logger) {
+	pool := &sync.Pool{New: func() interface{} { return log.Info() }}
+	e := pool.Get().(*zerolog.Event)
+	e.Msg("pool without ctx") // want `zerolog call chain missing .Ctx\(ctx\)`
 }

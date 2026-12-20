@@ -101,16 +101,19 @@ func (ctx *fixpointContext) transferConversion(st *domainState, instr ssa.Instru
 	ctx.transferSetResult(st, instr, val)
 }
 
-// transferTypeAssert transfers a type assertion.
+// transferTypeAssert transfers a type assertion: the asserted
+// value retyped, in a tuple with the ok flag only in the
+// comma-ok form; the single-value form is the value itself.
 func (ctx *fixpointContext) transferTypeAssert(st *domainState, instr *ssa.TypeAssert) {
-	val := domainValue{fields: map[int]*domainValue{}}
 	x := ctx.transferValue(st, instr.X)
-	if instr.CommaOk {
-		x = ctx.transferRetypeValue(instr, x,
-			instr.Type().Underlying().(*types.Tuple).At(0).Type())
-	} else {
-		x = ctx.transferRetypeValue(instr, x, instr.Type())
+	if !instr.CommaOk {
+		ctx.transferSetResult(st, instr,
+			ctx.transferRetypeValue(instr, x, instr.Type()))
+		return
 	}
+	val := domainValue{fields: map[int]*domainValue{}}
+	x = ctx.transferRetypeValue(instr, x,
+		instr.Type().Underlying().(*types.Tuple).At(0).Type())
 	val.fields[0] = &x
 	ok := domainValue{}
 	val.fields[1] = &ok

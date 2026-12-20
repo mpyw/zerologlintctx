@@ -839,10 +839,19 @@ func (ctx *fixpointContext) transferPool(st *domainState, instr ssa.Instruction,
 			}
 			continue
 		}
-		// Get reads the cell, and what New makes.
+		// Get reads the cell, and what New makes. A New the
+		// analysis did not see stored may make anything, so
+		// its result is unknown.
 		result.joinInto(ctx.transferLoadCell(st, cell, plan.result))
-		if newVal, ok := ctx.transferPoolNew(st, int(t)); ok {
+		if newVal, ok := ctx.transferPoolNew(st, int(t)); !ok {
+			result.joinInto(ctx.transferUnknownResult(instr, plan.result))
+		} else {
 			for _, nt := range newVal.points.tokens {
+				if nt == domainTokenUnknown || nt >= 0 && e.objects[nt].kind != domainObjectFunc {
+					// A New the analysis cannot see
+					// may make anything.
+					result.joinInto(ctx.transferUnknownResult(instr, plan.result))
+				}
 				if nt >= 0 && e.objects[nt].kind == domainObjectFunc {
 					fn := e.objects[nt].fn
 					bindings := ctx.transferBindingsOf(st, int(nt))
@@ -869,7 +878,7 @@ func (ctx *fixpointContext) transferPoolNew(st *domainState, obj int) (domainVal
 	if ptr, isPtr := types.Unalias(typ).Underlying().(*types.Pointer); isPtr {
 		typ = ptr.Elem()
 	}
-	if !domainIsComposite(typ) && zerologapi.TypeOf(typ) == zerologapi.TypeNone {
+	if domainIsComposite(typ) && zerologapi.TypeOf(typ) == zerologapi.TypeNone {
 		// sync.Pool is a struct; find its New field.
 		if styp, isStruct := types.Unalias(typ).Underlying().(*types.Struct); isStruct {
 			for i := range styp.NumFields() {
