@@ -12,9 +12,12 @@ redesign, with the step 4 refinement the shadow measurement asked for:
 an unknown object per unknown origin — a parameter, in `Prog` — instead
 of one unknown object per type, a store to its cell strong on itself and
 weak on every cell it may alias, and a store to a known allocation site
-weak on the unknown objects of its type. There is no proof yet. The Go
-prototype is written against these definitions; a transfer rule that is
-not here does not go into the prototype.
+weak on the unknown objects of its type. The proof is in
+`AbstractSound.lean`, lemma by lemma; preservation of its invariant
+by each concrete step, and with it the soundness statement as a
+theorem, is the remaining part. The Go prototype is written against
+these definitions; a transfer rule that is not here does not go into
+the prototype.
 
 What is here, in order:
 
@@ -51,14 +54,15 @@ What is here, in order:
   `InPlaceGhost.lean` — which event each value is, and the state of each
   event — is the heap here, for every instruction form, not an overlay
   on the in-place fragment.
-* The soundness statement (`Soundness`), as a `Prop` definition. It is
-  not a theorem and nothing here proves it: the proof is step 5 of the
-  migration, after the prototype has measured the domain. Stating it as
+* The soundness statement (`Soundness`), as a `Prop` definition, with
+  the exporter's shape (`Shape`) and the receiver type discipline
+  (`ReceiverTyped`) as hypotheses. It is not a theorem yet: the proof
+  is step 5 of the migration, in `AbstractSound.lean`. Stating it as
   a definition keeps `proof/verify.sh` as it is — every file imported
   and built, no escape hatch, every theorem on the standard axioms —
-  where an unproved theorem would fail it. When the proof lands, the
-  statement becomes a theorem of the same shape, or the shape changes
-  with the reason recorded here.
+  where an unproved theorem would fail it. When the preservation
+  proof lands, the statement becomes a theorem of the same shape, or
+  the shape changes with the reason recorded here.
 
 The hypotheses the statement rests on are named where they are used.
 Some are in the concrete semantics by construction, and are hypotheses
@@ -74,7 +78,16 @@ logs or writes is outside the model. The program shape is `Prog.wf`, as
 in #404, which refuses a struct stored whole and a closure made in a
 closure, among the rest of `Prog.wfClo`; the concrete semantics allows
 the nested closure, and the abstract flow over-approximates it, but the
-statement is only made for `Prog.wf` programs.
+statement is only made for `Prog.wf` programs of the shape `Shape`
+records and with receivers of the type `ReceiverTyped` records. A
+closure is entered only where its own `mkClosure` holds it, and its
+snapshot holds only the roots its body captures, each the address of
+the captured variable: a closure an unseen call fabricates, or a
+captured event read by value from a snapshot, would log without the
+context in a state the flow calls silent, so the exporter must keep
+a closure called, deferred or run only where it sees the
+`MakeClosure` itself and a captured variable read by a load through
+its root, as `Shape` and `CStep` record.
 
 The per-origin unknown objects rest on hypotheses of their own, about
 the correspondence between a run and the abstract objects, which the

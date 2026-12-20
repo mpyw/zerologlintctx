@@ -488,9 +488,9 @@ section is the contract the Go prototype is written against.
 | `Abstract.flow`, `Abstract.abstractStates` | The flow equations over program points — Phis on the entering edge, a called closure entered from its calls and left after each, a deferred closure entered from the returns, an escaping closure entered from and left to every point — and their least fixpoint, as the intersection of the pre-fixpoints |
 | `Abstract.Silent`, `Abstract.silentAt` | A terminator is silent when every token its receiver may hold is nil, an object that must have context, or an object `disabled` alone |
 | `Abstract.CStep`, `Abstract.CReach` | A concrete semantics beside `Prog` that can alias: object identity and a heap `Event.Ctx` and `Event.Discard` change in place, two pointer parameters that may hold one instance, a call that writes any cell, and a closure that captures the instance of its iteration and may store |
-| `Abstract.Soundness` | The statement, unchanged in shape: for a `Prog.wf` program, every run, and every terminator or direct log call it reaches with a defined receiver, a silent abstract state at that point logs an event that is nil, disabled, or carries the context. A `Prop` definition, not a theorem; nothing may use it as a fact until the proof lands |
+| `Abstract.Soundness` | The statement: for a `Prog.wf` program of the exporter's shape (`Abstract.Shape`) whose terminator receivers keep the type discipline (`Abstract.ReceiverTyped`), every run, and every terminator or direct log call it reaches with a defined receiver, a silent abstract state at that point logs an event that is nil, disabled, or carries the context. A `Prop` definition, not a theorem; nothing may use it as a fact until the preservation proof lands |
 | `AbstractExec` (`zlcmodel` `"abstract"`) | The domain over finite sets, iterated in sweeps joined into the states reached so far, until a sweep adds nothing; past the sweep cap there is no verdict. The cells are those of a variable the function makes and of a pointer parameter, at the paths its addresses name and their prefixes. A settled state is a pre-fixpoint on the part a verdict reads, so a silent verdict there is silent in `abstractStates` by Park induction; that the finite iteration is the flow equations is by construction and by the differential test, not by a theorem yet |
-| `AbstractSound` | The proof so far, lemma by lemma: the order and join; Park induction (`component_le_abstractStates`); each flow component below the flow; closed states; monotonicity of every transfer and flow component, where a run gives it — a store from a closed state, a `Ctx` or `Discard` call whose receiver holds a token in the smaller state, the strong updates not being monotone on arbitrary states; the concretization relation `Alpha`, in parts over a relation from concrete identities to abstract objects; its verdict (`Alpha.loggedFine`, for a receiver that is nil or an object) and its entry state (`Alpha.initial`). Preservation of `Alpha` by each step, and the type discipline that a terminator's receiver is nil or an object, are the remaining part |
+| `AbstractSound` | The proof so far, lemma by lemma: the order and join; Park induction (`component_le_abstractStates`); each flow component below the flow; closed states; monotonicity of every transfer and flow component, where a run gives it — a store from a closed state, a `Ctx` or `Discard` call whose receiver holds a token in the smaller state, the strong updates not being monotone on arbitrary states; token discipline at the fixpoint (a root holds its own address alone, a `mkClosure` its own object, an `unknown` the unknown token, a `nilConst` nil); and the holder-based invariant the preservation proof preserves (`Holder`, `Alpha2`, `Inv`): a silent holder logs fine, an address holder reads the cell it names, a root holder reads every cell of its instance, with ghost state for executed points and closure epochs, the exception a strong update is about to make fine (`exceptionLatest`, `chainLatest`, `holderFine`), and reachability for havoc (`holderReach`). The invariant at the entry of a run is proved (`Inv.initial`), as are holder transport, path correspondence, transfer definedness and value discipline, reachability and silence transport, and where an object token a transfer gives a value or a cell comes from. Preservation of `Inv` by each `CStep`, and with it `Soundness` as a theorem, is the remaining part |
 
 The hypotheses are in the header of `Abstract.lean`: a deferred call
 runs at a return and no panic runs it earlier, a sent event keeps its
@@ -518,22 +518,61 @@ returning its parameter; an unseen call with no arguments, whose havoc
 is over what the state can reach and its aliases; and a deferred
 terminator only as a terminator in a deferred closure's body.
 
-Step 5 adds two hypotheses the preservation proof must discharge or
-the Go domain must keep, beyond the ones above. A closure value is
-one a `mkClosure` made: `CStep.callFn`, `deferFn` and `escRun` as
-stated enter a body from any defined value that holds a closure of
-that entry, and an unseen call (`Op.unknown`, or a call whose effect
-is `unrelated`) can fabricate such a value with a captured
-environment no transfer joined, whose terminator then logs without
-the context in a state the flow calls silent. The statement as
-written is false on that shape; the fix the proof takes is to refuse
-it — a closure the analysis cannot see made is not called, deferred
-or run where its body is checked, which is the exporter's shape
-today, a call through a variable being refused — and to record it
-here rather than weaken the statement silently. And a terminator's
-receiver is nil or an object, never a closure, an address or a
-context: the type discipline `Prog.wf` and preservation keep, which
-`Alpha.loggedFine` states as a hypothesis.
+Step 5 records the hypotheses the statement now carries, beyond the
+ones above, each with the shape that makes it necessary. A closure
+is entered only where its own `mkClosure` holds it:
+`CStep.callFn`, `deferFn` and `escRun` require the closure value to
+be held by the `mkClosure` id that made it, because an unseen call
+(`Op.unknown`, or a call whose effect is `unrelated`) can otherwise
+fabricate a closure whose captured environment no transfer joined,
+whose terminator then logs without the context in a state the flow
+calls silent; the statement as first written was false on that
+shape. The Go side must keep it: a closure is called, deferred or
+run only where the exporter sees the `MakeClosure` itself, which is
+its shape today, a call through a variable being refused; a shape
+that calls a closure through a variable needs its own entry
+equations before it is checked. The snapshot a `mkClosure` takes
+holds only the roots its body captures (`capturedBy`), each the
+address of the captured variable, as go/ssa gives a closure the
+addresses of its free variables; a body that read a captured event
+by value from the snapshot would log the plain event it captured in
+a state the entry join calls contextual, so the exporter must keep
+captured variables as roots the body loads through.
+
+`Abstract.Shape` is the exporter's shape the proof reads: every
+operand is read in the region that defines it or is derived; an id
+is defined in one region; `mkClosure`, `callFn` and `deferFn` stand
+in the function, not in a closure body, and every closure block
+belongs to a body some `mkClosure`, `callFn` or `deferFn` names; a
+func literal's parameter receives function-region values, and no
+func literal is called in a closure body and no operand there is a
+func-literal parameter — a chain value made in a body and passed
+to a literal would otherwise keep the plain event of an earlier
+entry in the parameter while a strong `Ctx` in a later entry
+replaces the site's provenance; and each instruction and each Phi
+stands at one point, as go/ssa gives each instruction once — a
+strong update at a site listed twice could replace the provenance
+of an instance the first listing made and a holder still holds.
+`Abstract.ReceiverTyped` is the receiver type discipline: a
+terminator's or direct log call's receiver, where a run reaches it
+defined, is nil or an object, never a closure, an address or a
+context, whose token a weak in-place write could otherwise make
+must-context; the Go side keeps it by the receiver's SSA type,
+`*Event` or `Logger`, fabrication in `CStep` being read as typed by
+the id or cell it fills.
+
+Two model conditions the proof found are recorded at their
+definitions. `Logger.UpdateContext` changes a Logger's fields, not
+its context, so `CallEffect.updatesInPlaceObj` keeps the object's
+source and disabled state; an arbitrary source would let a receiver
+the analysis cannot name strip the context from an event another
+holder holds silently. And a site object's provenance is `none`
+from the entry (`initialState`): the object a call makes, a
+variable and a closure are plain until a write the analysis sees
+gives them context, and a weak in-place write through an alias
+joins its source into that `none`, never into an empty provenance,
+which the source alone would make must-context for an object the
+call did not run on.
 
 The differential test (`lean_abstract_test.go`) holds
 `internal/abstract` to the Lean domain on generated programs in six
