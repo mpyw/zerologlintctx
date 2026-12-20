@@ -1,0 +1,1526 @@
+import ZerologLintCtx.Abstract
+
+/-!
+# Soundness of the abstract domain (#454, step 5)
+
+The proof of `Abstract.Soundness`, in the order the redesign states
+it: a concretization relation between a run state and an abstract
+state, preserved by each transfer, by the join, and by the fixpoint
+(Park induction). This file is built up lemma by lemma; what is here
+is what is proved, and `proof/INVARIANTS.md` records the reach of it
+exactly. Nothing here weakens `verify.sh`, and no part of the
+statement is assumed: a hypothesis the proof needs is named where it
+is used, with the condition the Go domain must keep.
+
+The fixpoint part needs no monotonicity of the whole flow: the strong
+updates are not monotone on arbitrary states — a `Ctx` call whose
+receiver may hold nothing yet replaces nothing, and the same call
+with the receiver known to hold one object replaces its provenance,
+dropping what was there. What the proof uses is monotonicity where
+the receiver is known to hold a token, which a run that reaches the
+call gives, and, for a store, where the address is known to hold its
+cell's token, which a closed state gives (`place_addr_token`): the
+derived values of an address chain are in every state the flow
+equations do not grow. Park induction is then: a component of the
+flow at the least fixpoint is below that component at every
+pre-fixpoint, hence below the pre-fixpoint, hence below the least
+fixpoint (`component_le_abstractStates`).
+-/
+
+namespace ZerologLintCtx
+
+namespace Abstract
+
+open Classical
+
+/-! ## The order and the join -/
+
+theorem AState.le_trans {a b c : AState} (hab : a.le b) (hbc : b.le c) :
+    a.le c :=
+  ⟨fun v t h => hbc.1 v t (hab.1 v t h),
+   fun x t h => hbc.2.1 x t (hab.2.1 x t h),
+   fun o q h => hbc.2.2.1 o q (hab.2.2.1 o q h),
+   fun v k h => hbc.2.2.2.1 v k (hab.2.2.2.1 v k h),
+   fun v h => hbc.2.2.2.2 v (hab.2.2.2.2 v h)⟩
+
+theorem AState.join_le {a b c : AState} (ha : a.le c) (hb : b.le c) :
+    (a.join b).le c :=
+  ⟨fun v t h => h.elim (ha.1 v t) (hb.1 v t),
+   fun x t h => h.elim (ha.2.1 x t) (hb.2.1 x t),
+   fun o q h => h.elim (ha.2.2.1 o q) (hb.2.2.1 o q),
+   fun v k h => h.elim (ha.2.2.2.1 v k) (hb.2.2.2.1 v k),
+   fun v h => h.elim (ha.2.2.2.2 v) (hb.2.2.2.2 v)⟩
+
+theorem AState.join_mono {a a' b b' : AState} (ha : a.le a')
+    (hb : b.le b') : (a.join b).le (a'.join b') :=
+  join_le (le_trans ha (le_join_left a' b'))
+    (le_trans hb (le_join_right a' b'))
+
+/-- The join of a list is above each state in it, and below a state
+above each of them. -/
+theorem AState.le_foldl_join {acc : AState} (l : List AState) :
+    acc.le (l.foldl join acc) := by
+  induction l generalizing acc with
+  | nil => exact le_refl acc
+  | cons a l ih => exact le_trans (le_join_left acc a) ih
+
+theorem AState.le_foldl_join_of_mem {l : List AState} {acc a : AState}
+    (h : a ∈ l) : a.le (l.foldl join acc) := by
+  induction l generalizing acc with
+  | nil => cases h
+  | cons b l ih =>
+    cases h with
+    | head => exact le_trans (le_join_right acc _) (le_foldl_join l)
+    | tail _ h => exact ih h
+
+theorem AState.le_joinList_of_mem {a : AState} {l : List AState}
+    (h : a ∈ l) : a.le (joinList l) :=
+  le_foldl_join_of_mem h
+
+theorem AState.foldl_join_le {l : List AState} {acc c : AState}
+    (hacc : acc.le c) (h : ∀ x ∈ l, x.le c) :
+    (l.foldl join acc).le c := by
+  induction l generalizing acc with
+  | nil => exact hacc
+  | cons b l ih =>
+    exact ih (join_le hacc (h b (by simp)))
+      (fun x hx => h x (List.mem_cons_of_mem b hx))
+
+theorem AState.joinList_le {l : List AState} {c : AState}
+    (h : ∀ a ∈ l, a.le c) : (joinList l).le c :=
+  foldl_join_le (bot_le c) h
+
+/-! ## Park induction
+
+`abstractStates p pt` is the intersection of the pre-fixpoints at
+`pt`: below every pre-fixpoint there, and a state below every
+pre-fixpoint there is below it. -/
+
+theorem abstractStates_le_preFix {p : Prog} {X : Point → AState}
+    (hX : PreFix p X) (pt : Point) : (abstractStates p pt).le (X pt) :=
+  ⟨fun v t h => h (X pt) ⟨X, hX, rfl⟩,
+   fun c t h => h (X pt) ⟨X, hX, rfl⟩,
+   fun o q h => h (X pt) ⟨X, hX, rfl⟩,
+   fun v k h => h (X pt) ⟨X, hX, rfl⟩,
+   fun v h => h (X pt) ⟨X, hX, rfl⟩⟩
+
+theorem le_abstractStates_of_forall_preFix {p : Prog} {Y : AState}
+    {pt : Point} (h : ∀ X, PreFix p X → Y.le (X pt)) :
+    Y.le (abstractStates p pt) :=
+  ⟨fun v t hv s hs => by
+     obtain ⟨X, hX, rfl⟩ := hs; exact (h X hX).1 v t hv,
+   fun c t hc s hs => by
+     obtain ⟨X, hX, rfl⟩ := hs; exact (h X hX).2.1 c t hc,
+   fun o q ho s hs => by
+     obtain ⟨X, hX, rfl⟩ := hs; exact (h X hX).2.2.1 o q ho,
+   fun v k hv s hs => by
+     obtain ⟨X, hX, rfl⟩ := hs; exact (h X hX).2.2.2.1 v k hv,
+   fun v hv s hs => by
+     obtain ⟨X, hX, rfl⟩ := hs; exact (h X hX).2.2.2.2 v hv⟩
+
+/-- A component of the flow equations at the least fixpoint, that is
+monotone in the states and below the flow at every pre-fixpoint, is
+below the least fixpoint. This is the Park step each contribution to
+a point takes: the derived values, the initial state, the transfer
+of the instruction before the point, the edges into a block, and the
+writes of the escaping bodies. -/
+theorem component_le_abstractStates {p : Prog} {pt : Point}
+    {comp : (Point → AState) → AState}
+    (hmono : ∀ X, PreFix p X → (comp (abstractStates p)).le (comp X))
+    (hflow : ∀ X, (comp X).le (flow p X pt)) :
+    (comp (abstractStates p)).le (abstractStates p pt) :=
+  le_abstractStates_of_forall_preFix fun X hX =>
+    AState.le_trans (hmono X hX)
+      (AState.le_trans (hflow X) (hX pt))
+
+/-! ## The components of the flow
+
+Each contribution to `flow p X pt` is below it, by the joins it is
+made of. -/
+
+theorem derived_le_flow (p : Prog) (X : Point → AState) (pt : Point) :
+    (derivedState p (X pt)).le (flow p X pt) := by
+  unfold flow
+  exact AState.le_trans (AState.le_join_left _ _)
+    (AState.le_trans (AState.le_join_left _ _)
+      (AState.le_trans (AState.le_join_left _ _)
+        (AState.le_join_left _ _)))
+
+theorem initial_le_flow (p : Prog) (X : Point → AState) :
+    initialState.le (flow p X (0, 0)) := by
+  unfold flow
+  simp only [if_true]
+  exact AState.le_trans (AState.le_join_right _ _)
+    (AState.le_trans (AState.le_join_left _ _)
+      (AState.le_trans (AState.le_join_left _ _)
+        (AState.le_join_left _ _)))
+
+/-- The transfer of the instruction before a point is below the flow
+at that point, with the writes of a called closure's body joined
+after its call. -/
+theorem sequential_le_flow {p : Prog} {X : Point → AState} {b i x : Nat}
+    (hx : (instrsOf p b)[i]? = some x) :
+    (transfer p (X (b, i)) x).le (flow p X (b, i + 1)) := by
+  unfold flow
+  simp only [hx]
+  refine AState.le_trans ?_
+    (AState.le_trans (AState.le_join_right _ _)
+      (AState.le_trans (AState.le_join_left _ _)
+        (AState.le_join_left _ _)))
+  match h : p.ops[x]? with
+  | some (.callFn e) =>
+    simp only [h]
+    exact AState.le_join_left _ _
+  | some (.unknown) => simp only [h]; exact AState.le_refl _
+  | some (.nilConst) => simp only [h]; exact AState.le_refl _
+  | some (.call _ _ _) => simp only [h]; exact AState.le_refl _
+  | some (.phi _) => simp only [h]; exact AState.le_refl _
+  | some (.litParam _) => simp only [h]; exact AState.le_refl _
+  | some (.litCall _ _) => simp only [h]; exact AState.le_refl _
+  | some (.root _) => simp only [h]; exact AState.le_refl _
+  | some (.fieldAddr _ _) => simp only [h]; exact AState.le_refl _
+  | some (.indexAddr _ _) => simp only [h]; exact AState.le_refl _
+  | some (.store _ _) => simp only [h]; exact AState.le_refl _
+  | some (.load _) => simp only [h]; exact AState.le_refl _
+  | some (.mkClosure _) => simp only [h]; exact AState.le_refl _
+  | some (.deferFn _) => simp only [h]; exact AState.le_refl _
+  | none =>
+    simp only [h]
+    exact AState.le_refl _
+
+theorem bodyExits_le_flow {p : Prog} {X : Point → AState} {b i x e : Nat}
+    (hx : (instrsOf p b)[i]? = some x) (hop : p.ops[x]? = some (.callFn e)) :
+    (exitsJoin p X (bodyBlocks p e)).le (flow p X (b, i + 1)) := by
+  unfold flow
+  simp only [hx, hop]
+  exact AState.le_trans (AState.le_join_right _ _)
+    (AState.le_trans (AState.le_join_right _ _)
+      (AState.le_trans (AState.le_join_left _ _)
+        (AState.le_join_left _ _)))
+
+theorem entry_le_flow (p : Prog) (X : Point → AState) (b : Nat) :
+    (AState.joinList
+      ((((p.blocks[b]?).map (·.preds)).getD []).map fun q =>
+        enterBlock p q b (X (exitPoint p q)))).le (flow p X (b, 0)) := by
+  unfold flow
+  refine AState.le_trans ?_ (AState.le_join_left _ _)
+  by_cases h : (closureEntries p).contains b
+  · simp only [h, if_true]
+    exact AState.le_trans (AState.le_join_left _ _)
+      (AState.le_join_right _ _)
+  · simp only [h, Bool.false_eq_true, if_false]
+    exact AState.le_join_right _ _
+
+theorem closureEntry_le_flow {p : Prog} {X : Point → AState} {b : Nat}
+    (h : (closureEntries p).contains b = true) :
+    (closureEntryState p X b).le (flow p X (b, 0)) := by
+  unfold flow
+  simp only [h, if_true]
+  exact AState.le_trans (AState.le_join_right _ _)
+    (AState.le_trans (AState.le_join_right _ _)
+      (AState.le_join_left _ _))
+
+theorem escapingWrites_le_flow (p : Prog) (X : Point → AState)
+    (pt : Point) : (escapingWrites p X).le (flow p X pt) := by
+  unfold flow
+  exact AState.le_join_right _ _
+
+/-! ## Closed states
+
+A state is closed when the derived values of the ids that are not
+instructions are already in it. Every state of a pre-fixpoint is
+closed, and so is the least fixpoint, since the derived part is
+monotone. -/
+
+/-- The derived values are in the state. -/
+def Closed (p : Prog) (s : AState) : Prop := (derivedState p s).le s
+
+theorem selTokens_mono {v v' : AVal} (h : ∀ t, v t → v' t) (sel : Sel) :
+    ∀ t, selTokens v sel t → selTokens v' sel t := by
+  intro t ht
+  rcases ht with ⟨c, hc, rfl⟩ | ⟨o, ho, rfl⟩ | ⟨hu, rfl⟩ | ⟨hn, rfl⟩
+  · exact Or.inl ⟨c, h _ hc, rfl⟩
+  · exact Or.inr (Or.inl ⟨o, h _ ho, rfl⟩)
+  · exact Or.inr (Or.inr (Or.inl ⟨h _ hu, rfl⟩))
+  · exact Or.inr (Or.inr (Or.inr ⟨h _ hn, rfl⟩))
+
+theorem derivedState_mono {p : Prog} {s s' : AState} (h : s.le s') :
+    (derivedState p s).le (derivedState p s') := by
+  refine ⟨?_, fun c t hc => hc.elim, fun o q ho => ho.elim, ?_, ?_⟩
+  · intro x t ht
+    unfold derivedState at ht ⊢
+    simp only [] at ht ⊢
+    unfold derivedVals at ht ⊢
+    match hop : p.ops[x]? with
+    | some (.root true) => simpa [hop] using ht
+    | some (.root false) => simpa [hop] using ht
+    | some (.fieldAddr b k) =>
+      simp only [hop] at ht ⊢
+      exact selTokens_mono (h.1 b) _ t ht
+    | some (.indexAddr b ix) =>
+      simp only [hop] at ht ⊢
+      exact selTokens_mono (h.1 b) _ t ht
+    | some (.litParam args) =>
+      simp only [hop] at ht ⊢
+      obtain ⟨a, ha, hta⟩ := ht
+      exact ⟨a, ha, h.1 a t hta⟩
+    | some (.unknown) => simpa [hop] using ht
+    | some (.nilConst) => simpa [hop] using ht
+    | some (.call _ _ _) => simpa [hop] using ht
+    | some (.phi _) => simpa [hop] using ht
+    | some (.litCall _ _) => simpa [hop] using ht
+    | some (.store _ _) => simpa [hop] using ht
+    | some (.load _) => simpa [hop] using ht
+    | some (.mkClosure _) => simpa [hop] using ht
+    | some (.callFn _) => simpa [hop] using ht
+    | some (.deferFn _) => simpa [hop] using ht
+    | none => simpa [hop] using ht
+  · intro x k hk
+    unfold derivedState at hk ⊢
+    simp only [] at hk ⊢
+    unfold derivedCtx at hk ⊢
+    match hop : p.ops[x]? with
+    | some (.litParam args) =>
+      simp only [hop] at hk ⊢
+      obtain ⟨a, ha, hka⟩ := hk
+      exact ⟨a, ha, h.2.2.2.1 a k hka⟩
+    | some (.unknown) => simpa [hop] using hk
+    | some (.nilConst) => simpa [hop] using hk
+    | some (.call _ _ _) => simpa [hop] using hk
+    | some (.phi _) => simpa [hop] using hk
+    | some (.litCall _ _) => simpa [hop] using hk
+    | some (.root _) => simpa [hop] using hk
+    | some (.fieldAddr _ _) => simpa [hop] using hk
+    | some (.indexAddr _ _) => simpa [hop] using hk
+    | some (.store _ _) => simpa [hop] using hk
+    | some (.load _) => simpa [hop] using hk
+    | some (.mkClosure _) => simpa [hop] using hk
+    | some (.callFn _) => simpa [hop] using hk
+    | some (.deferFn _) => simpa [hop] using hk
+    | none => simpa [hop] using hk
+  · intro x hx
+    unfold derivedState at hx ⊢
+    simp only [] at hx ⊢
+    unfold derivedDefs at hx ⊢
+    match hop : p.ops[x]? with
+    | some (.root false) => simpa [hop] using hx
+    | some (.fieldAddr b _) =>
+      simp only [hop] at hx ⊢; exact h.2.2.2.2 b hx
+    | some (.indexAddr b _) =>
+      simp only [hop] at hx ⊢; exact h.2.2.2.2 b hx
+    | some (.litParam args) =>
+      simp only [hop] at hx ⊢
+      obtain ⟨a, ha, hda⟩ := hx
+      exact ⟨a, ha, h.2.2.2.2 a hda⟩
+    | some (.unknown) => simpa [hop] using hx
+    | some (.nilConst) => simpa [hop] using hx
+    | some (.call _ _ _) => simpa [hop] using hx
+    | some (.phi _) => simpa [hop] using hx
+    | some (.litCall _ _) => simpa [hop] using hx
+    | some (.root true) => simpa [hop] using hx
+    | some (.store _ _) => simpa [hop] using hx
+    | some (.load _) => simpa [hop] using hx
+    | some (.mkClosure _) => simpa [hop] using hx
+    | some (.callFn _) => simpa [hop] using hx
+    | some (.deferFn _) => simpa [hop] using hx
+    | none => simpa [hop] using hx
+
+theorem closed_preFix {p : Prog} {X : Point → AState} (hX : PreFix p X)
+    (pt : Point) : Closed p (X pt) :=
+  AState.le_trans (derived_le_flow p X pt) (hX pt)
+
+theorem closed_abstractStates (p : Prog) (pt : Point) :
+    Closed p (abstractStates p pt) :=
+  component_le_abstractStates
+    (fun X hX => derivedState_mono (abstractStates_le_preFix hX pt))
+    (fun X => derived_le_flow p X pt)
+
+/-- The address token of the place an address names is in a closed
+state: the derived values of the chain of selections are in it, from
+the root out. This is what the strong store rests on: a store whose
+address may hold another cell in a larger state was already weak, or
+held that cell alone in the smaller. -/
+theorem place_addr_token {p : Prog} {s : AState} (hs : Closed p s)
+    {a r : Nat} {path : List Sel} {known : Bool}
+    (hplace : p.place a = some ⟨r, path⟩)
+    (hroot : p.ops[r]? = some (.root known)) :
+    s.vals a (.addr ⟨if known then .site r else .unknown r (.other 0),
+      path⟩) := by
+  have hderived : ∀ x t, derivedVals p s x t → s.vals x t :=
+    fun x t ht => hs.1 x t ht
+  -- Induction on the fuel of placeOf, from the root out.
+  have key : ∀ (f a r : Nat) (path : List Sel) (known : Bool),
+      p.placeOf f a = some ⟨r, path⟩ →
+      p.ops[r]? = some (.root known) →
+      s.vals a (.addr ⟨if known then .site r else .unknown r (.other 0),
+        path⟩) := by
+    intro f
+    induction f with
+    | zero => intro a r path known h; simp [Prog.placeOf] at h
+    | succ f ih =>
+      intro a r path known hplace hroot
+      unfold Prog.placeOf at hplace
+      match hop : p.ops[a]? with
+      | some (.root k) =>
+        simp only [hop, Option.some.injEq] at hplace
+        obtain ⟨rfl, rfl⟩ := hplace
+        rw [hop] at hroot
+        simp only [Option.some.injEq, Op.root.injEq] at hroot
+        subst hroot
+        apply hderived
+        cases k <;> simp [derivedVals, hop]
+      | some (.fieldAddr b k) =>
+        simp only [hop, Option.map_eq_some_iff] at hplace
+        obtain ⟨⟨r', path'⟩, hb, hEq⟩ := hplace
+        have hr : r' = r := congrArg Place.root hEq
+        have hpath : path = path' ++ [.fld k] :=
+          (congrArg Place.path hEq).symm
+        subst hpath
+        have hb' := ih b r' path' known hb (hr.symm ▸ hroot)
+        rw [hr] at hb'
+        apply hderived
+        unfold derivedVals
+        simp only [hop]
+        exact Or.inl ⟨_, hb', rfl⟩
+      | some (.indexAddr b ix) =>
+        simp only [hop, Option.map_eq_some_iff] at hplace
+        obtain ⟨⟨r', path'⟩, hb, hEq⟩ := hplace
+        have hr : r' = r := congrArg Place.root hEq
+        have hpath : path = path' ++ [.elem ix] :=
+          (congrArg Place.path hEq).symm
+        subst hpath
+        have hb' := ih b r' path' known hb (hr.symm ▸ hroot)
+        rw [hr] at hb'
+        apply hderived
+        unfold derivedVals
+        simp only [hop]
+        exact Or.inl ⟨_, hb', rfl⟩
+      | some (.unknown) => simp only [hop] at hplace; cases hplace
+      | some (.nilConst) => simp only [hop] at hplace; cases hplace
+      | some (.call _ _ _) => simp only [hop] at hplace; cases hplace
+      | some (.phi _) => simp only [hop] at hplace; cases hplace
+      | some (.litParam _) => simp only [hop] at hplace; cases hplace
+      | some (.litCall _ _) => simp only [hop] at hplace; cases hplace
+      | some (.store _ _) => simp only [hop] at hplace; cases hplace
+      | some (.load _) => simp only [hop] at hplace; cases hplace
+      | some (.mkClosure _) => simp only [hop] at hplace; cases hplace
+      | some (.callFn _) => simp only [hop] at hplace; cases hplace
+      | some (.deferFn _) => simp only [hop] at hplace; cases hplace
+      | none => simp only [hop] at hplace; cases hplace
+  exact key p.ops.length a r path known hplace hroot
+
+/-! ## Monotonicity of the transfers
+
+A transfer is monotone in the state, with two conditions the strong
+updates ask: a store's address holds its cell's token in the smaller
+state, which `Closed` gives, and a `Ctx` or `Discard` call's receiver
+holds a token there, which a run that reaches the call gives. Without
+the second, a receiver that may hold nothing replaces nothing, and
+the same call in a larger state replaces the provenance, dropping
+what was there. -/
+
+theorem AState.setVal_mono {s s' : AState} {x : Nat} {v v' : AVal}
+    (h : s.le s') (hv : ∀ t, v t → v' t) :
+    (s.setVal x v).le (s'.setVal x v') := by
+  refine ⟨?_, h.2.1, h.2.2.1, h.2.2.2.1, ?_⟩
+  · intro y t ht
+    unfold AState.setVal at ht ⊢
+    simp only [] at ht ⊢
+    by_cases hy : y = x
+    · simp only [hy, if_true] at ht ⊢; exact hv t ht
+    · simp only [hy, if_false] at ht ⊢; exact h.1 y t ht
+  · intro y hy
+    unfold AState.setVal at hy ⊢
+    simp only [] at hy ⊢
+    rcases hy with hy | rfl
+    · exact Or.inl (h.2.2.2.2 y hy)
+    · exact Or.inr rfl
+
+theorem AState.setCtx_mono {s s' : AState} {x : Nat} {v v' : CtxVal}
+    (h : s.le s') (hv : ∀ k, v k → v' k) :
+    (s.setCtx x v).le (s'.setCtx x v') := by
+  refine ⟨h.1, h.2.1, h.2.2.1, ?_, h.2.2.2.2⟩
+  intro y k hk
+  unfold AState.setCtx at hk ⊢
+  simp only [] at hk ⊢
+  by_cases hy : y = x
+  · simp only [hy, if_true] at hk ⊢; exact hv k hk
+  · simp only [hy, if_false] at hk ⊢; exact h.2.2.2.1 y k hk
+
+theorem AState.joinProv_mono {s s' : AState} {o : AObj}
+    {ps ps' : ProvSet} (h : s.le s') (hps : ∀ q, ps q → ps' q) :
+    (s.joinProv o ps).le (s'.joinProv o ps') := by
+  refine ⟨h.1, h.2.1, ?_, h.2.2.2.1, h.2.2.2.2⟩
+  intro o' q hq
+  unfold AState.joinProv at hq ⊢
+  simp only [] at hq ⊢
+  rcases hq with hq | ⟨rfl, hq⟩
+  · exact Or.inl (h.2.2.1 o' q hq)
+  · exact Or.inr ⟨rfl, hps q hq⟩
+
+theorem ReachTok_mono {s s' : AState} (h : s.le s') {t : Token}
+    (ht : ReachTok s t) : ReachTok s' t := by
+  induction ht with
+  | val hdefs hvals => exact .val (h.2.2.2.2 _ hdefs) (h.1 _ _ hvals)
+  | cell _ hcell ih => exact .cell ih (h.2.1 _ _ hcell)
+
+theorem havoc_mono {p : Prog} {s s' : AState} (h : s.le s') :
+    (havoc p s).le (havoc p s') := by
+  refine ⟨h.1, ?_, ?_, h.2.2.2.1, h.2.2.2.2⟩
+  · intro q t hq
+    unfold havoc at hq ⊢
+    simp only [] at hq ⊢
+    rcases hq with hq | ⟨⟨c, hc, hcover⟩, rfl⟩
+    · exact Or.inl (h.2.1 q t hq)
+    · exact Or.inr ⟨⟨c, ReachTok_mono h hc, hcover⟩, rfl⟩
+  · intro o q ho
+    unfold havoc at ho ⊢
+    simp only [] at ho ⊢
+    rcases ho with ho | ⟨⟨o', ho', halias⟩, rfl⟩
+    · exact Or.inl (h.2.2.1 o q ho)
+    · exact Or.inr ⟨⟨o', ReachTok_mono h ho', halias⟩, rfl⟩
+
+theorem loadTokens_mono {s s' : AState} {v v' : AVal} (h : s.le s')
+    (hv : ∀ t, v t → v' t) :
+    ∀ t, loadTokens s v t → loadTokens s' v' t := by
+  intro t ht
+  unfold loadTokens at ht ⊢
+  rcases ht with ⟨c, hc, hcell⟩ | ⟨hu, rfl⟩
+  · exact Or.inl ⟨c, hv _ hc, h.2.1 c t hcell⟩
+  · refine Or.inr ⟨?_, rfl⟩
+    rcases hu with hu | hu
+    · exact Or.inl (hv _ hu)
+    · exact Or.inr (hv _ hu)
+
+/-- A store to a cell covers itself. -/
+theorem sel_cover_self (sel : Sel) : Sel.cover sel sel ≠ .none := by
+  cases sel with
+  | fld k => simp [Sel.cover, Sel.coverWith]
+  | elem ix =>
+    cases ix with
+    | const k => simp [Sel.cover, Sel.coverWith, Ix.cover]
+    | once j => simp [Sel.cover, Sel.coverWith, Ix.cover]
+    | many => simp [Sel.cover, Sel.coverWith, Ix.cover]
+
+theorem place_cover_self (path : List Sel) :
+    Place.cover ⟨0, path⟩ ⟨0, path⟩ ≠ .none := by
+  unfold Place.cover Place.coverWith
+  rw [if_neg (by simp)]
+  have key : ∀ (l : List Sel) (acc : Cover), acc ≠ .none →
+      (List.zip l l).foldl
+        (fun c ab => c.meet (Sel.coverWith Ix.cover ab.1 ab.2)) acc ≠
+        .none := by
+    intro l
+    induction l with
+    | nil => intro acc hacc; exact hacc
+    | cons sel l ih =>
+      intro acc hacc
+      simp only [List.zip_cons_cons, List.foldl_cons]
+      apply ih
+      have hsel := sel_cover_self sel
+      cases acc <;> cases hsel' : Sel.cover sel sel <;>
+        simp_all [Cover.meet]
+  exact key path .must (by simp)
+
+theorem cellCover_self (p : Prog) (c : ACell) :
+    cellCover p c c ≠ .none := by
+  unfold cellCover
+  simp only [if_true]
+  exact place_cover_self c.path
+
+/-- What `strongStore` names: the place of the address, its root, and
+the cell of that root at that path. -/
+theorem strongStore_place {p : Prog} {a : Nat} {c : ACell}
+    (h : strongStore p a = some c) :
+    ∃ r path known, p.place a = some ⟨r, path⟩ ∧
+      p.ops[r]? = some (.root known) ∧
+      c = ⟨if known then .site r else .unknown r (.other 0), path⟩ := by
+  unfold strongStore at h
+  match hplace : p.place a with
+  | none => simp [hplace] at h
+  | some ⟨r, path⟩ =>
+    simp only [hplace] at h
+    split at h
+    · cases h
+    · split at h
+      · simp at h
+        exact ⟨r, path, true, rfl, by assumption, h.2.symm⟩
+      · exact ⟨r, path, false, rfl, by assumption, by simpa using h.symm⟩
+      · cases h
+
+theorem storeTokens_mono {p : Prog} {s s' : AState} {a : Nat}
+    {v v' : AVal} (hs : Closed p s) (h : s.le s')
+    (hv : ∀ t, v t → v' t) :
+    (storeTokens p s a v).le (storeTokens p s' a v') := by
+  have hweak : ∀ q t,
+      (s.cells q t ∨
+        (∃ c, s.vals a (.addr c) ∧ cellCover p c q ≠ .none ∧ v t) ∨
+        ((s.vals a .unknown ∨ s.vals a .nil) ∧ v t)) →
+      (s'.cells q t ∨
+        (∃ c, s'.vals a (.addr c) ∧ cellCover p c q ≠ .none ∧ v' t) ∨
+        ((s'.vals a .unknown ∨ s'.vals a .nil) ∧ v' t)) := by
+    intro q t hq
+    rcases hq with hq | ⟨c, hc, hcover, hvt⟩ | ⟨hu, hvt⟩
+    · exact Or.inl (h.2.1 q t hq)
+    · exact Or.inr (Or.inl ⟨c, h.1 a _ hc, hcover, hv t hvt⟩)
+    · refine Or.inr (Or.inr ⟨?_, hv t hvt⟩)
+      rcases hu with hu | hu
+      · exact Or.inl (h.1 a _ hu)
+      · exact Or.inr (h.1 a _ hu)
+  have hvals : (storeTokens p s a v).vals = s.vals ∧
+      (storeTokens p s' a v').vals = s'.vals ∧
+      (storeTokens p s a v).prov = s.prov ∧
+      (storeTokens p s' a v').prov = s'.prov ∧
+      (storeTokens p s a v).ctx = s.ctx ∧
+      (storeTokens p s' a v').ctx = s'.ctx ∧
+      (storeTokens p s a v).defs = s.defs ∧
+      (storeTokens p s' a v').defs = s'.defs := by
+    unfold storeTokens
+    match strongStore p a with
+    | none => exact ⟨rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩
+    | some c => exact ⟨rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩
+  refine ⟨?_, ?_, ?_, ?_, ?_⟩
+  · intro y t ht
+    rw [hvals.1] at ht
+    rw [hvals.2.1]
+    exact h.1 y t ht
+  · intro q t hq
+    unfold storeTokens at hq ⊢
+    simp only [] at hq ⊢
+    match hstrong : strongStore p a with
+    | none =>
+      simp only [hstrong] at hq ⊢
+      exact hweak q t hq
+    | some c =>
+      simp only [hstrong] at hq ⊢
+      by_cases hq' : q = c
+      · rw [hq'] at hq ⊢
+        by_cases hexact' : ∀ t, s'.vals a t ↔ t = .addr c
+        · rw [if_pos ⟨rfl, hexact'⟩]
+          by_cases hexact : ∀ t, s.vals a t ↔ t = .addr c
+          · rw [if_pos ⟨rfl, hexact⟩] at hq
+            exact hv t hq
+          · -- The address holds its cell's token in the closed smaller
+            -- state, and only that token in the larger, so it holds
+            -- that token alone in the smaller too.
+            exfalso
+            apply hexact
+            obtain ⟨r, path, known, hplace, hroot, rfl⟩ :=
+              strongStore_place hstrong
+            have haddr := place_addr_token hs hplace hroot
+            intro t
+            constructor
+            · intro ht
+              exact (hexact' t).1 (h.1 a t ht)
+            · intro ht
+              rw [ht]
+              exact haddr
+        · rw [if_neg (fun hc => hexact' hc.2)]
+          by_cases hexact : ∀ t, s.vals a t ↔ t = .addr c
+          · rw [if_pos ⟨rfl, hexact⟩] at hq
+            refine Or.inr (Or.inl ⟨c, ?_, cellCover_self p c, hv t hq⟩)
+            exact h.1 a _ ((hexact (.addr c)).2 rfl)
+          · rw [if_neg (fun hc => hexact hc.2)] at hq
+            exact hweak c t hq
+      · simp only [hq', false_and, if_false] at hq ⊢
+        exact hweak q t hq
+  · intro o q ho
+    rw [hvals.2.2.1] at ho
+    rw [hvals.2.2.2.1]
+    exact h.2.2.1 o q ho
+  · intro y k hk
+    rw [hvals.2.2.2.2.1] at hk
+    rw [hvals.2.2.2.2.2.1]
+    exact h.2.2.2.1 y k hk
+  · intro y hy
+    rw [hvals.2.2.2.2.2.2.1] at hy
+    rw [hvals.2.2.2.2.2.2.2]
+    exact h.2.2.2.2 y hy
+
+/-- The provenances a call derives are monotone in the state it is
+made from. -/
+theorem dropProvs_mono {ps ps' : ProvSet} (h : ∀ q, ps q → ps' q) :
+    ∀ q, dropProvs ps q → dropProvs ps' q := by
+  intro q hq
+  unfold dropProvs at hq ⊢
+  rcases hq with ⟨rfl, hq⟩ | ⟨rfl, hq⟩ | ⟨rfl, hq⟩
+  · refine Or.inl ⟨rfl, ?_⟩
+    rcases hq with hq | hq
+    · exact Or.inl (h _ hq)
+    · exact Or.inr (h _ hq)
+  · refine Or.inr (Or.inl ⟨rfl, ?_⟩)
+    rcases hq with hq | hq | hq | hq | hq
+    · exact Or.inl (h _ hq)
+    · exact Or.inr (Or.inl (h _ hq))
+    · exact Or.inr (Or.inr (Or.inl (h _ hq)))
+    · exact Or.inr (Or.inr (Or.inr (Or.inl (h _ hq))))
+    · exact Or.inr (Or.inr (Or.inr (Or.inr (h _ hq))))
+  · exact Or.inr (Or.inr ⟨rfl, h _ hq⟩)
+
+theorem setCtxProvs_mono {src : Provenance} {ctx : CtxVal}
+    {ps ps' : ProvSet} (h : ∀ q, ps q → ps' q) :
+    ∀ q, setCtxProvs src ctx ps q → setCtxProvs src ctx ps' q := by
+  intro q hq
+  unfold setCtxProvs at hq ⊢
+  obtain ⟨⟨r, hr⟩, hq⟩ := hq
+  refine ⟨⟨r, h r hr⟩, ?_⟩
+  rcases hq with hq | hq | ⟨rfl, hq⟩
+  · exact Or.inl hq
+  · exact Or.inr (Or.inl hq)
+  · exact Or.inr (Or.inr ⟨rfl, h _ hq⟩)
+
+theorem derivedProvs_mono {e : Entry} {ctx : CtxVal}
+    {ps ps' : ProvSet} (h : ∀ q, ps q → ps' q) :
+    ∀ q, derivedProvs e ctx ps q → derivedProvs e ctx ps' q := by
+  intro q hq
+  unfold derivedProvs at hq ⊢
+  match he : e.effect with
+  | .copiesSlot => simp only [he] at hq ⊢; exact h q hq
+  | .dropsSlot => simp only [he] at hq ⊢; exact dropProvs_mono h q hq
+  | .setsSlot false =>
+    simp only [he] at hq ⊢; exact setCtxProvs_mono h q hq
+  | .setsSlot true => simp only [he] at hq; cases hq
+  | .emptySlot => simp only [he] at hq ⊢; exact hq
+  | .fromGlobal => simp only [he] at hq ⊢; exact hq
+  | .returnsStored => simp only [he] at hq ⊢; exact hq
+  | .writes => simp only [he] at hq; cases hq
+  | .logsDirectly => simp only [he] at hq; cases hq
+  | .returnsSelf => simp only [he] at hq; cases hq
+  | .returnsNil => simp only [he] at hq; cases hq
+  | .updatesInPlace => simp only [he] at hq; cases hq
+  | .unrelated => simp only [he] at hq; cases hq
+
+/-- The provenance write of an in-place call is monotone, where the
+receiver holds a token in the smaller state and what the strong
+update replaces it with is monotone and within what was there joined
+with what the weak write joins. -/
+theorem provWrite_mono {p : Prog} {s s' : AState} {r : Nat}
+    {F : ProvSet → ProvSet} {joined : ProvSet}
+    (h : s.le s') (htok : ∃ t, s.vals r t)
+    (hFmono : ∀ ps ps', (∀ q, ps q → ps' q) →
+      ∀ q, F ps q → F ps' q)
+    (hFsub : ∀ ps q, F ps q → ps q ∨ joined q) :
+    ∀ o q,
+      (if strongProvObject p r o ∧ ∀ t, s.vals r t ↔ t = .obj o then
+        F (s.prov o) q
+       else s.prov o q ∨
+        ((s.vals r (.obj o) ∨
+            ∃ o', s.vals r (.obj o') ∧ mayAlias p o' o = true) ∧
+          joined q)) →
+      (if strongProvObject p r o ∧ ∀ t, s'.vals r t ↔ t = .obj o then
+        F (s'.prov o) q
+       else s'.prov o q ∨
+        ((s'.vals r (.obj o) ∨
+            ∃ o', s'.vals r (.obj o') ∧ mayAlias p o' o = true) ∧
+          joined q)) := by
+  intro o q hq
+  by_cases hstrong' :
+      strongProvObject p r o ∧ ∀ t, s'.vals r t ↔ t = .obj o
+  · rw [if_pos hstrong']
+    by_cases hstrong :
+        strongProvObject p r o ∧ ∀ t, s.vals r t ↔ t = .obj o
+    · rw [if_pos hstrong] at hq
+      exact hFmono _ _ (h.2.2.1 o) q hq
+    · exfalso
+      apply hstrong
+      refine ⟨hstrong'.1, fun t => ⟨fun ht => ?_, fun ht => ?_⟩⟩
+      · exact (hstrong'.2 t).1 (h.1 r t ht)
+      · obtain ⟨t₀, ht₀⟩ := htok
+        have : t₀ = .obj o := (hstrong'.2 t₀).1 (h.1 r t₀ ht₀)
+        rw [ht, ← this]
+        exact ht₀
+  · rw [if_neg hstrong']
+    by_cases hstrong :
+        strongProvObject p r o ∧ ∀ t, s.vals r t ↔ t = .obj o
+    · rw [if_pos hstrong] at hq
+      rcases hFsub _ q hq with hq | hq
+      · exact Or.inl (h.2.2.1 o q hq)
+      · refine Or.inr ⟨Or.inl ?_, hq⟩
+        exact h.1 r _ ((hstrong.2 (.obj o)).2 rfl)
+    · rw [if_neg hstrong] at hq
+      rcases hq with hq | ⟨hwritten, hjoined⟩
+      · exact Or.inl (h.2.2.1 o q hq)
+      · refine Or.inr ⟨?_, hjoined⟩
+        rcases hwritten with hw | ⟨o', hw, halias⟩
+        · exact Or.inl (h.1 r _ hw)
+        · exact Or.inr ⟨o', h.1 r _ hw, halias⟩
+
+
+/-- What a strong `Ctx` update replaces provenance with is within what
+was there joined with what the weak write joins: the source and
+`fresh` are the weak write's, and `stored` was there. -/
+theorem setCtxProvs_sub {src : Provenance} {ctx : CtxVal}
+    {ps : ProvSet} {q : Provenance} :
+    setCtxProvs src ctx ps q → ps q ∨ addCtxProvs src ctx q := by
+  intro hq
+  obtain ⟨-, hq | hq | ⟨rfl, hq⟩⟩ := hq
+  · exact Or.inr (Or.inl hq)
+  · exact Or.inr (Or.inr hq)
+  · exact Or.inl hq
+
+/-- The provenance write of `Event.Discard` is monotone where the
+receiver holds a token in the smaller state: the strong update
+replaces provenance with `disabled` alone, which the weak write joins
+into every object the receiver may hold and their aliases. -/
+theorem returnsNilWrite_mono {p : Prog} {s s' : AState} {r : Nat}
+    (h : s.le s') (htok : ∃ t, s.vals r t) :
+    ∀ o q,
+      (if strongProvObject p r o ∧ (∀ t, s.vals r t ↔ t = .obj o) then
+        q = .disabled ∧ (∃ t, s.vals r t)
+       else s.prov o q ∨
+        ((s.vals r (.obj o) ∨
+            ∃ o', s.vals r (.obj o') ∧ mayAlias p o' o = true) ∧
+          q = .disabled)) →
+      (if strongProvObject p r o ∧ (∀ t, s'.vals r t ↔ t = .obj o) then
+        q = .disabled ∧ (∃ t, s'.vals r t)
+       else s'.prov o q ∨
+        ((s'.vals r (.obj o) ∨
+            ∃ o', s'.vals r (.obj o') ∧ mayAlias p o' o = true) ∧
+          q = .disabled)) := by
+  intro o q hq
+  by_cases hstrong' :
+      strongProvObject p r o ∧ ∀ t, s'.vals r t ↔ t = .obj o
+  · rw [if_pos hstrong']
+    by_cases hstrong :
+        strongProvObject p r o ∧ ∀ t, s.vals r t ↔ t = .obj o
+    · rw [if_pos hstrong] at hq
+      obtain ⟨t₀, ht₀⟩ := htok
+      exact ⟨hq.1, t₀, h.1 r t₀ ht₀⟩
+    · rw [if_neg hstrong] at hq
+      rcases hq with hq | ⟨-, rfl⟩
+      · -- Provenance already there, and the strong update in the
+        -- larger state: the receiver holds the one object there, and
+        -- a token in the smaller, so it holds that object alone in
+        -- the smaller too, and the update was strong there.
+        exfalso
+        apply hstrong
+        refine ⟨hstrong'.1, fun t => ⟨fun ht => ?_, fun ht => ?_⟩⟩
+        · exact (hstrong'.2 t).1 (h.1 r t ht)
+        · obtain ⟨t₀, ht₀⟩ := htok
+          have ht₀' : t₀ = .obj o := (hstrong'.2 t₀).1 (h.1 r t₀ ht₀)
+          rw [ht, ← ht₀']
+          exact ht₀
+      · obtain ⟨t₀, ht₀⟩ := htok
+        exact ⟨rfl, t₀, h.1 r t₀ ht₀⟩
+  · rw [if_neg hstrong']
+    by_cases hstrong :
+        strongProvObject p r o ∧ ∀ t, s.vals r t ↔ t = .obj o
+    · rw [if_pos hstrong] at hq
+      refine Or.inr ⟨Or.inl ?_, hq.1⟩
+      exact h.1 r _ ((hstrong.2 (.obj o)).2 rfl)
+    · rw [if_neg hstrong] at hq
+      rcases hq with hq | ⟨hwritten, hq⟩
+      · exact Or.inl (h.2.2.1 o q hq)
+      · refine Or.inr ⟨?_, hq⟩
+        rcases hwritten with hw | ⟨o', hw, halias⟩
+        · exact Or.inl (h.1 r _ hw)
+        · exact Or.inr ⟨o', h.1 r _ hw, halias⟩
+
+/-- A call transfer is monotone where its receiver, when it has one,
+holds a token in the smaller state. -/
+theorem callTransfer_mono {p : Prog} {s s' : AState} {x : Nat}
+    {e : Entry} {recv : Option Nat} {ctx : CtxVal} (h : s.le s')
+    (htok : ∀ r, recv = some r → ∃ t, s.vals r t) :
+    (callTransfer p s x e recv ctx).le
+      (callTransfer p s' x e recv ctx) := by
+  cases recv with
+  | none =>
+    cases hrecvTy : e.recv with
+    | none =>
+      unfold callTransfer
+      simp only [hrecvTy]
+      by_cases hmakes : makesObject e
+      · simp only [hmakes, if_true]
+        exact AState.setVal_mono
+          (AState.joinProv_mono h (fun q hq => hq)) (fun t ht => ht)
+      · simp only [hmakes, Bool.false_eq_true, if_false]
+        by_cases hresult : e.result = .none
+        · simp only [hresult, if_true]
+          exact AState.setVal_mono h (fun t ht => ht)
+        · simp only [hresult, if_false]
+          exact AState.setVal_mono h (fun t ht => ht)
+    | event =>
+      unfold callTransfer
+      simp only [hrecvTy]
+      exact AState.setVal_mono (havoc_mono h) (fun t ht => ht)
+    | logger =>
+      unfold callTransfer
+      simp only [hrecvTy]
+      exact AState.setVal_mono (havoc_mono h) (fun t ht => ht)
+    | context =>
+      unfold callTransfer
+      simp only [hrecvTy]
+      exact AState.setVal_mono (havoc_mono h) (fun t ht => ht)
+  | some r =>
+    have htokr : ∃ t, s.vals r t := htok r rfl
+    -- The object-making effects share their transfer.
+    have hmakes :
+        ((s.joinProv (.site x) (fun q =>
+          (∃ o, s.vals r (.obj o) ∧ derivedProvs e ctx (s.prov o) q) ∨
+          (s.vals r .unknown ∧
+            derivedProvs e ctx (ProvSet.single .unknown) q) ∨
+          ((s.vals r .nil ∨ ∃ c, s.vals r (.addr c)) ∧
+            e.result ≠ .event ∧ q = .unknown))).setVal x (fun t =>
+          ((∃ o, s.vals r (.obj o)) ∨ s.vals r .unknown ∨
+            ((s.vals r .nil ∨ ∃ c, s.vals r (.addr c)) ∧
+              e.result ≠ .event)) ∧ t = .obj (.site x) ∨
+          (s.vals r .nil ∧ e.result = .event ∧ t = .nil) ∨
+          ((∃ c, s.vals r (.addr c)) ∧ t = .unknown))).le
+        ((s'.joinProv (.site x) (fun q =>
+          (∃ o, s'.vals r (.obj o) ∧ derivedProvs e ctx (s'.prov o) q) ∨
+          (s'.vals r .unknown ∧
+            derivedProvs e ctx (ProvSet.single .unknown) q) ∨
+          ((s'.vals r .nil ∨ ∃ c, s'.vals r (.addr c)) ∧
+            e.result ≠ .event ∧ q = .unknown))).setVal x (fun t =>
+          ((∃ o, s'.vals r (.obj o)) ∨ s'.vals r .unknown ∨
+            ((s'.vals r .nil ∨ ∃ c, s'.vals r (.addr c)) ∧
+              e.result ≠ .event)) ∧ t = .obj (.site x) ∨
+          (s'.vals r .nil ∧ e.result = .event ∧ t = .nil) ∨
+          ((∃ c, s'.vals r (.addr c)) ∧ t = .unknown))) := by
+      refine AState.setVal_mono (AState.joinProv_mono h ?_) ?_
+      · intro q hq
+        rcases hq with ⟨o, ho, hq⟩ | ⟨hu, hq⟩ | ⟨hnil, hresult, rfl⟩
+        · exact Or.inl ⟨o, h.1 r _ ho,
+            derivedProvs_mono (h.2.2.1 o) q hq⟩
+        · exact Or.inr (Or.inl ⟨h.1 r _ hu, hq⟩)
+        · refine Or.inr (Or.inr ⟨?_, hresult, rfl⟩)
+          rcases hnil with hnil | ⟨c, hc⟩
+          · exact Or.inl (h.1 r _ hnil)
+          · exact Or.inr ⟨c, h.1 r _ hc⟩
+      · intro t ht
+        rcases ht with ⟨ht, rfl⟩ | ⟨hnil, hresult, rfl⟩ | ⟨⟨c, hc⟩, rfl⟩
+        · refine Or.inl ⟨?_, rfl⟩
+          rcases ht with ⟨o, ho⟩ | hu | ⟨hnil, hresult⟩
+          · exact Or.inl ⟨o, h.1 r _ ho⟩
+          · exact Or.inr (Or.inl (h.1 r _ hu))
+          · refine Or.inr (Or.inr ⟨?_, hresult⟩)
+            rcases hnil with hnil | ⟨c, hc⟩
+            · exact Or.inl (h.1 r _ hnil)
+            · exact Or.inr ⟨c, h.1 r _ hc⟩
+        · exact Or.inr (Or.inl ⟨h.1 r _ hnil, hresult, rfl⟩)
+        · exact Or.inr (Or.inr ⟨⟨c, h.1 r _ hc⟩, rfl⟩)
+    cases heffect : e.effect with
+    | writes =>
+      unfold callTransfer
+      simp only [heffect]
+      exact AState.setVal_mono h (fun t ht => ht)
+    | logsDirectly =>
+      unfold callTransfer
+      simp only [heffect]
+      exact AState.setVal_mono h (fun t ht => ht)
+    | returnsSelf =>
+      unfold callTransfer
+      simp only [heffect]
+      exact AState.setVal_mono h (h.1 r)
+    | copiesSlot =>
+      unfold callTransfer
+      simp only [heffect]
+      exact hmakes
+    | setsSlot b =>
+      cases b with
+      | true =>
+        unfold callTransfer
+        simp only [heffect]
+        refine AState.setVal_mono ?_ (h.1 r)
+        refine ⟨h.1, h.2.1, ?_, h.2.2.2.1, h.2.2.2.2⟩
+        exact provWrite_mono h htokr
+          (fun ps ps' hps => setCtxProvs_mono hps)
+          (fun ps q hq => setCtxProvs_sub hq)
+      | false =>
+        unfold callTransfer
+        simp only [heffect]
+        exact hmakes
+    | dropsSlot =>
+      unfold callTransfer
+      simp only [heffect]
+      exact hmakes
+    | returnsStored =>
+      unfold callTransfer
+      simp only [heffect]
+      exact hmakes
+    | emptySlot =>
+      unfold callTransfer
+      simp only [heffect]
+      exact hmakes
+    | fromGlobal =>
+      unfold callTransfer
+      simp only [heffect]
+      exact hmakes
+    | returnsNil =>
+      unfold callTransfer
+      simp only [heffect]
+      refine AState.setVal_mono ?_
+        (fun t ht => ⟨⟨ht.1.choose, h.1 r _ ht.1.choose_spec⟩, ht.2⟩)
+      refine ⟨h.1, h.2.1, ?_, h.2.2.2.1, h.2.2.2.2⟩
+      exact returnsNilWrite_mono h htokr
+    | updatesInPlace =>
+      unfold callTransfer
+      simp only [heffect]
+      refine AState.setVal_mono ?_ (fun t ht => ht)
+      refine ⟨h.1, h.2.1, ?_, h.2.2.2.1, h.2.2.2.2⟩
+      intro o q hq
+      rcases hq with hq | ⟨hwritten, rfl⟩
+      · exact Or.inl (h.2.2.1 o q hq)
+      · refine Or.inr ⟨?_, rfl⟩
+        rcases hwritten with hw | ⟨o', hw, halias⟩
+        · exact Or.inl (h.1 r _ hw)
+        · exact Or.inr ⟨o', h.1 r _ hw, halias⟩
+    | unrelated =>
+      unfold callTransfer
+      simp only [heffect]
+      by_cases hresult : e.result = .none
+      · simp only [hresult, if_true]
+        exact AState.setVal_mono h (fun t ht => ht)
+      · simp only [hresult, if_false]
+        exact AState.setVal_mono h
+          (fun t ht => ⟨⟨ht.1.choose, h.1 r _ ht.1.choose_spec⟩, ht.2⟩)
+
+/-- A transfer is monotone from a closed state where a call's
+receiver holds a token there. -/
+theorem transfer_mono {p : Prog} {s s' : AState} {x : Nat}
+    (hs : Closed p s) (h : s.le s')
+    (htok : ∀ ei r fresh, p.ops[x]? = some (.call ei (some r) fresh) →
+      ∃ t, s.vals r t) :
+    (transfer p s x).le (transfer p s' x) := by
+  -- The forms that only define their id share their transfer.
+  have hdefs : ({ s with defs := fun y => s.defs y ∨ y = x } : AState).le
+      ({ s' with defs := fun y => s'.defs y ∨ y = x } : AState) := by
+    refine ⟨h.1, h.2.1, h.2.2.1, h.2.2.2.1, ?_⟩
+    intro y hy
+    rcases hy with hy | rfl
+    · exact Or.inl (h.2.2.2.2 y hy)
+    · exact Or.inr rfl
+  cases hop : p.ops[x]? with
+  | none =>
+    unfold transfer
+    simp only [hop]
+    exact h
+  | some op =>
+    cases op with
+    | unknown =>
+      unfold transfer
+      simp only [hop]
+      exact AState.setCtx_mono
+        (AState.setVal_mono (havoc_mono h) (fun t ht => ht))
+        (fun k hk => hk)
+    | nilConst =>
+      unfold transfer
+      simp only [hop]
+      exact AState.setVal_mono h (fun t ht => ht)
+    | call ei recv fresh =>
+      unfold transfer
+      simp only [hop]
+      cases hcat : catalog[ei]? with
+      | some e =>
+        simp only [hcat]
+        exact callTransfer_mono h
+          (fun r hr => htok ei r fresh (by rw [hop, hr]))
+      | none =>
+        simp only [hcat]
+        exact AState.setVal_mono (havoc_mono h) (fun t ht => ht)
+    | phi edges =>
+      unfold transfer
+      simp only [hop]
+      exact hdefs
+    | litParam args =>
+      unfold transfer
+      simp only [hop]
+      exact hdefs
+    | litCall param arg =>
+      unfold transfer
+      simp only [hop]
+      refine ⟨?_, h.2.1, h.2.2.1, ?_, ?_⟩
+      · intro y t ht
+        by_cases hy : y = param
+        · simp only [hy, if_true] at ht ⊢
+          exact h.1 arg t ht
+        · simp only [hy, if_false] at ht ⊢
+          exact (AState.setVal_mono h (h.1 arg)).1 y t ht
+      · intro y k hk
+        by_cases hy : y = param
+        · simp only [hy, if_true] at hk ⊢
+          exact h.2.2.2.1 arg k hk
+        · simp only [hy, if_false] at hk ⊢
+          exact h.2.2.2.1 y k hk
+      · intro y hy
+        rcases hy with hy | rfl | rfl
+        · exact Or.inl (h.2.2.2.2 y hy)
+        · exact Or.inr (Or.inl rfl)
+        · exact Or.inr (Or.inr rfl)
+    | root known =>
+      cases known with
+      | true =>
+        unfold transfer
+        simp only [hop]
+        refine AState.setVal_mono ⟨h.1, ?_, h.2.2.1, h.2.2.2.1,
+          h.2.2.2.2⟩ (fun t ht => ht)
+        intro c t hc
+        rcases hc with hc | hc
+        · exact Or.inl (h.2.1 c t hc)
+        · exact Or.inr hc
+      | false =>
+        unfold transfer
+        simp only [hop]
+        exact hdefs
+    | fieldAddr base k =>
+      unfold transfer
+      simp only [hop]
+      exact hdefs
+    | indexAddr base ix =>
+      unfold transfer
+      simp only [hop]
+      exact hdefs
+    | store a v =>
+      unfold transfer
+      simp only [hop]
+      have hstore := storeTokens_mono (a := a) hs h (h.1 v)
+      refine ⟨hstore.1, hstore.2.1, hstore.2.2.1, hstore.2.2.2.1, ?_⟩
+      intro y hy
+      rcases hy with hy | rfl
+      · exact Or.inl (h.2.2.2.2 y hy)
+      · exact Or.inr rfl
+    | load a =>
+      unfold transfer
+      simp only [hop]
+      exact AState.setCtx_mono
+        (AState.setVal_mono h (loadTokens_mono h (h.1 a)))
+        (fun k hk => hk)
+    | mkClosure entry =>
+      unfold transfer
+      simp only [hop]
+      exact AState.setVal_mono h (fun t ht => ht)
+    | callFn entry =>
+      unfold transfer
+      simp only [hop]
+      exact hdefs
+    | deferFn entry =>
+      unfold transfer
+      simp only [hop]
+      exact hdefs
+
+/-- The values an edge into a block carries are monotone: a Phi holds
+its edge's value, or nothing, in both states. -/
+theorem enterVals_mono {α : Type} {phis : List Nat}
+    {edgeOf : Nat → Option Nat}
+    {g g' base base' : Nat → α → Prop} (hg : ∀ c t, g c t → g' c t)
+    (hb : ∀ y t, base y t → base' y t) :
+    ∀ y t, (if y ∈ phis then
+        (match edgeOf y with | some c => g c t | none => False)
+        else base y t) →
+      (if y ∈ phis then
+        (match edgeOf y with | some c => g' c t | none => False)
+        else base' y t) := by
+  intro y t ht
+  by_cases hy : y ∈ phis
+  · rw [if_pos hy] at ht ⊢
+    cases hedge : edgeOf y with
+    | some c =>
+      simp only [hedge] at ht ⊢
+      exact hg c t ht
+    | none =>
+      simp only [hedge] at ht
+  · rw [if_neg hy] at ht ⊢
+    exact hb y t ht
+
+/-- Entering a block is monotone. -/
+theorem enterBlock_mono {p : Prog} {q b : Nat} {s s' : AState}
+    (h : s.le s') : (enterBlock p q b s).le (enterBlock p q b s') := by
+  cases hblk : p.blocks[b]? with
+  | none =>
+    unfold enterBlock
+    simp only [hblk]
+    exact AState.le_refl _
+  | some blk =>
+    unfold enterBlock
+    simp only [hblk]
+    refine ⟨?_, h.2.1, h.2.2.1, ?_, ?_⟩
+    · exact enterVals_mono (fun c t ht => h.1 c t ht) h.1
+    · exact enterVals_mono (fun c k hk => h.2.2.2.1 c k hk) h.2.2.2.1
+    · intro y hy
+      simp only [] at hy ⊢
+      exact enterVals_mono (phis := blk.phis)
+        (edgeOf := fun φ => match p.ops[φ]? with
+          | some (.phi edges) => edges[blk.preds.idxOf q]?
+          | _ => none)
+        (g := fun c _ => s.defs c) (g' := fun c _ => s'.defs c)
+        (base := fun y _ => s.defs y) (base' := fun y _ => s'.defs y)
+        (fun c _ hc => h.2.2.2.2 c hc)
+        (fun y _ hy => h.2.2.2.2 y hy) y () hy
+
+/-- The join of a list of states is monotone in the states. -/
+theorem AState.joinList_mono {X X' : Point → AState}
+    (hX : ∀ pt, (X pt).le (X' pt)) {pts : List Point} :
+    (joinList (pts.map X)).le (joinList (pts.map X')) :=
+  joinList_le fun a ha => by
+    obtain ⟨pt, hpt, rfl⟩ := List.mem_map.mp ha
+    exact le_trans (hX pt)
+      (le_joinList_of_mem (List.mem_map.mpr ⟨pt, hpt, rfl⟩))
+
+/-- The join of block exits is monotone in the states. -/
+theorem exitsJoin_mono {p : Prog} {X X' : Point → AState}
+    (hX : ∀ pt, (X pt).le (X' pt)) (bs : List Nat) :
+    (exitsJoin p X bs).le (exitsJoin p X' bs) := by
+  unfold exitsJoin
+  exact AState.joinList_le fun a ha => by
+    obtain ⟨b, hb, rfl⟩ := List.mem_map.mp ha
+    exact AState.le_trans (hX _)
+      (AState.le_joinList_of_mem (List.mem_map.mpr ⟨b, hb, rfl⟩))
+
+/-- A closure body's entry state is monotone in the states. -/
+theorem closureEntryState_mono {p : Prog} {X X' : Point → AState}
+    (hX : ∀ pt, (X pt).le (X' pt)) (e : Nat) :
+    (closureEntryState p X e).le (closureEntryState p X' e) := by
+  unfold closureEntryState
+  refine AState.join_mono (AState.join_mono ?_ ?_) ?_
+  · exact AState.joinList_mono hX
+  · by_cases hempty :
+        (pointsOf p fun op => op == .deferFn e).isEmpty
+    · simp only [hempty, if_true]
+      exact AState.le_refl _
+    · simp only [hempty, Bool.false_eq_true, if_false]
+      exact AState.join_mono (exitsJoin_mono hX _) (exitsJoin_mono hX _)
+  · by_cases hesc : p.escaping e
+    · simp only [hesc, if_true]
+      exact AState.joinList_mono hX
+    · simp only [hesc, Bool.false_eq_true, if_false]
+      exact AState.le_refl _
+
+/-- The escaping bodies' writes are monotone in the states. -/
+theorem escapingWrites_mono {p : Prog} {X X' : Point → AState}
+    (hX : ∀ pt, (X pt).le (X' pt)) :
+    (escapingWrites p X).le (escapingWrites p X') := by
+  unfold escapingWrites
+  exact exitsJoin_mono hX _
+
+/-! ## The concretization relation
+
+A concrete identity is related to the abstract objects that may be
+it: a relation, not a function, because two pointer parameters that
+hold one instance are two unknown objects, and a value of unknown
+origin may be an object a known site made. The relation is extended
+at an allocation, where the identity is unused, by replacing what it
+was related to; nothing mentioned is related to the old object then.
+
+The relation between a run state and an abstract state is in parts,
+because a frame's return takes its values from the call and its heap
+and cells from the body: what each defined value may hold, what each
+mentioned cell may hold, and the provenance of each mentioned object.
+A cell or object no value, cell, frame or deferred body mentions is
+not spoken of: an unseen call may change it, and nothing reads it
+until a value mentions it again, which is a transfer that joins
+`unknown` or the value's own token.
+
+The provenance part is stated with the prices the transfers ask. A
+disabled object needs no provenance: it logs nothing whatever its
+slot holds, and a strong `Ctx` update drops `disabled` from the
+abstract state while the concrete object keeps it. An object whose
+abstract provenance joins `unknown` needs none either: an unseen call
+may have left it in any state. And `stored` may be concrete where the
+abstract state does not hold it: a `Ctx` call that returns a copy
+keeps the receiver's `stored`, which an `unknown` receiver may have
+had without the abstract state saying so. None of the three can make
+a silent terminator log without the context: must-context excludes
+`unknown`, and a `stored` context is a context. -/
+
+/-- The provenances a concrete context state is: its sources, `fresh`
+when its slot is fresh, `disabled` alone when it is disabled with no
+source and no fresh context, and `none` alone when it has none of
+those. Never empty. -/
+def concProvs (pr : CProv) : ProvSet := fun q =>
+  (q = .event ∧ pr.src.event = true) ∨
+  (q = .context ∧ pr.src.context = true) ∨
+  (q = .stored ∧ pr.src.stored = true) ∨
+  (q = .fresh ∧ pr.fresh = true) ∨
+  (q = .disabled ∧ pr.disabled = true ∧ pr.src = Sources.empty ∧
+    pr.fresh = false) ∨
+  (q = .none ∧ pr.src = Sources.empty ∧ pr.fresh = false ∧
+    pr.disabled = false)
+
+/-- A concrete context state has a provenance. -/
+theorem concProvs_nonempty (pr : CProv) : ∃ q, concProvs pr q := by
+  by_cases he : pr.src.event = true
+  · exact ⟨.event, Or.inl ⟨rfl, he⟩⟩
+  by_cases hc : pr.src.context = true
+  · exact ⟨.context, Or.inr (Or.inl ⟨rfl, hc⟩)⟩
+  by_cases hs : pr.src.stored = true
+  · exact ⟨.stored, Or.inr (Or.inr (Or.inl ⟨rfl, hs⟩))⟩
+  have hsrc : pr.src = Sources.empty := by
+    cases hsrc : pr.src with
+    | mk e c st =>
+      simp only [hsrc, Sources.empty, Bool.not_eq_true] at he hc hs ⊢
+      rw [he, hc, hs]
+  by_cases hf : pr.fresh = true
+  · exact ⟨.fresh, Or.inr (Or.inr (Or.inr (Or.inl ⟨rfl, hf⟩)))⟩
+  by_cases hd : pr.disabled = true
+  · exact ⟨.disabled, Or.inr (Or.inr (Or.inr (Or.inr
+      (Or.inl ⟨rfl, hd, hsrc, by simp [hf]⟩))))⟩
+  · exact ⟨.none, Or.inr (Or.inr (Or.inr (Or.inr
+      (Or.inr ⟨rfl, hsrc, by simp [hf], by simp [hd]⟩))))⟩
+
+/-- A concrete path and an abstract path name one cell: fields are
+fields, a constant element is that element, an element at a parameter
+index is the element that index has in the run, and a summary element
+is any element. -/
+inductive PathCorr (iv : Nat → Nat) : List CSel → List Sel → Prop where
+  | nil : PathCorr iv [] []
+  | fld {k : Nat} {path : List CSel} {path' : List Sel} :
+      PathCorr iv path path' → PathCorr iv (.f k :: path) (.fld k :: path')
+  | elemConst {k : Nat} {path : List CSel} {path' : List Sel} :
+      PathCorr iv path path' →
+      PathCorr iv (.e k :: path) (.elem (.const k) :: path')
+  | elemOnce {j : Nat} {path : List CSel} {path' : List Sel} :
+      PathCorr iv path path' →
+      PathCorr iv (.e (iv j) :: path) (.elem (.once j) :: path')
+  | elemMany {k : Nat} {path : List CSel} {path' : List Sel} :
+      PathCorr iv path path' →
+      PathCorr iv (.e k :: path) (.elem .many :: path')
+
+/-- A concrete value may hold a token: nil is nil, an object is an
+abstract object it is related to, an address is the address of a cell
+of a related object at a corresponding path, a closure is the object
+of a `mkClosure` of its entry, and any value may hold the unknown
+token, which is what a value the analysis cannot see holds. A context
+value holds no token but the unknown one: freshness through a value
+is the `fresh` flag of the call, not a token. -/
+def ValToken (p : Prog) (R : Nat → AObj → Prop) (iv : Nat → Nat) :
+    CVal → Token → Prop
+  | .nil, .nil => True
+  | .obj o, .obj a => R o a
+  | .addr inst path, .addr c => R inst c.obj ∧ PathCorr iv path c.path
+  | .closure e _ _, .obj (.site x) => p.ops[x]? = some (.mkClosure e)
+  | _, .unknown => True
+  | _, _ => False
+
+/-- An identity is mentioned by a run: a defined value, a written
+cell, a frame or a deferred body holds a value that mentions it. -/
+def Mentioned (s : CState) (o : Nat) : Prop :=
+  (∃ v, s.defs v ∧ Mentions o (s.env v)) ∨
+  (∃ c v, s.cells c = some v ∧ Mentions o v) ∨
+  (∃ f ∈ s.frames, ∃ v, f.defs v ∧ Mentions o (f.env v)) ∨
+  (∃ d ∈ s.defers, ∃ v, d.2.2 v ∧ Mentions o (d.2.1 v))
+
+/-- The concretization relation, in parts: values, cells and
+provenances. The context values and the definedness of the abstract
+state are not spoken of here beyond definedness, which the havoc of
+an unseen call reads. -/
+def Alpha (p : Prog) (R : Nat → AObj → Prop) (s : CState)
+    (a : AState) : Prop :=
+  (∀ v, s.defs v → ∃ t, ValToken p R s.iv (s.env v) t ∧ a.vals v t) ∧
+  (∀ v, s.defs v → a.defs v) ∧
+  (∀ inst path o path', R inst o → PathCorr s.iv path path' →
+    Mentioned s inst →
+    (∀ v, s.cells (inst, path) = some v →
+      ∃ t, ValToken p R s.iv v t ∧ a.cells ⟨o, path'⟩ t) ∧
+    (s.cells (inst, path) = none →
+      a.cells ⟨o, path'⟩ .nil ∨ a.cells ⟨o, path'⟩ .unknown)) ∧
+  (∀ o aobj, R o aobj → Mentioned s o →
+    (∃ q, a.prov aobj q) ∧
+    (∀ pr, s.heap o = some pr → pr.disabled = true ∨
+      a.prov aobj .unknown ∨
+      ∀ q, concProvs pr q → a.prov aobj q ∨ q = .stored) ∧
+    (s.heap o = none → a.prov aobj .unknown))
+
+/-- The relation is monotone in the abstract state. -/
+theorem Alpha.mono {p : Prog} {R : Nat → AObj → Prop} {s : CState}
+    {a a' : AState} (h : Alpha p R s a) (hle : a.le a') :
+    Alpha p R s a' :=
+  ⟨fun v hv => by
+     obtain ⟨t, ht, ha⟩ := h.1 v hv
+     exact ⟨t, ht, hle.1 v t ha⟩,
+   fun v hv => hle.2.2.2.2 v (h.2.1 v hv),
+   fun inst path o path' hR hpath hm =>
+     ⟨fun v hv => by
+        obtain ⟨t, ht, ha⟩ := (h.2.2.1 inst path o path' hR hpath hm).1 v hv
+        exact ⟨t, ht, hle.2.1 _ t ha⟩,
+      fun hv => ((h.2.2.1 inst path o path' hR hpath hm).2 hv).elim
+        (fun ha => Or.inl (hle.2.1 _ _ ha))
+        (fun ha => Or.inr (hle.2.1 _ _ ha))⟩,
+   fun o aobj hR hm =>
+     ⟨by obtain ⟨q, hq⟩ := (h.2.2.2 o aobj hR hm).1
+         exact ⟨q, hle.2.2.1 aobj q hq⟩,
+      fun pr hpr =>
+        ((h.2.2.2 o aobj hR hm).2.1 pr hpr).elim Or.inl
+          (fun hq => hq.elim
+            (fun hu => Or.inr (Or.inl (hle.2.2.1 aobj _ hu)))
+            (fun hsub => Or.inr (Or.inr fun q hq =>
+              (hsub q hq).elim
+                (fun ha => Or.inl (hle.2.2.1 aobj q ha)) Or.inr))),
+      fun hnone =>
+        hle.2.2.1 aobj _ ((h.2.2.2 o aobj hR hm).2.2 hnone)⟩⟩
+
+/-- The relation at a join of abstract states. -/
+theorem Alpha.join_left {p : Prog} {R : Nat → AObj → Prop}
+    {s : CState} {a b : AState} (h : Alpha p R s a) :
+    Alpha p R s (a.join b) :=
+  h.mono (AState.le_join_left a b)
+
+theorem Alpha.join_right {p : Prog} {R : Nat → AObj → Prop}
+    {s : CState} {a b : AState} (h : Alpha p R s b) :
+    Alpha p R s (a.join b) :=
+  h.mono (AState.le_join_right a b)
+
+/-- The relation with its values and definedness from one abstract
+state and its cells and provenances from another, as a frame's return
+takes them. -/
+theorem Alpha.combine {p : Prog} {R : Nat → AObj → Prop} {s : CState}
+    {a b : AState} (ha : Alpha p R s a) (hb : Alpha p R s b) :
+    Alpha p R s { b with vals := a.vals, defs := a.defs } :=
+  ⟨ha.1, ha.2.1, hb.2.2.1, hb.2.2.2⟩
+
+/-- A silent terminator logs fine, where the relation holds: the
+receiver's token is nil, or an object that must have context or is
+`disabled` alone, and the provenance part of the relation says the
+concrete object is disabled or carries a source. -/
+theorem Alpha.loggedFine {p : Prog} {R : Nat → AObj → Prop}
+    {s : CState} {a : AState} {r : Nat} (h : Alpha p R s a)
+    (hr : s.defs r) (hsilent : Silent a r)
+    (hrecv : s.env r = .nil ∨ ∃ o, s.env r = .obj o) :
+    LoggedFine s r := by
+  obtain ⟨t, ht, ha⟩ := h.1 r hr
+  have htok := hsilent t ha
+  cases henv : s.env r with
+  | nil => exact Or.inl henv
+  | obj o =>
+    rw [henv] at ht
+    cases t with
+    | nil => cases ht
+    | addr c => cases ht
+    | unknown => cases htok
+    | obj aobj =>
+      -- `ht` is the relation of the object to its abstract object.
+      have hm : Mentioned s o :=
+        Or.inl ⟨r, hr, by rw [henv]; exact Mentions.obj⟩
+      obtain ⟨-, hprov, hnone⟩ := h.2.2.2 o aobj ht hm
+      cases hheap : s.heap o with
+      | none =>
+        have hu := hnone hheap
+        cases htok with
+        | inl hmust => exact absurd hu hmust.2.2.2.2
+        | inr hdis => exact absurd hu hdis.2.2.2.2.2.2
+      | some pr =>
+        refine Or.inr ⟨o, pr, henv, hheap, ?_⟩
+        rcases hprov pr hheap with hd | hu | hsub
+        · exact Or.inl hd
+        · cases htok with
+          | inl hmust => exact absurd hu hmust.2.2.2.2
+          | inr hdis => exact absurd hu hdis.2.2.2.2.2.2
+        · -- Every concrete provenance is in the abstract state or is
+          -- `stored`; a must-context state and a `disabled`-alone
+          -- state each leave the concrete object disabled or carrying
+          -- a source.
+          by_cases hd : pr.disabled = true
+          · exact Or.inl hd
+          right
+          obtain ⟨q, hq⟩ := concProvs_nonempty pr
+          rcases hsub q hq with hqa | rfl
+          · cases htok with
+            | inl hmust =>
+              -- `q` is in a must-context state, so it is a source.
+              rcases hq with ⟨rfl, hsrc⟩ | ⟨rfl, hsrc⟩ | ⟨rfl, hsrc⟩ |
+                ⟨rfl, -⟩ | ⟨rfl, hd', -⟩ | ⟨rfl, -⟩
+              · simp [Sources.meets, Sources.inter, Sources.all,
+                  Sources.empty, hsrc]
+              · simp [Sources.meets, Sources.inter, Sources.all,
+                  Sources.empty, hsrc]
+              · simp [Sources.meets, Sources.inter, Sources.all,
+                  Sources.empty, hsrc]
+              · exact absurd hqa hmust.2.2.1
+              · exact (hd hd').elim
+              · exact absurd hqa hmust.2.1
+            | inr hdis =>
+              rcases hq with ⟨rfl, hsrc⟩ | ⟨rfl, hsrc⟩ | ⟨rfl, hsrc⟩ |
+                ⟨rfl, -⟩ | ⟨rfl, hd', -⟩ | ⟨rfl, -⟩
+              · exact absurd hqa hdis.2.2.1
+              · exact absurd hqa hdis.2.2.2.1
+              · exact absurd hqa hdis.2.2.2.2.1
+              · exact absurd hqa hdis.2.2.2.2.2.1
+              · exact (hd hd').elim
+              · exact absurd hqa hdis.2.1
+          · -- `q` is `stored`, which is a source.
+            have hsrc : pr.src.stored = true := by
+              rcases hq with ⟨h, -⟩ | ⟨h, -⟩ | ⟨-, hsrc⟩ | ⟨h, -⟩ |
+                ⟨h, -⟩ | ⟨h, -⟩
+              · cases h
+              · cases h
+              · exact hsrc
+              · cases h
+              · cases h
+              · cases h
+            simp [Sources.meets, Sources.inter, Sources.all,
+              Sources.empty, hsrc]
+  | addr inst path =>
+    rw [henv] at ht
+    cases t with
+    | nil => cases ht
+    | obj aobj => cases ht
+    | addr c => cases htok
+    | unknown => cases htok
+  | ctx fresh =>
+    rw [henv] at ht
+    cases t with
+    | nil => cases ht
+    | obj aobj => cases ht
+    | addr c => cases ht
+    | unknown => cases htok
+  | closure e env defs =>
+    -- A terminator's receiver is an event or a Logger, not a closure:
+    -- that is the type discipline `Prog.wf` and preservation keep,
+    -- stated here as the hypothesis it is.
+    rcases hrecv with hrecv' | ⟨o, hrecv'⟩ <;> simp [henv] at hrecv'
+
+/-- The initial state is below the least fixpoint at the entry. -/
+theorem initial_le_abstractStates (p : Prog) :
+    initialState.le (abstractStates p (0, 0)) :=
+  component_le_abstractStates (comp := fun _ => initialState)
+    (fun X _ => AState.le_refl _) (fun X => initial_le_flow p X)
+
+/-- The relation at the entry of a run: a pointer parameter's instance
+is its unknown object, and nothing else is related. Two parameters
+that hold one instance are both related to it. -/
+def initialRel (p : Prog) (s : CState) : Nat → AObj → Prop :=
+  fun inst a => ∃ r, p.ops[r]? = some (.root false) ∧
+    s.env r = .addr inst [] ∧ a = .unknown r (.other 0)
+
+/-- The relation holds at the entry of a run, in the least fixpoint
+state there: a parameter holds the address of its unknown object,
+whose cells hold the unknown token and whose provenance is `unknown`,
+as `initialState` has it. -/
+theorem Alpha.initial {p : Prog} {s : CState} (hs : CInitial p s) :
+    Alpha p (initialRel p s) s (abstractStates p (0, 0)) := by
+  have hclosed := closed_abstractStates p (0, 0)
+  have hinitial := initial_le_abstractStates p
+  refine ⟨?_, ?_, ?_, ?_⟩
+  · intro v hv
+    have hop : p.ops[v]? = some (.root false) := hs.2.2.2.2.2.2 v hv
+    obtain ⟨-, inst, henv⟩ := hs.2.2.2.2.2.1 v hop
+    refine ⟨.addr ⟨.unknown v (.other 0), []⟩, ?_, ?_⟩
+    · rw [henv]
+      exact ⟨⟨v, hop, henv, rfl⟩, PathCorr.nil⟩
+    apply hclosed.1
+    show derivedVals p (abstractStates p (0, 0)) v _
+    unfold derivedVals
+    simp only [hop]
+  · intro v hv
+    have hop : p.ops[v]? = some (.root false) := hs.2.2.2.2.2.2 v hv
+    apply hclosed.2.2.2.2
+    show derivedDefs p (abstractStates p (0, 0)) v
+    unfold derivedDefs
+    simp only [hop]
+  · intro inst path o path' hR _ _
+    obtain ⟨r, -, -, rfl⟩ := hR
+    have hcell : (abstractStates p (0, 0)).cells
+        ⟨.unknown r (.other 0), path'⟩ .unknown :=
+      hinitial.2.1 _ _ ⟨rfl, rfl⟩
+    exact ⟨fun v _ => ⟨.unknown, by cases v <;> trivial, hcell⟩,
+      fun _ => Or.inr hcell⟩
+  · intro o aobj hR _
+    obtain ⟨r, -, -, rfl⟩ := hR
+    have hprov : (abstractStates p (0, 0)).prov
+        (.unknown r (.other 0)) .unknown :=
+      hinitial.2.2.1 _ _ ⟨rfl, rfl⟩
+    exact ⟨⟨.unknown, hprov⟩,
+      fun _ _ => Or.inr (Or.inl hprov), fun _ => hprov⟩
+
+end Abstract
+
+end ZerologLintCtx

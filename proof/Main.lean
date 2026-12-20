@@ -256,6 +256,21 @@ def call (j : Json) : Except String Json := do
       if deferred.contains t then Json.mkObj
         [("silent", toJson (p.silentDeferred t)), ("atPoint", toJson (p.silentAt t)), ("met", toJson ([] : List String))]
       else Json.mkObj [("silent", toJson (p.silentAt t)), ("met", toJson (p.inPlaceMet t))])
+  | "abstract" =>
+    -- the abstract interpretation of #454: whether each terminator
+    -- call is silent in the iterated abstract state at its point
+    -- (AbstractExec.lean). The iteration not settling is an error,
+    -- not a verdict
+    let p ← progOf j
+    let terms ← j.getObjValAs? (List Nat) "terms"
+    match Abstract.abstractStatesExec p with
+    | none => throw "the abstract iteration did not settle"
+    | some (c, X) =>
+      return toJson (terms.map fun t =>
+        match p.pointOf t, p.ops[t]? with
+        | some (b, i), some (.call _ (some r) _) =>
+          Abstract.silentExec c (X (b, i)) r
+        | _, _ => false)
   | "catalog" => return Json.arr (catalog.map entryJson).toArray
   | other => throw s!"unknown fn {other}"
 
