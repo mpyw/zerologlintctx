@@ -338,15 +338,18 @@ def reachTokExec (c : ExecCtx) (s : EState) : List Token :=
 /-- Havoc: `havoc`, over the cells and objects of the program. -/
 def havocExec (c : ExecCtx) (s : EState) : EState :=
   let reach := reachTokExec c s
-  let targetCells := reach.foldl (fun acc t => match t with
-    | .addr cell =>
-      unionSet acc ((c.weakTargets[c.cellIndex cell]?).getD [])
-    | _ => acc) []
+  let targetCells :=
+    if reach.contains .unknown then List.range c.cells.size
+    else reach.foldl (fun acc t => match t with
+      | .addr cell =>
+        unionSet acc ((c.weakTargets[c.cellIndex cell]?).getD [])
+      | _ => acc) []
   let cells := targetCells.foldl (fun acc i =>
     acc.set! i (unionSet ((acc[i]?).getD []) [.unknown])) s.cells
   let prov := s.prov.mapIdx fun i ps =>
-    if ((c.writersOf[i]?).getD []).any
-        (fun j => reach.contains (.obj ((c.objs[j]?).getD (.site 0))))
+    if reach.contains .unknown ||
+        ((c.writersOf[i]?).getD []).any
+          (fun j => reach.contains (.obj ((c.objs[j]?).getD (.site 0))))
     then unionSet ps [.unknown] else ps
   { s with cells, prov }
 
@@ -448,6 +451,7 @@ def callTransferExec (c : ExecCtx) (s : EState) (x : Nat) (e : Entry)
     let rv := s.valsOf r
     -- The objects the receiver may hold, and those they may alias.
     let written : Nat → Bool := fun i =>
+      rv.contains .unknown ||
       ((c.writersOf[i]?).getD []).any
         (fun j => rv.contains (.obj ((c.objs[j]?).getD (.site 0))))
     let writeProv (strong : List Provenance) (joined : List Provenance) :

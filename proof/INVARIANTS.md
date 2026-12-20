@@ -484,7 +484,7 @@ section is the contract the Go prototype is written against.
 | `Abstract.mayAlias`, `Abstract.cellCover` | Two different objects of one type may alias when at least one is an unknown object: two parameters of one type, and a parameter and a known allocation site of its type; two sites never do. A store to a cell covers a may-alias cell at `may`, never `must`, however exact the paths are |
 | `Abstract.Provenance`, `Abstract.MustContext`, `Abstract.DisabledAlone` | The context state of an object: `none`, `event`, `context`, `stored`, `fresh`, `disabled`, `unknown`; must-context is a non-empty subset of `{event, context, stored}` |
 | `Abstract.AState`, `Abstract.AState.join` | What each value and cell may hold, the state of each object, each context value, and which values are defined; the join is pointwise union |
-| `Abstract.transfer`, `Abstract.callTransfer` | One instruction form at a time; a zerolog call by `Entry.effect`. A store weak-writes every cell it may cover — the may-alias cells of the same-type unknown objects and known sites alike, so a store to a known site weak-writes the unknown objects of its type — and strongly updates its own cell only where `Abstract.strongStore` allows it and the address holds that cell alone: a variable that has not escaped and is not captured, or a pointer parameter, whose one instance the store overwrites. A load reads its own cell alone, every writer having weak-written it. An in-place `Ctx` or `Discard` weak-writes the provenance of the receiver's objects and their aliases, replacing it only where `Abstract.strongProvObject` allows it and the receiver must hold that object alone; `Logger.UpdateContext` joins `unknown` the same way. An unseen call havocs what the state can reach and its aliases |
+| `Abstract.transfer`, `Abstract.callTransfer` | One instruction form at a time; a zerolog call by `Entry.effect`. A store weak-writes every cell it may cover — the may-alias cells of the same-type unknown objects and known sites alike, so a store to a known site weak-writes the unknown objects of its type — and strongly updates its own cell only where `Abstract.strongStore` allows it and the address holds that cell alone: a variable that has not escaped and is not captured, or a pointer parameter, whose one instance the store overwrites. A load reads its own cell alone, every writer having weak-written it. An in-place `Ctx` or `Discard` weak-writes the provenance of the receiver's objects and their aliases, replacing it only where `Abstract.strongProvObject` allows it and the receiver must hold that object alone; `Logger.UpdateContext` joins `unknown` the same way. An in-place call on a receiver that may hold the unknown token weak-writes every object, since the unknown token may hold any of them and `Prog` gives it no origin or type where the Go domain's typed unknown origin may-aliases only its type. An unseen call havocs what the state can reach and its aliases, and a reachable unknown token havocs every provenance and cell the same way |
 | `Abstract.flow`, `Abstract.abstractStates` | The flow equations over program points — Phis on the entering edge, a called closure entered from its calls and left after each, a deferred closure entered from the returns, an escaping closure entered from and left to every point — and their least fixpoint, as the intersection of the pre-fixpoints |
 | `Abstract.Silent`, `Abstract.silentAt` | A terminator is silent when every token its receiver may hold is nil, an object that must have context, or an object `disabled` alone |
 | `Abstract.CStep`, `Abstract.CReach` | A concrete semantics beside `Prog` that can alias: object identity and a heap `Event.Ctx` and `Event.Discard` change in place, two pointer parameters that may hold one instance, a call that writes any cell, and a closure that captures the instance of its iteration and may store |
@@ -568,6 +568,17 @@ must-context; the Go side keeps it by the receiver's SSA type,
 `*Event` or `Logger`, fabrication in `CStep` being read as typed by
 the id or cell it fills.
 
+An unseen call writes only what it can reach in the current frame
+(`Abstract.CReachVal`): a defined value, a cell of an instance whose
+address it holds, and a captured root of a closure value it holds.
+A caller frame's local it does not change unless captured or shared
+through such a cell, and a deferred snapshot only through the
+closure value holding it. Without it the statement is false on a
+body that redefines the id a frame holds and then calls unseen
+code, whose havoc in the body's state cannot spoil the frame's
+object; the Go side keeps it by the same reachability an unseen
+call has in Go, where a stack local of another invocation is not
+accessible without a shared reference.
 Two model conditions the proof found are recorded at their
 definitions. `Logger.UpdateContext` changes a Logger's fields, not
 its context, so `CallEffect.updatesInPlaceObj` keeps the object's

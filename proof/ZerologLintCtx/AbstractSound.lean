@@ -472,15 +472,21 @@ theorem havoc_mono {p : Prog} {s s' : AState} (h : s.le s') :
   · intro q t hq
     unfold havoc at hq ⊢
     simp only [] at hq ⊢
-    rcases hq with hq | ⟨⟨c, hc, hcover⟩, rfl⟩
+    rcases hq with hq | ⟨hw, rfl⟩
     · exact Or.inl (h.2.1 q t hq)
-    · exact Or.inr ⟨⟨c, ReachTok_mono h hc, hcover⟩, rfl⟩
+    · refine Or.inr ⟨?_, rfl⟩
+      rcases hw with ⟨c, hc, hcover⟩ | hc
+      · exact Or.inl ⟨c, ReachTok_mono h hc, hcover⟩
+      · exact Or.inr (ReachTok_mono h hc)
   · intro o q ho
     unfold havoc at ho ⊢
     simp only [] at ho ⊢
-    rcases ho with ho | ⟨⟨o', ho', halias⟩, rfl⟩
+    rcases ho with ho | ⟨hw, rfl⟩
     · exact Or.inl (h.2.2.1 o q ho)
-    · exact Or.inr ⟨⟨o', ReachTok_mono h ho', halias⟩, rfl⟩
+    · refine Or.inr ⟨?_, rfl⟩
+      rcases hw with ⟨o', ho', halias⟩ | ho'
+      · exact Or.inl ⟨o', ReachTok_mono h ho', halias⟩
+      · exact Or.inr (ReachTok_mono h ho')
 
 theorem loadTokens_mono {s s' : AState} {v v' : AVal} (h : s.le s')
     (hv : ∀ t, v t → v' t) :
@@ -706,13 +712,13 @@ theorem provWrite_mono {p : Prog} {s s' : AState} {r : Nat}
       (if strongProvObject p r o ∧ ∀ t, s.vals r t ↔ t = .obj o then
         F (s.prov o) q
        else s.prov o q ∨
-        ((s.vals r (.obj o) ∨
+        ((s.vals r (.obj o) ∨ s.vals r .unknown ∨
             ∃ o', s.vals r (.obj o') ∧ mayAlias p o' o = true) ∧
           joined q)) →
       (if strongProvObject p r o ∧ ∀ t, s'.vals r t ↔ t = .obj o then
         F (s'.prov o) q
        else s'.prov o q ∨
-        ((s'.vals r (.obj o) ∨
+        ((s'.vals r (.obj o) ∨ s'.vals r .unknown ∨
             ∃ o', s'.vals r (.obj o') ∧ mayAlias p o' o = true) ∧
           joined q)) := by
   intro o q hq
@@ -743,9 +749,10 @@ theorem provWrite_mono {p : Prog} {s s' : AState} {r : Nat}
       rcases hq with hq | ⟨hwritten, hjoined⟩
       · exact Or.inl (h.2.2.1 o q hq)
       · refine Or.inr ⟨?_, hjoined⟩
-        rcases hwritten with hw | ⟨o', hw, halias⟩
+        rcases hwritten with hw | hw | ⟨o', hw, halias⟩
         · exact Or.inl (h.1 r _ hw)
-        · exact Or.inr ⟨o', h.1 r _ hw, halias⟩
+        · exact Or.inr (Or.inl (h.1 r _ hw))
+        · exact Or.inr (Or.inr ⟨o', h.1 r _ hw, halias⟩)
 
 
 /-- What a strong `Ctx` update replaces provenance with is within what
@@ -770,13 +777,13 @@ theorem returnsNilWrite_mono {p : Prog} {s s' : AState} {r : Nat}
       (if strongProvObject p r o ∧ (∀ t, s.vals r t ↔ t = .obj o) then
         q = .disabled ∧ (∃ t, s.vals r t)
        else s.prov o q ∨
-        ((s.vals r (.obj o) ∨
+        ((s.vals r (.obj o) ∨ s.vals r .unknown ∨
             ∃ o', s.vals r (.obj o') ∧ mayAlias p o' o = true) ∧
           q = .disabled)) →
       (if strongProvObject p r o ∧ (∀ t, s'.vals r t ↔ t = .obj o) then
         q = .disabled ∧ (∃ t, s'.vals r t)
        else s'.prov o q ∨
-        ((s'.vals r (.obj o) ∨
+        ((s'.vals r (.obj o) ∨ s'.vals r .unknown ∨
             ∃ o', s'.vals r (.obj o') ∧ mayAlias p o' o = true) ∧
           q = .disabled)) := by
   intro o q hq
@@ -814,9 +821,10 @@ theorem returnsNilWrite_mono {p : Prog} {s s' : AState} {r : Nat}
       rcases hq with hq | ⟨hwritten, hq⟩
       · exact Or.inl (h.2.2.1 o q hq)
       · refine Or.inr ⟨?_, hq⟩
-        rcases hwritten with hw | ⟨o', hw, halias⟩
+        rcases hwritten with hw | hw | ⟨o', hw, halias⟩
         · exact Or.inl (h.1 r _ hw)
-        · exact Or.inr ⟨o', h.1 r _ hw, halias⟩
+        · exact Or.inr (Or.inl (h.1 r _ hw))
+        · exact Or.inr (Or.inr ⟨o', h.1 r _ hw, halias⟩)
 
 /-- A call transfer is monotone where its receiver, when it has one,
 holds a token in the smaller state. -/
@@ -964,9 +972,10 @@ theorem callTransfer_mono {p : Prog} {s s' : AState} {x : Nat}
       rcases hq with hq | ⟨hwritten, rfl⟩
       · exact Or.inl (h.2.2.1 o q hq)
       · refine Or.inr ⟨?_, rfl⟩
-        rcases hwritten with hw | ⟨o', hw, halias⟩
+        rcases hwritten with hw | hw | ⟨o', hw, halias⟩
         · exact Or.inl (h.1 r _ hw)
-        · exact Or.inr ⟨o', h.1 r _ hw, halias⟩
+        · exact Or.inr (Or.inl (h.1 r _ hw))
+        · exact Or.inr (Or.inr ⟨o', h.1 r _ hw, halias⟩)
     | unrelated =>
       unfold callTransfer
       simp only [heffect]
@@ -3036,13 +3045,15 @@ theorem havoc_defs {p : Prog} {s : AState} : (havoc p s).defs = s.defs :=
 
 theorem havoc_cells_cases {p : Prog} {s : AState} {q : ACell}
     {t : Token} (h : (havoc p s).cells q t) :
-    s.cells q t ∨ ((∃ c, ReachTok s (.addr c) ∧
-      cellCover p c q ≠ .none) ∧ t = .unknown) := h
+    s.cells q t ∨ (((∃ c, ReachTok s (.addr c) ∧
+      cellCover p c q ≠ .none) ∨ ReachTok s .unknown) ∧
+      t = .unknown) := h
 
 theorem havoc_prov_cases {p : Prog} {s : AState} {o : AObj}
     {q : Provenance} (h : (havoc p s).prov o q) :
-    s.prov o q ∨ ((∃ o', ReachTok s (.obj o') ∧
-      (o' = o ∨ mayAlias p o' o = true)) ∧ q = .unknown) := h
+    s.prov o q ∨ (((∃ o', ReachTok s (.obj o') ∧
+      (o' = o ∨ mayAlias p o' o = true)) ∨ ReachTok s .unknown) ∧
+      q = .unknown) := h
 
 theorem storeTokens_vals {p : Prog} {s : AState} {a : Nat} (v : AVal) :
     (storeTokens p s a v).vals = s.vals := by
@@ -5200,16 +5211,22 @@ theorem transfer_cells_subset {p : Prog} {s a : AState} {x : Nat}
     cases op with
     | unknown =>
       simp only [hop, AState.setCtx, AState.setVal] at h ⊢
-      rcases havoc_cells_cases h with h | ⟨⟨c', hreach, hcover⟩, rfl⟩
+      rcases havoc_cells_cases h with h | ⟨hw, rfl⟩
       · exact Or.inl (hc c t h)
-      · exact Or.inr ⟨⟨c', ReachTok_subset hv hc hdefs hreach, hcover⟩, rfl⟩
+      · refine Or.inr ⟨?_, rfl⟩
+        rcases hw with ⟨c', hreach, hcover⟩ | hreach
+        · exact Or.inl ⟨c', ReachTok_subset hv hc hdefs hreach, hcover⟩
+        · exact Or.inr (ReachTok_subset hv hc hdefs hreach)
     | call ei recv fresh =>
       cases hcat : catalog[ei]? with
       | none =>
         simp only [hop, hcat, AState.setVal] at h ⊢
-        rcases havoc_cells_cases h with h | ⟨⟨c', hreach, hcover⟩, rfl⟩
+        rcases havoc_cells_cases h with h | ⟨hw, rfl⟩
         · exact Or.inl (hc c t h)
-        · exact Or.inr ⟨⟨c', ReachTok_subset hv hc hdefs hreach, hcover⟩, rfl⟩
+        · refine Or.inr ⟨?_, rfl⟩
+          rcases hw with ⟨c', hreach, hcover⟩ | hreach
+          · exact Or.inl ⟨c', ReachTok_subset hv hc hdefs hreach, hcover⟩
+          · exact Or.inr (ReachTok_subset hv hc hdefs hreach)
       | some e =>
         simp only [hop, hcat] at h ⊢
         unfold callTransfer at h ⊢
@@ -5227,11 +5244,13 @@ theorem transfer_cells_subset {p : Prog} {s a : AState} {x : Nat}
               · exact hc c t h
           | _ =>
             simp only [he, AState.setVal] at h ⊢
-            rcases havoc_cells_cases h with h |
-              ⟨⟨c', hreach, hcover⟩, rfl⟩
+            rcases havoc_cells_cases h with h | ⟨hw, rfl⟩
             · exact Or.inl (hc c t h)
-            · exact Or.inr ⟨⟨c', ReachTok_subset hv hc hdefs hreach, hcover⟩,
-                rfl⟩
+            · refine Or.inr ⟨?_, rfl⟩
+              rcases hw with ⟨c', hreach, hcover⟩ | hreach
+              · exact Or.inl
+                  ⟨c', ReachTok_subset hv hc hdefs hreach, hcover⟩
+              · exact Or.inr (ReachTok_subset hv hc hdefs hreach)
         | some r =>
           cases heff : e.effect with
           | setsSlot b =>
@@ -7404,10 +7423,12 @@ theorem transfer_cells_subset_of_addr_token {p : Prog} {s a : AState}
     (transfer p a x).cells c t := by
   have hhavoc : (havoc p s).cells c t → (havoc p a).cells c t := by
     intro hh
-    rcases havoc_cells_cases hh with hh | ⟨⟨c', hreach, hcover⟩, rfl⟩
+    rcases havoc_cells_cases hh with hh | ⟨hw, rfl⟩
     · exact Or.inl (hc c t hh)
-    · exact Or.inr ⟨⟨c', ReachTok_subset hv hc hd hreach, hcover⟩,
-        rfl⟩
+    · refine Or.inr ⟨?_, rfl⟩
+      rcases hw with ⟨c', hreach, hcover⟩ | hreach
+      · exact Or.inl ⟨c', ReachTok_subset hv hc hd hreach, hcover⟩
+      · exact Or.inr (ReachTok_subset hv hc hd hreach)
   unfold transfer at h ⊢
   cases hop : p.ops[x]? with
   | none =>

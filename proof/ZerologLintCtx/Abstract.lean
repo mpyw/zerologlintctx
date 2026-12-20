@@ -881,18 +881,24 @@ later, so a later write to it is weak, which every write here already
 is outside `strongStore`. The may-alias part is not optional: a call
 given one parameter may write the object another parameter holds, and
 a strong store through the other, read back after the call, must join
-the unknown token the call may have left. This is the choice with the
+the unknown token the call may have left. A reachable unknown token
+may be any object or address, so it havocs every provenance and
+every cell: `Prog` gives an unknown value no origin or type, where
+the Go domain's typed unknown origin may-aliases only its type, and
+that precision is the recorded difference of the domains. This is
+the choice with the
 largest precision cost in the redesign, and the measurement that may
 refine it is step 4 of the migration; the sound reading is taken
 first. -/
 def havoc (p : Prog) (s : AState) : AState :=
   { s with
     cells := fun q t => s.cells q t ∨
-      ((∃ c, ReachTok s (.addr c) ∧ cellCover p c q ≠ .none) ∧
-        t = .unknown),
+      (((∃ c, ReachTok s (.addr c) ∧ cellCover p c q ≠ .none) ∨
+        ReachTok s .unknown) ∧ t = .unknown),
     prov := fun o q => s.prov o q ∨
-      ((∃ o', ReachTok s (.obj o') ∧ (o' = o ∨ mayAlias p o' o = true)) ∧
-        q = .unknown) }
+      (((∃ o', ReachTok s (.obj o') ∧
+          (o' = o ∨ mayAlias p o' o = true)) ∨
+        ReachTok s .unknown) ∧ q = .unknown) }
 
 /-- The tokens a load through the address tokens `v` gives: what the
 cell of each address token holds, and nothing else. A load does not
@@ -983,7 +989,10 @@ says may be fresh or another. The cases are `Entry.effect`:
   into the aliases is what keeps the strong update sound: a fresh
   `Ctx` call through one parameter joins `fresh` into the other. It
   writes nothing into nil, so a `Ctx` call on a Phi of an event and
-  nil updates the event and not the nil (#442), and a call under a
+  nil updates the event and not the nil (#442); a receiver that may
+  hold the unknown token may hold any object, so the weak write
+  reaches every object, as a `Discard` and an `UpdateContext` on an
+  unknown receiver do below. A call under a
   nil check is the same transfer with the nil token refined away on
   the edge (`refineNil`, #447).
 * `Event.Discard` joins `disabled` into its receiver's objects and
@@ -1040,7 +1049,7 @@ def callTransfer (p : Prog) (s : AState) (x : Nat) (e : Entry) (recv : Option Na
             if strongProvObject p r o ∧ (∀ t, rv t ↔ t = .obj o) then
               setCtxProvs (provOfSource e.recv) ctx (s.prov o) q
             else s.prov o q ∨
-              ((rv (.obj o) ∨
+              ((rv (.obj o) ∨ rv .unknown ∨
                   ∃ o', rv (.obj o') ∧ mayAlias p o' o = true) ∧
                 addCtxProvs (provOfSource e.recv) ctx q) }
       s'.setVal x rv
@@ -1050,14 +1059,14 @@ def callTransfer (p : Prog) (s : AState) (x : Nat) (e : Entry) (recv : Option Na
             if strongProvObject p r o ∧ (∀ t, rv t ↔ t = .obj o) then
               q = .disabled ∧ (∃ t, rv t)
             else s.prov o q ∨
-              ((rv (.obj o) ∨
+              ((rv (.obj o) ∨ rv .unknown ∨
                   ∃ o', rv (.obj o') ∧ mayAlias p o' o = true) ∧
                 q = .disabled) }
       s'.setVal x (fun t => (∃ t, rv t) ∧ t = .nil)
     | .updatesInPlace =>
       let s' : AState :=
         { s with prov := fun o q => s.prov o q ∨
-            ((rv (.obj o) ∨
+            ((rv (.obj o) ∨ rv .unknown ∨
                 ∃ o', rv (.obj o') ∧ mayAlias p o' o = true) ∧
               q = .unknown) }
       s'.setVal x (fun _ => False)
@@ -1731,6 +1740,27 @@ inductive CallEffect (s : CState) (e : Entry) (fresh : Bool) (rv : CVal) :
   | unrelatedNone : e.effect = .unrelated → e.result = .none →
       CallEffect s e fresh rv s.heap none
 
+/-- A value an unseen call in the current frame can reach: a defined
+value, what a cell of an instance whose address it holds holds, at
+any path of that instance, and what a closure value it holds
+captured. A caller's frame local is not reachable unless it is
+captured or shared through such a cell, and a deferred snapshot is
+reachable only through the closure value that holds it: an unseen
+call writes what it can reach, which is the hypothesis the header
+states, and a heap or cell it cannot reach it does not change.
+Without the restriction the statement is false on a closure body
+that redefines the id a frame holds and then calls unseen code,
+which the abstract havoc, reading the body's state, cannot spoil
+for the frame's object. -/
+inductive CReachVal (s : CState) : CVal → Prop where
+  | env {v : Nat} : s.defs v → CReachVal s (s.env v)
+  | cell {inst : Nat} {path path₀ : List CSel} {w : CVal} :
+      CReachVal s (.addr inst path₀) →
+      s.cells (inst, path) = some w → CReachVal s w
+  | closureEnv {e : Nat} {env : Nat → CVal} {defs : Nat → Prop}
+      {v : Nat} : CReachVal s (.closure e env defs) → defs v →
+      CReachVal s (env v)
+
 /-- One step of a run. The instruction forms are `Op`'s, and the end of
 a block goes to a successor with its Phis, returns from a closure body
 to the frame, or, at a return of the function, runs the latest
@@ -1754,6 +1784,9 @@ inductive CStep (p : Prog) : CState → CState → Prop where
   | unknown {s : CState} {x : Nat} {v : CVal}
       {heap' : Nat → Option CProv} {cells' : CCell → Option CVal} :
       (instrsOf p s.blk)[s.idx]? = some x → p.ops[x]? = some .unknown →
+      (∀ o, heap' o ≠ s.heap o → CReachVal s (.obj o)) →
+      (∀ c, cells' c ≠ s.cells c →
+        ∃ path₀, CReachVal s (.addr c.1 path₀)) →
       CStep p s
         ({ s with
            idx := s.idx + 1,
