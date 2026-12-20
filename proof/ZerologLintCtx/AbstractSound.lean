@@ -7884,4 +7884,276 @@ theorem ValSupport.store_addr {p : Prog} (hwf : p.wf = true)
     obtain ⟨known, hroot⟩ := place_root_op hp
     exact ⟨_, ValSupport.place_addr hp hroot⟩
 
+/-- The state of supported tokens at a point, with the abstract
+definedness: a pre-fixpoint of the flow equations, which is what
+gives every abstract token a support derivation. -/
+def supportState (p : Prog) (pt : Point) : AState :=
+  { vals := fun y t => ValSupport p pt y t,
+    cells := fun c t => CellSupport p pt c t,
+    prov := fun _ _ => True,
+    ctx := fun _ _ => True,
+    defs := fun y => (abstractStates p pt).defs y }
+
+theorem ValSupport.of_derived {p : Prog} {pt : Point} {y : Nat}
+    {t : Token} (h : derivedVals p (supportState p pt) y t) :
+    ValSupport p pt y t := by
+  unfold derivedVals at h
+  cases hop : p.ops[y]? with
+  | none => simp [hop] at h
+  | some op =>
+    cases op with
+    | root known =>
+      simp only [hop] at h
+      cases known with
+      | true =>
+        simp only [if_true] at h
+        rw [h]
+        exact Support.valDerivedRoot hop
+      | false =>
+        simp only [Bool.false_eq_true, if_false] at h
+        rw [h]
+        exact Support.valDerivedRoot hop
+    | fieldAddr base k =>
+      simp only [hop] at h
+      rcases h with ⟨c, hc, rfl⟩ | ⟨o, ho, rfl⟩ | ⟨hu, rfl⟩ |
+        ⟨hn, rfl⟩
+      · exact Support.valDerivedField hop (Or.inl ⟨c, rfl, rfl⟩) hc
+      · exact Support.valDerivedField hop
+          (Or.inr (Or.inl ⟨o, rfl, rfl⟩)) ho
+      · exact Support.valDerivedField hop
+          (Or.inr (Or.inr (Or.inl ⟨rfl, rfl⟩))) hu
+      · exact Support.valDerivedField hop
+          (Or.inr (Or.inr (Or.inr ⟨rfl, rfl⟩))) hn
+    | indexAddr base ix =>
+      simp only [hop] at h
+      rcases h with ⟨c, hc, rfl⟩ | ⟨o, ho, rfl⟩ | ⟨hu, rfl⟩ |
+        ⟨hn, rfl⟩
+      · exact Support.valDerivedIndex hop (Or.inl ⟨c, rfl, rfl⟩) hc
+      · exact Support.valDerivedIndex hop
+          (Or.inr (Or.inl ⟨o, rfl, rfl⟩)) ho
+      · exact Support.valDerivedIndex hop
+          (Or.inr (Or.inr (Or.inl ⟨rfl, rfl⟩))) hu
+      · exact Support.valDerivedIndex hop
+          (Or.inr (Or.inr (Or.inr ⟨rfl, rfl⟩))) hn
+    | litParam args =>
+      simp only [hop] at h
+      obtain ⟨a, ha, harg⟩ := h
+      exact Support.valDerivedLitParam hop ha harg
+    | _ => simp [hop] at h
+
+theorem abstract_defs_of_derived {p : Prog} {pt : Point} {y : Nat}
+    (h : derivedDefs p (supportState p pt) y) :
+    (abstractStates p pt).defs y := by
+  apply (closed_abstractStates p pt).2.2.2.2
+  show derivedDefs p (abstractStates p pt) y
+  unfold derivedDefs at h ⊢
+  cases hop : p.ops[y]? with
+  | none => simp [hop] at h
+  | some op =>
+    cases op with
+    | root known =>
+      cases known with
+      | true => simp [hop] at h
+      | false => simp [hop]
+    | fieldAddr base k =>
+      simp only [hop] at h ⊢
+      exact h
+    | indexAddr base ix =>
+      simp only [hop] at h ⊢
+      exact h
+    | litParam args =>
+      simp only [hop] at h ⊢
+      exact h
+    | _ => simp [hop] at h
+
+theorem enterBlock_vals_support {p : Prog} {q b y : Nat} {t : Token}
+    (hq : q ∈ ((p.blocks[b]?).map (·.preds)).getD [])
+    (h : (enterBlock p q b
+      (supportState p (exitPoint p q))).vals y t) :
+    ∃ c, ValSupport p (exitPoint p q) c t ∧
+      ∀ s : AState, s.vals c t → (enterBlock p q b s).vals y t := by
+  cases hb : p.blocks[b]? with
+  | none =>
+    simp only [hb, Option.map_none, Option.getD_none] at hq
+    cases hq
+  | some blk =>
+    by_cases hy : y ∈ blk.phis
+    · cases hop : p.ops[y]? with
+      | none =>
+        unfold enterBlock at h
+        simp only [hb, hy, if_true, hop] at h
+      | some op =>
+        cases op with
+        | phi edges =>
+          cases hedge : edges[blk.preds.idxOf q]? with
+          | none =>
+            unfold enterBlock at h
+            simp only [hb, hy, if_true, hop, hedge] at h
+          | some c =>
+            refine ⟨c, ?_, ?_⟩
+            · unfold enterBlock at h
+              simpa only [supportState, hb, hy, if_true, hop, hedge] using h
+            · intro s hs
+              unfold enterBlock
+              simp only [hb, hy, if_true, hop, hedge]
+              exact hs
+        | _ =>
+          unfold enterBlock at h
+          simp only [hb, hy, if_true, hop] at h
+    · refine ⟨y, ?_, ?_⟩
+      · unfold enterBlock at h
+        simpa only [supportState, hb, hy, if_false] using h
+      · intro s hs
+        unfold enterBlock
+        simp only [hb, hy, if_false]
+        exact hs
+
+theorem enterBlock_defs_abstract {p : Prog} {q b y : Nat}
+    (hq : q ∈ ((p.blocks[b]?).map (·.preds)).getD [])
+    (h : (enterBlock p q b
+      (supportState p (exitPoint p q))).defs y) :
+    (enterBlock p q b
+      (abstractStates p (exitPoint p q))).defs y := by
+  cases hb : p.blocks[b]? with
+  | none =>
+    simp only [hb, Option.map_none, Option.getD_none] at hq
+    cases hq
+  | some blk =>
+    by_cases hy : y ∈ blk.phis
+    · cases hop : p.ops[y]? with
+      | none =>
+        unfold enterBlock at h
+        simp only [hb, hy, if_true, hop] at h
+      | some op =>
+        cases op with
+        | phi edges =>
+          cases hedge : edges[blk.preds.idxOf q]? with
+          | none =>
+            unfold enterBlock at h
+            simp only [hb, hy, if_true, hop, hedge] at h
+          | some c =>
+            unfold enterBlock at h ⊢
+            simp only [hb, hy, if_true, hop, hedge] at h ⊢
+            exact h
+        | _ =>
+          unfold enterBlock at h
+          simp only [hb, hy, if_true, hop] at h
+    · unfold enterBlock at h ⊢
+      simp only [hb, hy, if_false] at h ⊢
+      exact h
+
+/-- Supported tokens form a pre-fixpoint: every flow component's
+token is supported by the component it came from. -/
+theorem supportState_preFix {p : Prog} (hwf : p.wf = true) :
+    PreFix p (supportState p) := by
+  intro pt
+  refine ⟨?_, ?_, fun _ _ _ => trivial, fun _ _ _ => trivial, ?_⟩
+  · intro y t h
+    rcases flow_vals_cases_refined h with h |
+      ⟨b, i, x, rfl, hx, h⟩ |
+      ⟨b, i, x, e, rfl, hx, hop, bb, hbb, h⟩ |
+      ⟨b, rfl, (⟨q, hq, h⟩ | ⟨hclo, h⟩)⟩ |
+      ⟨bb, hbb, h⟩
+    · exact ValSupport.of_derived h
+    · have ht : (transfer p (abstractStates p (b, i)) x).vals y t :=
+        transfer_vals_subset (s := supportState p (b, i))
+          (a := abstractStates p (b, i))
+          (fun v u hsup => hsup.abstract)
+          (fun c u hsup => hsup.abstract) h
+      rcases transfer_vals_token_origin h with
+        ⟨v, hv⟩ | ⟨c, hc⟩ | rfl | rfl | rfl | rfl
+      · exact Support.valSequentialVal hx hv ht
+      · exact Support.valSequentialCell hx hc ht
+      · exact Support.valSequentialLeaf hx ht (Or.inl rfl)
+      · exact Support.valSequentialLeaf hx ht
+          (Or.inr (Or.inl rfl))
+      · exact Support.valSequentialLeaf hx ht
+          (Or.inr (Or.inr (Or.inl rfl)))
+      · exact Support.valSequentialLeaf hx ht
+          (Or.inr (Or.inr (Or.inr rfl)))
+    · exact Support.valCallFnBody hx hop hbb h
+    · obtain ⟨c, hc, hrel⟩ := enterBlock_vals_support hq h
+      exact Support.valEnter hq hrel hc
+    · obtain ⟨pt', hpt', hcomp⟩ :=
+        closureEntryState_vals_cases h
+      exact Support.valClosure (List.contains_iff_mem.1 hclo)
+        hcomp hpt'
+    · exact Support.valEscaping hbb h
+  · intro c t h
+    rcases flow_cells_cases_refined h with
+      ⟨b, i, x, rfl, hx, h⟩ |
+      ⟨b, i, x, e, rfl, hx, hop, bb, hbb, h⟩ |
+      ⟨b, rfl, (⟨q, hq, h⟩ | ⟨hclo, h⟩)⟩ |
+      ⟨rfl, hinit⟩ |
+      ⟨bb, hbb, h⟩
+    · have ht : (transfer p (abstractStates p (b, i)) x).cells c t :=
+        transfer_cells_subset_of_addr_token
+          (s := supportState p (b, i))
+          (a := abstractStates p (b, i))
+          (fun v u hsup => hsup.abstract)
+          (fun c' u hsup => hsup.abstract)
+          (fun v hv => hv)
+          (fun a' v hop => ValSupport.store_addr hwf hop) h
+      rcases transfer_cells_token_origin h with
+        hc | ⟨v, hv⟩ | rfl | rfl
+      · exact Support.cellSequentialCell hx hc ht
+      · exact Support.cellSequentialVal hx hv ht
+      · exact Support.cellSequentialLeaf hx ht (Or.inl rfl)
+      · exact Support.cellSequentialLeaf hx ht (Or.inr rfl)
+    · exact Support.cellCallFnBody hx hop hbb h
+    · rw [enterBlock_cells_of_mem_pred hq] at h
+      exact Support.cellEnter hq h
+    · obtain ⟨pt', hpt', hcomp⟩ :=
+        closureEntryState_cells_cases h
+      exact Support.cellClosure (List.contains_iff_mem.1 hclo)
+        hcomp hpt'
+    · unfold initialState at hinit
+      obtain ⟨hobj, rfl⟩ := hinit
+      exact Support.cellInitial hobj
+    · exact Support.cellEscaping hbb h
+  · intro y h
+    rcases flow_defs_cases_refined h with h |
+      ⟨b, i, x, rfl, hx, h⟩ |
+      ⟨b, i, x, e, rfl, hx, hop, bb, hbb, h⟩ |
+      ⟨b, rfl, (⟨q, hq, h⟩ | ⟨hclo, h⟩)⟩ |
+      ⟨bb, hbb, h⟩
+    · exact abstract_defs_of_derived h
+    · exact sequential_defs_le_abstractStates hx
+        (transfer_defs_subset (s := supportState p (b, i))
+          (a := abstractStates p (b, i)) (fun v hv => hv) h)
+    · have hexits : (exitsJoin p (abstractStates p)
+          (bodyBlocks p e)).defs y := by
+        unfold exitsJoin
+        exact (AState.le_joinList_of_mem
+          ((List.mem_map
+            (f := fun b => abstractStates p (exitPoint p b))).2
+            ⟨bb, hbb, rfl⟩)).2.2.2.2 y h
+      exact AState.le_trans (AState.le_join_right _ _)
+        (callFn_le_abstractStates hx hop) |>.2.2.2.2 y hexits
+    · exact (enterBlock_le_abstractStates_of_pred hq).2.2.2.2 y
+        (enterBlock_defs_abstract hq h)
+    · obtain ⟨pt', hpt', hcomp⟩ :=
+        closureEntryState_defs_cases h
+      exact (closureEntry_le_abstractStates hclo).2.2.2.2 y
+        (closureEntryState_defs_of_component hcomp hpt')
+    · have hesc : (escapingWrites p (abstractStates p)).defs y := by
+        unfold escapingWrites exitsJoin
+        exact (AState.le_joinList_of_mem
+          ((List.mem_map
+            (f := fun b => abstractStates p (exitPoint p b))).2
+            ⟨bb, hbb, rfl⟩)).2.2.2.2 y h
+      exact (escapingWrites_le_abstractStates p _).2.2.2.2 y hesc
+
+/-- Every abstract value token has a support derivation. -/
+theorem ValSupport.of_abstract {p : Prog} (hwf : p.wf = true)
+    {pt : Point} {y : Nat} {t : Token}
+    (h : (abstractStates p pt).vals y t) : ValSupport p pt y t :=
+  (abstractStates_le_preFix (supportState_preFix hwf) pt).1 y t h
+
+/-- Every abstract cell token has a support derivation. -/
+theorem CellSupport.of_abstract {p : Prog} (hwf : p.wf = true)
+    {pt : Point} {c : ACell} {t : Token}
+    (h : (abstractStates p pt).cells c t) : CellSupport p pt c t :=
+  (abstractStates_le_preFix (supportState_preFix hwf) pt).2.1 c t h
+
 end Abstract
