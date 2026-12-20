@@ -2189,11 +2189,12 @@ update in a body, whose site is made once per entry and whose
 earlier instances no holder the analysis can see still holds. -/
 
 /-- The point `pt` is behind the run: later in its block or in a
-block that follows it, or behind a frame of a body the run is in. -/
+block that follows it, behind a frame of a body the run is in,
+or in a closure body, whose points a return leaves behind. -/
 def Before (p : Prog) (pt : Point) (s : CState) : Prop :=
   p.afterPt pt s.blk s.idx = true ∨
-    (p.cloOf s.blk = true ∧
-      ∃ f ∈ s.frames, p.afterPt pt f.blk f.idx = true)
+    (∃ f ∈ s.frames, p.afterPt pt f.blk f.idx = true) ∨
+    (∃ e ∈ closureEntries p, pt.1 ∈ bodyBlocks p e)
 
 structure Ghost where
   /-- Instruction points executed so far. -/
@@ -6735,5 +6736,175 @@ theorem flow_defs_cases {p : Prog} {X : Point → AState} {pt : Point}
         exact Or.inr (Or.inr (Or.inl ⟨b, rfl, Or.inl ⟨q, hst⟩⟩))
     | succ i => cases h
   · exact Or.inr (Or.inr (Or.inr (escapingWrites_defs_mem h)))
+
+/-! ## Preservation helpers
+
+The components a step is read in, and what they keep: executed
+points stay behind the run, definedness and a nonempty provenance
+carry along each component, and a holder's tokens are reachable
+where the holder is read. -/
+
+theorem mem_closeIter_of_mem {next : Nat → List Nat} :
+    ∀ (f : Nat) (l : List Nat) {x : Nat}, x ∈ l →
+      x ∈ closeIter next f l := by
+  intro f
+  induction f with
+  | zero => intro l x hx; exact hx
+  | succ f ih =>
+    intro l x hx
+    unfold closeIter
+    by_cases hlen : (addNew l (l.flatMap next)).length = l.length
+    · simp only [hlen, if_true]
+      exact hx
+    · simp only [hlen, if_false]
+      exact ih _ (mem_addNew.2 (Or.inl hx))
+
+theorem succ_mem_following {p : Prog} {b t : Nat}
+    (ht : t ∈ p.succsOf b) : t ∈ p.following b :=
+  mem_closeIter_of_mem _ _ ht
+
+theorem afterPt_succ_idx {p : Prog} {pt : Point} {b i : Nat}
+    (h : p.afterPt pt b i = true) : p.afterPt pt b (i + 1) = true := by
+  unfold Prog.afterPt at h ⊢
+  simp only [Bool.or_eq_true, Bool.and_eq_true, beq_iff_eq,
+    decide_eq_true_eq] at h ⊢
+  rcases h with ⟨h1, h2⟩ | h
+  · exact Or.inl ⟨h1, by omega⟩
+  · exact Or.inr h
+
+theorem afterPt_current_succ {p : Prog} {b i : Nat} :
+    p.afterPt (b, i) b (i + 1) = true := by
+  unfold Prog.afterPt
+  simp
+
+theorem afterPt_enter {p : Prog} (hwf : p.wf = true) {pt : Point}
+    {q b : Nat} (hb : b ∈ p.succsOf q)
+    (h : p.afterPt pt q (instrsOf p q).length = true) :
+    p.afterPt pt b 0 = true := by
+  unfold Prog.afterPt at h ⊢
+  simp only [Bool.or_eq_true, Bool.and_eq_true, beq_iff_eq,
+    decide_eq_true_eq, List.contains_iff_mem] at h ⊢
+  rcases h with ⟨rfl, -⟩ | h
+  · exact Or.inr (succ_mem_following hb)
+  · exact Or.inr (following_succ_mem hwf h hb)
+
+theorem Before.seq {p : Prog} {pt : Point} {s s' : CState}
+    (hblk : s'.blk = s.blk) (hidx : s'.idx = s.idx + 1)
+    (hframes : s'.frames = s.frames) (h : Before p pt s) :
+    Before p pt s' := by
+  rcases h with h | h | h
+  · exact Or.inl (hblk ▸ hidx ▸ afterPt_succ_idx h)
+  · exact Or.inr (Or.inl (hframes ▸ h))
+  · exact Or.inr (Or.inr h)
+
+theorem Before.current_seq {p : Prog} {s s' : CState}
+    (hblk : s'.blk = s.blk) (hidx : s'.idx = s.idx + 1) :
+    Before p (s.blk, s.idx) s' :=
+  Or.inl (hblk ▸ hidx ▸ afterPt_current_succ)
+
+theorem Before.enter {p : Prog} (hwf : p.wf = true) {pt : Point}
+    {s s' : CState} {b : Nat} (hb : b ∈ p.succsOf s.blk)
+    (hidx : s.idx = (instrsOf p s.blk).length)
+    (hblk : s'.blk = b) (hidx' : s'.idx = 0)
+    (hframes : s'.frames = s.frames) (h : Before p pt s) :
+    Before p pt s' := by
+  rcases h with h | h | h
+  · exact Or.inl (hblk ▸ hidx' ▸
+      afterPt_enter hwf hb (hidx ▸ h))
+  · exact Or.inr (Or.inl (hframes ▸ h))
+  · exact Or.inr (Or.inr h)
+
+theorem Before.frame_push {p : Prog} {pt : Point} {s s' : CState}
+    {f : CFrame} (hframes : s'.frames = f :: s.frames)
+    (hf : p.afterPt pt s.blk s.idx = true →
+      p.afterPt pt f.blk f.idx = true)
+    (h : Before p pt s) : Before p pt s' := by
+  rcases h with h | ⟨g, hg, hafter⟩ | h
+  · exact Or.inr (Or.inl ⟨f, by rw [hframes]; exact List.mem_cons_self,
+      hf h⟩)
+  · exact Or.inr (Or.inl ⟨g, by
+      rw [hframes]; exact List.mem_cons_of_mem f hg, hafter⟩)
+  · exact Or.inr (Or.inr h)
+
+theorem Before.ret {p : Prog} {pt : Point} {s s' : CState}
+    {f : CFrame} {rest : List CFrame}
+    (hframes : s.frames = f :: rest)
+    (hblk : s'.blk = f.blk) (hidx : s'.idx = f.idx)
+    (hframes' : s'.frames = rest)
+    (hbody : p.afterPt pt s.blk s.idx = true →
+      ∃ e ∈ closureEntries p, pt.1 ∈ bodyBlocks p e)
+    (h : Before p pt s) : Before p pt s' := by
+  rcases h with h | ⟨g, hg, hafter⟩ | h
+  · exact Or.inr (Or.inr (hbody h))
+  · rw [hframes] at hg
+    rcases List.mem_cons.1 hg with rfl | hg
+    · exact Or.inl (hblk ▸ hidx ▸ hafter)
+    · exact Or.inr (Or.inl ⟨g, hframes' ▸ hg, hafter⟩)
+  · exact Or.inr (Or.inr h)
+
+/-- Definedness carries to the next point of a block. -/
+theorem defs_sequential {p : Prog} {b i x y : Nat}
+    (hx : (instrsOf p b)[i]? = some x)
+    (h : (abstractStates p (b, i)).defs y) :
+    (abstractStates p (b, i + 1)).defs y :=
+  sequential_defs_le_abstractStates hx (transfer_defs_of h)
+
+/-- Definedness of a non-Phi carries into a block from a
+predecessor's exit. -/
+theorem defs_enter {p : Prog} {q b y : Nat} {blk : Block}
+    (hb : p.blocks[b]? = some blk) (hq : q ∈ blk.preds)
+    (hy : y ∉ blk.phis)
+    (h : (abstractStates p (exitPoint p q)).defs y) :
+    (abstractStates p (b, 0)).defs y := by
+  apply enterBlock_le_abstractStates_of_pred (p := p) (q := q) (b := b)
+    (by simp [hb, hq]) |>.2.2.2.2
+  unfold enterBlock
+  rw [hb]
+  simp only [hy, if_false]
+  exact h
+
+/-- A nonempty provenance carries to the next point, where the
+receiver of a call holds a token there. -/
+theorem prov_nonempty_sequential {p : Prog} {b i x : Nat}
+    (hx : (instrsOf p b)[i]? = some x)
+    (htok : ∀ ei r fresh, p.ops[x]? = some (.call ei (some r) fresh) →
+      ∃ t, (abstractStates p (b, i)).vals r t)
+    {o : AObj} (h : ∃ q, (abstractStates p (b, i)).prov o q) :
+    ∃ q, (abstractStates p (b, i + 1)).prov o q := by
+  obtain ⟨q, hq⟩ := transfer_prov_nonempty h
+  exact ⟨q, (sequential_le_abstractStates hx htok).2.2.1 o q hq⟩
+
+/-- A nonempty provenance carries into a block from a
+predecessor's exit. -/
+theorem prov_nonempty_enter {p : Prog} {q b : Nat} {blk : Block}
+    (hb : p.blocks[b]? = some blk) (hq : q ∈ blk.preds)
+    {o : AObj}
+    (h : ∃ q', (abstractStates p (exitPoint p q)).prov o q') :
+    ∃ q', (abstractStates p (b, 0)).prov o q' := by
+  obtain ⟨q', hq'⟩ := h
+  refine ⟨q', enterBlock_le_abstractStates_of_pred (p := p) (q := q)
+    (b := b) (by simp [hb, hq]) |>.2.2.1 o q' ?_⟩
+  unfold enterBlock
+  rw [hb]
+  exact hq'
+
+/-- The address token of a root is in every closed state, and a
+defined root's address is reachable there. -/
+theorem root_addr_reach {p : Prog} {a : AState} (ha : Closed p a)
+    {r : Nat} {known : Bool} (hr : p.ops[r]? = some (.root known))
+    (hdefs : a.defs r) :
+    ReachTok a (.addr ⟨rootObj r known, []⟩) := by
+  refine ReachTok.val hdefs (ha.1 r _ ?_)
+  show derivedVals p a r _
+  unfold derivedVals rootObj
+  cases known <;> simp [hr]
+
+/-- A cell of a root is covered by the root's own address. -/
+theorem cellCover_root_self {p : Prog} {o : AObj} {path : List Sel} :
+    cellCover p ⟨o, []⟩ ⟨o, path⟩ ≠ .none := by
+  unfold cellCover
+  simp only [if_true]
+  unfold Place.cover Place.coverWith
+  simp
 
 end Abstract
