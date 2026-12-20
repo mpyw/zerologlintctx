@@ -27,7 +27,7 @@ func (ctx *fixpointContext) transferBlock(in *domainState, edges map[[2]int]*dom
 	st := in.clone()
 	// Prune values that are not live into the block.
 	for v := range st.vals {
-		if !ctx.info.liveIn[b.Index][v] {
+		if !ctx.info.fixpointLiveHas(ctx.info.liveIn[b.Index], v) {
 			delete(st.vals, v)
 		}
 	}
@@ -59,7 +59,7 @@ func (ctx *fixpointContext) transferBlock(in *domainState, edges map[[2]int]*dom
 		// so a dead reference does not count as keeping an domainObject.
 		if live := ctx.info.liveBefore[instr]; live != nil {
 			for v := range st.vals {
-				if !live[v] {
+				if !ctx.info.fixpointLiveHas(live, v) {
 					delete(st.vals, v)
 				}
 			}

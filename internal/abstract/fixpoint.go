@@ -567,14 +567,28 @@ func (e *fixpointEngine) closureObj(instr ssa.Instruction, fn *ssa.Function, loo
 }
 
 // fixpointFuncInfo is what is known of a function's control flow: which
-// blocks are in a loop, and which values are live where.
+// blocks are in a loop, and which values are live where. The live
+// sets are bitsets over the function's values: a map per block and
+// per instruction, kept for every function of a package, is more
+// memory than the states it prunes.
 type fixpointFuncInfo struct {
 	//declscope:shared // the engine the other stages run on
 	loopBlock []bool
+	// valueIndex numbers the values of the function, for the
+	// live bitsets.
+	valueIndex map[ssa.Value]int
 	//declscope:shared // the engine the other stages run on
-	liveIn []map[ssa.Value]bool
+	liveIn [][]uint64
 	//declscope:shared // the engine the other stages run on
-	liveBefore map[ssa.Instruction]map[ssa.Value]bool
+	liveBefore map[ssa.Instruction][]uint64
+}
+
+// fixpointLiveHas reports whether v is in the live bitset bits.
+//
+//declscope:shared // the engine the other stages run on
+func (info *fixpointFuncInfo) fixpointLiveHas(bits []uint64, v ssa.Value) bool {
+	i, ok := info.valueIndex[v]
+	return ok && bits[i/64]&(1<<uint(i%64)) != 0
 }
 
 func (e *fixpointEngine) infoOf(fn *ssa.Function) *fixpointFuncInfo {
@@ -583,58 +597,91 @@ func (e *fixpointEngine) infoOf(fn *ssa.Function) *fixpointFuncInfo {
 	}
 	info := &fixpointFuncInfo{
 		loopBlock:  fixpointLoopBlocks(fn),
-		liveIn:     make([]map[ssa.Value]bool, len(fn.Blocks)),
-		liveBefore: make(map[ssa.Instruction]map[ssa.Value]bool),
+		valueIndex: make(map[ssa.Value]int),
+		liveBefore: make(map[ssa.Instruction][]uint64),
 	}
+	index := func(v ssa.Value) {
+		if v != nil {
+			if _, ok := info.valueIndex[v]; !ok {
+				info.valueIndex[v] = len(info.valueIndex)
+			}
+		}
+	}
+	for _, param := range fn.Params {
+		index(param)
+	}
+	for _, free := range fn.FreeVars {
+		index(free)
+	}
+	for _, b := range fn.Blocks {
+		for _, instr := range b.Instrs {
+			if v, isValue := instr.(ssa.Value); isValue {
+				index(v)
+			}
+			for _, op := range instr.Operands(nil) {
+				index(*op)
+			}
+		}
+	}
+	words := (len(info.valueIndex) + 63) / 64
+	set := func(bits []uint64, v ssa.Value) {
+		if i, ok := info.valueIndex[v]; ok {
+			bits[i/64] |= 1 << uint(i%64)
+		}
+	}
+	clear := func(bits []uint64, v ssa.Value) {
+		if i, ok := info.valueIndex[v]; ok {
+			bits[i/64] &^= 1 << uint(i%64)
+		}
+	}
+	info.liveIn = make([][]uint64, len(fn.Blocks))
 	for i := range info.liveIn {
-		info.liveIn[i] = make(map[ssa.Value]bool)
+		info.liveIn[i] = make([]uint64, words)
 	}
-	// Liveness, backwards to a fixpoint. A Phi operand is used at
-	// the end of the predecessor block it comes from.
+	// liveOut is the set live at the end of b: the live-in of its
+	// successors, with a Phi operand used at the end of the
+	// predecessor it comes from.
+	liveOut := func(b *ssa.BasicBlock) []uint64 {
+		live := make([]uint64, words)
+		for _, succ := range b.Succs {
+			for i, w := range info.liveIn[succ.Index] {
+				live[i] |= w
+			}
+			for _, instr := range succ.Instrs {
+				phi, isPhi := instr.(*ssa.Phi)
+				if !isPhi {
+					break
+				}
+				clear(live, phi)
+				for j, pred := range succ.Preds {
+					if pred == b && j < len(phi.Edges) {
+						set(live, phi.Edges[j])
+					}
+				}
+			}
+		}
+		return live
+	}
+	// Liveness, backwards to a fixpoint. The parameters and free
+	// variables are defined at entry, and are live into the entry
+	// block when they are used: the entry state holds them there.
 	for changed := true; changed; {
 		changed = false
 		for i := len(fn.Blocks) - 1; i >= 0; i-- {
 			b := fn.Blocks[i]
-			live := make(map[ssa.Value]bool)
-			for _, succ := range b.Succs {
-				for v := range info.liveIn[succ.Index] {
-					live[v] = true
-				}
-				for _, instr := range succ.Instrs {
-					phi, isPhi := instr.(*ssa.Phi)
-					if !isPhi {
-						break
-					}
-					delete(live, phi)
-					for j, pred := range succ.Preds {
-						if pred == b && j < len(phi.Edges) {
-							live[phi.Edges[j]] = true
-						}
-					}
-				}
-			}
+			live := liveOut(b)
 			for j := len(b.Instrs) - 1; j >= 0; j-- {
 				instr := b.Instrs[j]
 				if v, isValue := instr.(ssa.Value); isValue {
-					delete(live, v)
+					clear(live, v)
 				}
 				for _, op := range instr.Operands(nil) {
-					if *op != nil {
-						live[*op] = true
-					}
+					set(live, *op)
 				}
 			}
-			// The parameters and free variables are defined at
-			// entry, and are live into the entry block when they
-			// are used: the entry state holds them there.
-			if len(live) != len(info.liveIn[i]) {
-				changed = true
-			} else {
-				for v := range live {
-					if !info.liveIn[i][v] {
-						changed = true
-						break
-					}
+			for w := range live {
+				if live[w] != info.liveIn[i][w] {
+					changed = true
 				}
 			}
 			info.liveIn[i] = live
@@ -642,37 +689,16 @@ func (e *fixpointEngine) infoOf(fn *ssa.Function) *fixpointFuncInfo {
 	}
 	// Live-before sets, for pruning the state at each instruction.
 	for _, b := range fn.Blocks {
-		live := make(map[ssa.Value]bool)
-		for _, succ := range b.Succs {
-			for v := range info.liveIn[succ.Index] {
-				live[v] = true
-			}
-			for _, instr := range succ.Instrs {
-				phi, isPhi := instr.(*ssa.Phi)
-				if !isPhi {
-					break
-				}
-				delete(live, phi)
-				for j, pred := range succ.Preds {
-					if pred == b && j < len(phi.Edges) {
-						live[phi.Edges[j]] = true
-					}
-				}
-			}
-		}
+		live := liveOut(b)
 		for j := len(b.Instrs) - 1; j >= 0; j-- {
 			instr := b.Instrs[j]
-			before := make(map[ssa.Value]bool, len(live))
-			for v := range live {
-				before[v] = true
-			}
+			before := make([]uint64, words)
+			copy(before, live)
 			if v, isValue := instr.(ssa.Value); isValue {
-				delete(before, v)
+				clear(before, v)
 			}
 			for _, op := range instr.Operands(nil) {
-				if *op != nil {
-					before[*op] = true
-				}
+				set(before, *op)
 			}
 			info.liveBefore[instr] = before
 			live = before
