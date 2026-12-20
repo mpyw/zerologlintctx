@@ -2877,6 +2877,380 @@ theorem cellCover_of_pathCorr {p : Prog} {iv : Nat → Nat}
     simp [hcover]
 
 
+theorem AState.setVal_vals_ne {s : AState} {x y : Nat} (h : y ≠ x)
+    (v : AVal) : (s.setVal x v).vals y = s.vals y := by
+  unfold AState.setVal
+  simp [h]
+
+theorem AState.setVal_cells {s : AState} {x : Nat} (v : AVal) :
+    (s.setVal x v).cells = s.cells := rfl
+
+theorem AState.setVal_prov {s : AState} {x : Nat} (v : AVal) :
+    (s.setVal x v).prov = s.prov := rfl
+
+theorem AState.setVal_defs {s : AState} {x y : Nat} (v : AVal) :
+    (s.setVal x v).defs y ↔ s.defs y ∨ y = x := by
+  unfold AState.setVal
+  simp
+
+theorem AState.joinProv_vals {s : AState} {o : AObj} (ps : ProvSet) :
+    (s.joinProv o ps).vals = s.vals := rfl
+
+theorem AState.joinProv_cells {s : AState} {o : AObj} (ps : ProvSet) :
+    (s.joinProv o ps).cells = s.cells := rfl
+
+theorem AState.joinProv_defs {s : AState} {o : AObj} {y : Nat}
+    (ps : ProvSet) : (s.joinProv o ps).defs y ↔ s.defs y := Iff.rfl
+
+theorem havoc_vals {p : Prog} {s : AState} : (havoc p s).vals = s.vals :=
+  rfl
+
+theorem havoc_defs {p : Prog} {s : AState} : (havoc p s).defs = s.defs :=
+  rfl
+
+theorem havoc_cells_cases {p : Prog} {s : AState} {q : ACell}
+    {t : Token} (h : (havoc p s).cells q t) :
+    s.cells q t ∨ ((∃ c, ReachTok s (.addr c) ∧
+      cellCover p c q ≠ .none) ∧ t = .unknown) := h
+
+theorem havoc_prov_cases {p : Prog} {s : AState} {o : AObj}
+    {q : Provenance} (h : (havoc p s).prov o q) :
+    s.prov o q ∨ ((∃ o', ReachTok s (.obj o') ∧
+      (o' = o ∨ mayAlias p o' o = true)) ∧ q = .unknown) := h
+
+theorem storeTokens_vals {p : Prog} {s : AState} {a : Nat} (v : AVal) :
+    (storeTokens p s a v).vals = s.vals := by
+  unfold storeTokens
+  cases strongStore p a <;> rfl
+
+theorem storeTokens_prov {p : Prog} {s : AState} {a : Nat} (v : AVal) :
+    (storeTokens p s a v).prov = s.prov := by
+  unfold storeTokens
+  cases strongStore p a <;> rfl
+
+theorem storeTokens_defs {p : Prog} {s : AState} {a : Nat} (v : AVal) :
+    (storeTokens p s a v).defs = s.defs := by
+  unfold storeTokens
+  cases strongStore p a <;> rfl
+
+theorem storeTokens_cells_cases {p : Prog} {s : AState} {a : Nat}
+    {v : AVal} {q : ACell} {t : Token}
+    (h : (storeTokens p s a v).cells q t) :
+    s.cells q t ∨ v t := by
+  unfold storeTokens at h
+  cases hstrong : strongStore p a with
+  | none =>
+    simp only [hstrong] at h
+    rcases h with h | ⟨-, -, -, hv⟩ | ⟨-, hv⟩
+    · exact Or.inl h
+    · exact Or.inr hv
+    · exact Or.inr hv
+  | some c =>
+    simp only [hstrong] at h
+    by_cases hq : q = c ∧ ∀ t, s.vals a t ↔ t = .addr c
+    · rw [if_pos hq] at h
+      exact Or.inr h
+    · rw [if_neg hq] at h
+      rcases h with h | ⟨-, -, -, hv⟩ | ⟨-, hv⟩
+      · exact Or.inl h
+      · exact Or.inr hv
+      · exact Or.inr hv
+
+theorem storeTokens_cells_of_ne {p : Prog} {s : AState} {a : Nat}
+    {v : AVal} {q : ACell} {t : Token}
+    (hstrong : ∀ c, strongStore p a = some c → q ≠ c)
+    (h : s.cells q t) : (storeTokens p s a v).cells q t := by
+  unfold storeTokens
+  cases hs : strongStore p a with
+  | none => exact Or.inl h
+  | some c =>
+    have hq : ¬ (q = c ∧ ∀ t, s.vals a t ↔ t = .addr c) :=
+      fun hqc => hstrong c hs hqc.1
+    simp only [hs, if_neg hq]
+    exact Or.inl h
+
+theorem loadTokens_cases {s : AState} {v : AVal} {t : Token}
+    (h : loadTokens s v t) :
+    (∃ c, v (.addr c) ∧ s.cells c t) ∨
+    ((v .unknown ∨ v .nil) ∧ t = .unknown) := h
+
+/-- A transfer keeps every defined id defined, and defines only
+its own id and a func literal's parameter. -/
+theorem transfer_defs_cases {p : Prog} {s : AState} {x y : Nat}
+    (h : (transfer p s x).defs y) :
+    s.defs y ∨ y = x ∨
+    (∃ param arg, p.ops[x]? = some (.litCall param arg) ∧ y = param) := by
+  unfold transfer at h
+  cases hop : p.ops[x]? with
+  | none => exact Or.inl (by simpa [hop] using h)
+  | some op =>
+    cases op with
+    | unknown =>
+      simp only [hop, AState.setCtx, AState.setVal] at h
+      rcases h with h | rfl
+      · exact Or.inl h
+      · exact Or.inr (Or.inl rfl)
+    | nilConst =>
+      simp only [hop, AState.setVal] at h
+      rcases h with h | rfl
+      · exact Or.inl h
+      · exact Or.inr (Or.inl rfl)
+    | call ei recv fresh =>
+      cases hcat : catalog[ei]? with
+      | none =>
+        simp only [hop, hcat, AState.setVal] at h
+        rcases h with h | rfl
+        · exact Or.inl h
+        · exact Or.inr (Or.inl rfl)
+      | some e =>
+        simp only [hop, hcat] at h
+        unfold callTransfer at h
+        cases recv with
+        | none =>
+          cases he : e.recv with
+          | none =>
+            by_cases hmk : makesObject e = true
+            · simp only [he, hmk, if_true, AState.setVal,
+                AState.joinProv] at h
+              rcases h with h | rfl
+              · exact Or.inl h
+              · exact Or.inr (Or.inl rfl)
+            · by_cases hres : e.result = .none
+              · simp only [he, hmk, Bool.false_eq_true, if_false, hres,
+                  if_true, AState.setVal] at h
+                rcases h with h | rfl
+                · exact Or.inl h
+                · exact Or.inr (Or.inl rfl)
+              · simp only [he, hmk, Bool.false_eq_true, if_false, hres,
+                  if_false, AState.setVal] at h
+                rcases h with h | rfl
+                · exact Or.inl h
+                · exact Or.inr (Or.inl rfl)
+          | _ =>
+            simp only [he, AState.setVal] at h
+            rcases h with h | rfl
+            · exact Or.inl h
+            · exact Or.inr (Or.inl rfl)
+        | some r =>
+          cases heff : e.effect with
+          | setsSlot b =>
+            cases b <;>
+              simp only [heff, AState.setVal, AState.joinProv] at h <;>
+              rcases h with h | rfl
+            all_goals
+              first
+                | exact Or.inl h
+                | exact Or.inr (Or.inl rfl)
+          | unrelated =>
+            simp only [heff, AState.setVal] at h
+            by_cases hres : e.result = .none <;>
+              simp only [hres, if_true, if_false] at h <;>
+              rcases h with h | rfl
+            all_goals
+              first
+                | exact Or.inl h
+                | exact Or.inr (Or.inl rfl)
+          | _ =>
+            simp only [heff, AState.setVal, AState.joinProv] at h
+            rcases h with h | rfl
+            · exact Or.inl h
+            · exact Or.inr (Or.inl rfl)
+    | litCall param arg =>
+      simp only [hop] at h
+      rcases h with h | rfl | rfl
+      · exact Or.inl h
+      · exact Or.inr (Or.inl rfl)
+      · exact Or.inr (Or.inr ⟨y, _, rfl, rfl⟩)
+    | root known =>
+      cases known with
+      | true =>
+        simp only [hop, AState.setVal] at h
+        rcases h with h | rfl
+        · exact Or.inl h
+        · exact Or.inr (Or.inl rfl)
+      | false =>
+        simp only [hop] at h
+        rcases h with h | rfl
+        · exact Or.inl h
+        · exact Or.inr (Or.inl rfl)
+    | store a v =>
+      simp only [hop] at h
+      rcases h with h | rfl
+      · exact Or.inl ((storeTokens_defs (p := p) (a := a) (s.vals v)) ▸ h)
+      · exact Or.inr (Or.inl rfl)
+    | load a =>
+      simp only [hop, AState.setCtx, AState.setVal] at h
+      rcases h with h | rfl
+      · exact Or.inl h
+      · exact Or.inr (Or.inl rfl)
+    | mkClosure e =>
+      simp only [hop, AState.setVal] at h
+      rcases h with h | rfl
+      · exact Or.inl h
+      · exact Or.inr (Or.inl rfl)
+    | _ =>
+      simp only [hop] at h
+      rcases h with h | rfl
+      · exact Or.inl h
+      · exact Or.inr (Or.inl rfl)
+
+theorem transfer_defs_of {p : Prog} {s : AState} {x y : Nat}
+    (h : s.defs y) : (transfer p s x).defs y := by
+  unfold transfer
+  cases hop : p.ops[x]? with
+  | none => exact h
+  | some op =>
+    cases op with
+    | unknown =>
+      simp only [hop, AState.setCtx, AState.setVal]
+      exact Or.inl h
+    | nilConst =>
+      simp only [hop, AState.setVal]
+      exact Or.inl h
+    | call ei recv fresh =>
+      cases hcat : catalog[ei]? with
+      | none =>
+        simp only [hop, hcat, AState.setVal]
+        exact Or.inl h
+      | some e =>
+        simp only [hop, hcat]
+        unfold callTransfer
+        cases recv with
+        | none =>
+          cases he : e.recv with
+          | none =>
+            by_cases hmk : makesObject e = true
+            · simp only [he, hmk, if_true, AState.setVal,
+                AState.joinProv]
+              exact Or.inl h
+            · by_cases hres : e.result = .none
+              · simp only [he, hmk, Bool.false_eq_true, if_false, hres,
+                  if_true, AState.setVal]
+                exact Or.inl h
+              · simp only [he, hmk, Bool.false_eq_true, if_false, hres,
+                  if_false, AState.setVal]
+                exact Or.inl h
+          | _ =>
+            simp only [he, AState.setVal]
+            exact Or.inl h
+        | some r =>
+          cases heff : e.effect with
+          | setsSlot b =>
+            cases b <;>
+              simp only [heff, AState.setVal, AState.joinProv] <;>
+              exact Or.inl h
+          | unrelated =>
+            simp only [heff, AState.setVal]
+            by_cases hres : e.result = .none <;>
+              simp only [hres, if_true, if_false] <;>
+              exact Or.inl h
+          | _ =>
+            simp only [heff, AState.setVal, AState.joinProv]
+            exact Or.inl h
+    | litCall param arg =>
+      simp only [hop]
+      exact Or.inl h
+    | root known =>
+      cases known with
+      | true =>
+        simp only [hop, AState.setVal]
+        exact Or.inl h
+      | false =>
+        simp only [hop]
+        exact Or.inl h
+    | store a v =>
+      simp only [hop]
+      exact Or.inl ((storeTokens_defs (p := p) (a := a) (s.vals v)).symm ▸ h)
+    | load a =>
+      simp only [hop, AState.setCtx, AState.setVal]
+      exact Or.inl h
+    | mkClosure e =>
+      simp only [hop, AState.setVal]
+      exact Or.inl h
+    | _ =>
+      simp only [hop]
+      exact Or.inl h
+
+/-- A transfer changes no value but its own id's and a func
+literal's parameter's. -/
+theorem transfer_vals_ne {p : Prog} {s : AState} {x y : Nat}
+    (hyx : y ≠ x)
+    (hyparam : ∀ param arg, p.ops[x]? = some (.litCall param arg) →
+      y ≠ param) :
+    (transfer p s x).vals y = s.vals y := by
+  unfold transfer
+  cases hop : p.ops[x]? with
+  | none => rfl
+  | some op =>
+    cases op with
+    | unknown =>
+      simp only [hop, AState.setCtx]
+      exact AState.setVal_vals_ne hyx _
+    | nilConst =>
+      simp only [hop]
+      exact AState.setVal_vals_ne hyx _
+    | call ei recv fresh =>
+      cases hcat : catalog[ei]? with
+      | none =>
+        simp only [hop, hcat]
+        exact AState.setVal_vals_ne hyx _
+      | some e =>
+        simp only [hop, hcat]
+        unfold callTransfer
+        cases recv with
+        | none =>
+          cases he : e.recv with
+          | none =>
+            by_cases hmk : makesObject e = true
+            · simp only [he, hmk, if_true]
+              rw [AState.setVal_vals_ne hyx, AState.joinProv_vals]
+            · by_cases hres : e.result = .none
+              · simp only [he, hmk, Bool.false_eq_true, if_false, hres,
+                  if_true]
+                exact AState.setVal_vals_ne hyx _
+              · simp only [he, hmk, Bool.false_eq_true, if_false, hres,
+                  if_false]
+                exact AState.setVal_vals_ne hyx _
+          | _ =>
+            simp only [he]
+            rw [AState.setVal_vals_ne hyx, havoc_vals]
+        | some r =>
+          cases heff : e.effect with
+          | setsSlot b =>
+            cases b <;>
+              simp only [heff, AState.joinProv] <;>
+              rw [AState.setVal_vals_ne hyx]
+          | unrelated =>
+            simp only [heff]
+            by_cases hres : e.result = .none <;>
+              simp only [hres, if_true, if_false] <;>
+              rw [AState.setVal_vals_ne hyx]
+          | _ =>
+            simp only [heff, AState.joinProv]
+            rw [AState.setVal_vals_ne hyx]
+    | litCall param arg =>
+      simp only [hop]
+      have hy : y ≠ param := hyparam param arg hop
+      simp only [hy, if_false]
+      exact AState.setVal_vals_ne hyx _
+    | root known =>
+      cases known with
+      | true =>
+        simp only [hop]
+        exact AState.setVal_vals_ne hyx _
+      | false => rfl
+    | store a v =>
+      simp only [hop]
+      exact congrFun (storeTokens_vals _) y
+    | load a =>
+      simp only [hop, AState.setCtx]
+      exact AState.setVal_vals_ne hyx _
+    | mkClosure e =>
+      simp only [hop]
+      exact AState.setVal_vals_ne hyx _
+    | _ => rfl
+
+
 end Abstract
 
 end ZerologLintCtx
