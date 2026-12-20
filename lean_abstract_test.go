@@ -42,7 +42,7 @@
 // that may hold none; and its escaping interference, which joins
 // unknown into what an escaping closure captures — the test holds
 // them to a budget of differences in each direction, stated in
-// abstractAllowance, rather than equality. The budget is tight: a
+// programAbstractAllowance, rather than equality. The budget is tight: a
 // difference past it, in either direction, is a bug in one of them,
 // and a seeded bug that widens a difference is a control.
 //
@@ -73,15 +73,15 @@ func TestProgramAbstractAgreesWithLean(t *testing.T) {
 	setExportCatalog(t)
 	for _, mode := range []string{"variables", "memory-fields", "memory-elements", "called", "deferred", "escaping"} {
 		t.Run(mode, func(t *testing.T) {
-			checkAbstractPrograms(t, mode, 100)
+			programAbstractCheck(t, mode, 100)
 		})
 	}
 }
 
-// checkAbstractPrograms generates programs of one fragment, holds the
+// programAbstractCheck generates programs of one fragment, holds the
 // abstract interpretation to the Lean domain on each terminator both
 // ways, and requires the shapes the fragment is for.
-func checkAbstractPrograms(t *testing.T, mode string, programs int) {
+func programAbstractCheck(t *testing.T, mode string, programs int) {
 	t.Helper()
 	rng := rand.New(rand.NewPCG(454, uint64(len(mode))))
 	sources := make([]string, programs)
@@ -156,19 +156,19 @@ func checkAbstractPrograms(t *testing.T, mode string, programs int) {
 	t.Logf("shapes: %v", shapes)
 	t.Logf("allowances: %v", allowances)
 	for name, n := range allowances {
-		if n > abstractAllowance(mode) {
+		if n > programAbstractAllowance(mode) {
 			t.Errorf("%s: %d differences, past the budget of %d for %s",
-				name, n, abstractAllowance(mode), mode)
+				name, n, programAbstractAllowance(mode), mode)
 		}
 	}
-	requireProgramFloors(t, shapes, abstractFloors(mode, programs))
+	requireProgramFloors(t, shapes, programAbstractFloors(mode, programs))
 }
 
-// abstractAllowance is the budget of verdict differences a fragment
+// programAbstractAllowance is the budget of verdict differences a fragment
 // may have in each direction, where the domains are recorded to
 // differ. It is the count the seeded generator gives, with a small
 // margin, so a transfer change that widens a difference fails here.
-func abstractAllowance(mode string) int {
+func programAbstractAllowance(mode string) int {
 	switch mode {
 	case "variables":
 		return 6
@@ -187,10 +187,10 @@ func abstractAllowance(mode string) int {
 	}
 }
 
-// abstractFloors is what each fragment must reach, so a generator
+// programAbstractFloors is what each fragment must reach, so a generator
 // change that stops writing a shape fails here rather than silently
 // holding the domains to less.
-func abstractFloors(mode string, programs int) map[string]int {
+func programAbstractFloors(mode string, programs int) map[string]int {
 	switch mode {
 	case "variables":
 		return map[string]int{
