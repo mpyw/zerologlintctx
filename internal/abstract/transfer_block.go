@@ -41,10 +41,8 @@ func (ctx *fixpointContext) transferBlock(in *domain.State, edges [][]*domain.St
 	b := ctx.block
 	st := in.Clone()
 	// Prune values that are not live into the block.
-	for v := range st.Vals {
-		if !ctx.info.fixpointLiveHas(ctx.info.liveIn[b.Index], v) {
-			delete(st.Vals, v)
-		}
+	for _, v := range ctx.info.deadAtEntry[b.Index] {
+		delete(st.Vals, v)
 	}
 	// Phis take the join of their edges.
 	for _, instr := range b.Instrs {
@@ -305,9 +303,6 @@ func (ctx *fixpointContext) transferReturn(st *domain.State, instr *ssa.Return) 
 	retState.Cells = make(map[domain.Cell]domain.Value, len(ctx.e.writtenCells[ctx.fn])+16)
 	retState.Prov = make(map[int]domain.Prov, len(st.Prov))
 	retState.Concurrent = make(map[int]bool, len(st.Concurrent))
-	retState.MustCells = make(map[string]domain.MustCell, len(st.MustCells))
-	retState.MustProv = make(map[string]domain.Prov, len(st.MustProv))
-	retState.MustAlias = make(map[string]string, len(st.MustAlias))
 	for cell := range ctx.e.writtenCells[ctx.fn] {
 		if val, ok := st.Cells[cell]; ok {
 			retState.Cells[cell] = val
@@ -335,15 +330,14 @@ func (ctx *fixpointContext) transferReturn(st *domain.State, instr *ssa.Return) 
 	for obj := range st.Concurrent {
 		retState.Concurrent[obj] = true
 	}
-	for key, fact := range st.MustCells {
-		retState.MustCells[key] = fact
-	}
-	for key, prov := range st.MustProv {
-		retState.MustProv[key] = prov
-	}
-	for key, alias := range st.MustAlias {
-		retState.MustAlias[key] = alias
-	}
+	// The must-write layer is shared, as the weak layer is: a
+	// write to it copies first, so the escape handling below
+	// does not reach the return state's facts. The provenances
+	// and concurrent objects are copied, because that handling
+	// writes them in st after the snapshot.
+	retState.MustCells, retState.MustProv, retState.MustAlias = st.MustCells, st.MustProv, st.MustAlias
+	retState.MustID, retState.MustShared = st.MustID, true
+	st.MustShared = true
 	retState.ShareWeakLayer(st)
 	ctx.returnStates = append(ctx.returnStates, retState)
 	if len(instr.Results) > 0 {

@@ -562,18 +562,21 @@ func (e *fixpointEngine) closureObj(instr ssa.Instruction, fn *ssa.Function, loo
 }
 
 // fixpointFuncInfo is what is known of a function's control flow: which
-// blocks are in a loop, and which values are live where. The live
-// sets are bitsets over the function's values: a map per block and
-// per instruction, kept for every function of a package, is more
-// memory than the states it prunes.
+// blocks are in a loop, and which values die where. The live sets
+// themselves are bitsets over the function's values, kept only
+// while the dead lists are derived from them: a map per block
+// and per instruction, kept for every function of a package, is
+// more memory than the states it prunes.
 type fixpointFuncInfo struct {
 	//declscope:shared // the engine the other stages run on
 	loopBlock []bool
-	// valueIndex numbers the values of the function, for the
-	// live bitsets.
-	valueIndex map[ssa.Value]int
+	// deadAtEntry is the values to prune from the state at a
+	// block's entry: live at the end of a predecessor, or a
+	// parameter or free variable at the entry and recover
+	// blocks, and not live into the block.
+	//
 	//declscope:shared // the engine the other stages run on
-	liveIn [][]uint64
+	deadAtEntry [][]ssa.Value
 	// deadBefore is the values to prune from the state before
 	// each instruction: live before the previous instruction, or
 	// defined by it or by a Phi of the block, and not live before
@@ -584,27 +587,20 @@ type fixpointFuncInfo struct {
 	deadBefore map[ssa.Instruction][]ssa.Value
 }
 
-// fixpointLiveHas reports whether v is in the live bitset bits.
-//
-//declscope:shared // the engine the other stages run on
-func (info *fixpointFuncInfo) fixpointLiveHas(bits []uint64, v ssa.Value) bool {
-	i, ok := info.valueIndex[v]
-	return ok && bits[i/64]&(1<<uint(i%64)) != 0
-}
-
 func (e *fixpointEngine) infoOf(fn *ssa.Function) *fixpointFuncInfo {
 	if info, ok := e.infos[fn]; ok {
 		return info
 	}
 	info := &fixpointFuncInfo{
-		loopBlock:  fixpointLoopBlocks(fn),
-		valueIndex: make(map[ssa.Value]int),
-		deadBefore: make(map[ssa.Instruction][]ssa.Value),
+		loopBlock:   fixpointLoopBlocks(fn),
+		deadAtEntry: make([][]ssa.Value, len(fn.Blocks)),
+		deadBefore:  make(map[ssa.Instruction][]ssa.Value),
 	}
+	valueIndex := make(map[ssa.Value]int)
 	index := func(v ssa.Value) {
 		if v != nil {
-			if _, ok := info.valueIndex[v]; !ok {
-				info.valueIndex[v] = len(info.valueIndex)
+			if _, ok := valueIndex[v]; !ok {
+				valueIndex[v] = len(valueIndex)
 			}
 		}
 	}
@@ -624,20 +620,20 @@ func (e *fixpointEngine) infoOf(fn *ssa.Function) *fixpointFuncInfo {
 			}
 		}
 	}
-	words := (len(info.valueIndex) + 63) / 64
+	words := (len(valueIndex) + 63) / 64
 	set := func(bits []uint64, v ssa.Value) {
-		if i, ok := info.valueIndex[v]; ok {
+		if i, ok := valueIndex[v]; ok {
 			bits[i/64] |= 1 << uint(i%64)
 		}
 	}
 	clear := func(bits []uint64, v ssa.Value) {
-		if i, ok := info.valueIndex[v]; ok {
+		if i, ok := valueIndex[v]; ok {
 			bits[i/64] &^= 1 << uint(i%64)
 		}
 	}
-	info.liveIn = make([][]uint64, len(fn.Blocks))
-	for i := range info.liveIn {
-		info.liveIn[i] = make([]uint64, words)
+	liveIn := make([][]uint64, len(fn.Blocks))
+	for i := range liveIn {
+		liveIn[i] = make([]uint64, words)
 	}
 	// liveOut is the set live at the end of b: the live-in of its
 	// successors, with a Phi operand used at the end of the
@@ -645,7 +641,7 @@ func (e *fixpointEngine) infoOf(fn *ssa.Function) *fixpointFuncInfo {
 	liveOut := func(b *ssa.BasicBlock) []uint64 {
 		live := make([]uint64, words)
 		for _, succ := range b.Succs {
-			for i, w := range info.liveIn[succ.Index] {
+			for i, w := range liveIn[succ.Index] {
 				live[i] |= w
 			}
 			for _, instr := range succ.Instrs {
@@ -681,19 +677,19 @@ func (e *fixpointEngine) infoOf(fn *ssa.Function) *fixpointFuncInfo {
 				}
 			}
 			for w := range live {
-				if live[w] != info.liveIn[i][w] {
+				if live[w] != liveIn[i][w] {
 					changed = true
 				}
 			}
-			info.liveIn[i] = live
+			liveIn[i] = live
 		}
 	}
 	// Live-before sets, kept only as the dead-before lists the
 	// transfer prunes by: the state at an instruction holds the
 	// values live before the previous one and the value it
 	// defined, so what dies between the two is what to delete.
-	values := make([]ssa.Value, len(info.valueIndex))
-	for v, i := range info.valueIndex {
+	values := make([]ssa.Value, len(valueIndex))
+	for v, i := range valueIndex {
 		values[i] = v
 	}
 	for _, b := range fn.Blocks {
@@ -715,7 +711,7 @@ func (e *fixpointEngine) infoOf(fn *ssa.Function) *fixpointFuncInfo {
 		// Before the first instruction the state holds what is
 		// live into the block and what its Phis defined.
 		prev := make([]uint64, words)
-		copy(prev, info.liveIn[b.Index])
+		copy(prev, liveIn[b.Index])
 		for _, instr := range b.Instrs {
 			phi, isPhi := instr.(*ssa.Phi)
 			if !isPhi {
@@ -742,6 +738,41 @@ func (e *fixpointEngine) infoOf(fn *ssa.Function) *fixpointFuncInfo {
 				set(prev, v)
 			}
 		}
+	}
+	// The values that die at a block's entry: what a predecessor
+	// held at its terminator, and at the entry and recover
+	// blocks what the entry state holds, that is not live into
+	// the block. The state at the entry holds no other values:
+	// an edge state is pruned to what is live before its
+	// terminator, and the entry state holds the parameters and
+	// free variables.
+	for _, b := range fn.Blocks {
+		candidates := make([]uint64, words)
+		for _, pred := range b.Preds {
+			for i, w := range liveOut(pred) {
+				candidates[i] |= w
+			}
+			if n := len(pred.Instrs); n > 0 {
+				for _, op := range pred.Instrs[n-1].Operands(nil) {
+					set(candidates, *op)
+				}
+			}
+		}
+		if b.Index == 0 || b == fn.Recover {
+			for _, param := range fn.Params {
+				set(candidates, param)
+			}
+			for _, free := range fn.FreeVars {
+				set(candidates, free)
+			}
+		}
+		var dead []ssa.Value
+		for w := range candidates {
+			for died := candidates[w] &^ liveIn[b.Index][w]; died != 0; died &= died - 1 {
+				dead = append(dead, values[w*64+bits.TrailingZeros64(died)])
+			}
+		}
+		info.deadAtEntry[b.Index] = dead
 	}
 	e.infos[fn] = info
 	return info
