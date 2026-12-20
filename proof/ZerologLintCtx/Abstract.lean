@@ -8,9 +8,13 @@ interpretation: at each program point, what each SSA value may hold, what
 each abstract cell may hold, and the context state of each abstract
 object. This file is that domain as Lean definitions, and the soundness
 statement the redesign asks for. It is step 2 of the migration in the
-redesign: the definitions and the statement, with no proof yet and no Go
-change. The Go prototype is written against these definitions; a transfer
-rule that is not here does not go into the prototype.
+redesign, with the step 4 refinement the shadow measurement asked for:
+an unknown object per unknown origin — a parameter, in `Prog` — instead
+of one unknown object per type, a store to its cell strong on itself and
+weak on every cell it may alias, and a store to a known allocation site
+weak on the unknown objects of its type. There is no proof yet. The Go
+prototype is written against these definitions; a transfer rule that is
+not here does not go into the prototype.
 
 What is here, in order:
 
@@ -70,23 +74,72 @@ logs or writes is outside the model. The program shape is `Prog.wf`, as
 in #404, which refuses a struct stored whole and a closure made in a
 closure, among the rest of `Prog.wfClo`; the concrete semantics allows
 the nested closure, and the abstract flow over-approximates it, but the
-statement is only made for `Prog.wf` programs. What `Prog` cannot say
-yet is recorded at the definition it limits: it has no branch condition,
-so nil-check refinement (`refineNil`) is defined but not applied; it
-has no type on a root or an unknown value, so every pointer parameter
-shares the one unknown object and an unknown value is the unknown token;
-it has no context value, so a call carries the `fresh` flag where the
+statement is only made for `Prog.wf` programs.
+
+The per-origin unknown objects rest on hypotheses of their own, about
+the correspondence between a run and the abstract objects, which the
+proof's concretization relation must discharge or the exporter and the
+Go domain must keep:
+
+* **May-alias is complete.** `mayAlias` over-approximates concrete
+  aliasing: two abstract objects that one concrete object can be, on
+  some run, are the same abstract object or `mayAlias` holds of them.
+  In particular the type an object is given (`objTy`, and the `ATy` of
+  an unknown object) is sound: objects of different `ATy` never alias,
+  so a type the domain tells apart must be a type Go tells apart, and
+  two allocation sites never alias, so a site object is one allocation
+  site and not a summary of several. A global, a value read from a
+  channel or a map, and a value an unseen call returns are unknown
+  origins like a parameter only when they are given an origin and a
+  type that keep this true.
+* **An unknown origin is one instance.** The object of an unknown
+  origin stands for the one concrete object that origin gives, for the
+  whole run, as a parameter does. That is what its strong update
+  rests on: a store through it overwrites that instance's cell, and
+  the may-alias cells keep the weak write. An origin that summarizes
+  many instances — a value received or returned in a loop, read from
+  a global that other code writes — is a site-like summary, and a
+  strong update on it needs the site conditions (`strongStore`,
+  `strongObject`) instead, or the origin must be split. In `Prog` the
+  only unknown origin is a pointer parameter (`Op.root false`), which
+  is one instance by construction.
+* **Every write weak-writes its aliases.** A store, an in-place `Ctx`
+  or `Discard`, `Logger.UpdateContext` and the havoc of an unseen call
+  are the writes the domain models, and each joins what it writes into
+  every may-alias cell or object, which is what lets a load read its
+  own cell alone. A write the domain does not model — through an
+  address passed to an unseen call, by a goroutine or a closure the
+  flow does not join, by another function through a global — must
+  havoc what it can reach and its aliases, or the program is outside
+  the statement. Summary application in the Go domain is such a
+  write: joining a summary's may-writes into the caller's cells
+  without their may-alias cells would break this, however the summary
+  itself was computed.
+
+What `Prog` cannot say yet is recorded at the definition it limits: it
+has no branch condition, so nil-check refinement (`refineNil`) is
+defined but not applied; it has no type on a root or an unknown value,
+so every pointer parameter is an unknown origin of the one untyped
+`other 0` — each parameter its own object, all of them may-aliasing
+each other and every variable the function makes, which is the sound
+direction and the precision a typed program would recover — and an
+unknown value of the chain (`Op.unknown`, a parameter event or what an
+unseen call returns) is still the unknown token, not an unknown object
+of its origin, so the strong provenance update an unknown object
+allows (`strongProvObject`) is not reached for it in this shape; it
+has no context value, so a call carries the `fresh` flag where the
 domain carries a `CtxVal`; a func literal is only the one that returns
 its parameter (`Op.litParam`, `Op.litCall`), where the redesign has a
 summary for every literal and declared function of the package, and an
-unseen call is `Op.unknown`, which havocs what the state can reach; its
-arguments are not in the program, so an address or an event passed to
-one is an escape the strong-update predicates cannot see, and the
-exporter must refuse or havoc such a program. A deferred terminator is
-a terminator in a deferred closure's body in this shape; a `defer` of
-a terminator call itself, which the exporter for the in-place model
-gives as a call where it is deferred, needs a form of its own before
-the statement speaks about it, since it logs at the return.
+unseen call is `Op.unknown`, which havocs what the state can reach and
+its aliases; its arguments are not in the program, so an address or an
+event passed to one is an escape the strong-update predicates cannot
+see, and the exporter must refuse or havoc such a program. A deferred
+terminator is a terminator in a deferred closure's body in this shape;
+a `defer` of a terminator call itself, which the exporter for the
+in-place model gives as a call where it is deferred, needs a form of
+its own before the statement speaks about it, since it logs at the
+return.
 -/
 
 namespace ZerologLintCtx
@@ -96,18 +149,23 @@ namespace Abstract
 /-! ## Abstract objects, tokens and cells
 
 An abstract object stands for the concrete objects one allocation site
-makes, over every run and every iteration of a loop, or, for a parameter,
-a global and a value an unseen call returns, the one unknown object of
-its type. Two pointer parameters of one type hold the same unknown
-object, so a store through one is a store to the cell a read of the
-other sees (#453). -/
+makes, over every run and every iteration of a loop, or, for a value
+the analysis cannot see made — a parameter, a global, a value an unseen
+call returns — the unknown object of that origin, one per origin, not
+one per type. Two pointer parameters of one type hold different
+unknown objects that may alias (`mayAlias`), so a store through one is
+strong on its own cell, which a read through the same parameter sees
+alone, and weak on the other's cell, which a read through the other
+joins (#453). That is the precision the one unknown object per type
+gave up, bought with the weak writes. -/
 
-/-- The type an unknown object is the unknown object of. `other k` is a
-type the chain does not follow — a struct, a slice, a map, a channel —
-told apart by `k`, so two parameters of different such types do not
-alias. `Prog` gives no type to a root, so the transfer below uses
-`other 0` for every pointer parameter: all of them may alias, which is
-the sound direction and the precision a typed program would recover. -/
+/-- The type of an abstract object, for may-alias. `other k` is a type
+the chain does not follow — a struct, a slice, a map, a channel — told
+apart by `k`, so two parameters of different such types do not alias.
+`Prog` gives no type to a root, so the transfer below uses `other 0`
+for every pointer parameter and for every variable the function makes:
+all of them may alias, which is the sound direction and the precision
+a typed program would recover. -/
 inductive ATy where
   | event
   | logger
@@ -117,21 +175,30 @@ inductive ATy where
 
 /-- An abstract object: the objects the instruction `x` makes — a zerolog
 call that makes an event, a Logger or a Context, a variable or slice
-that is made (`Op.root`), a closure that is made — or the unknown object
-of a type. A chain method of `Event` returns its receiver and makes
-nothing; a method of `Logger` or `Context` returns a copy and makes the
-object of its own call site. -/
+that is made (`Op.root`), a closure that is made — or the unknown
+object of the origin `origin`, of type `ty`: the one concrete object
+that origin gives, a parameter's pointee in `Prog`, where `origin` is
+the parameter's id. A chain method of `Event` returns its receiver and
+makes nothing; a method of `Logger` or `Context` returns a copy and
+makes the object of its own call site. -/
 inductive AObj where
   | site (x : Nat)
-  | unknown (ty : ATy)
+  | unknown (origin : Nat) (ty : ATy)
   deriving DecidableEq, Repr
+
+/-- Whether an object is an unknown object, of an origin the analysis
+cannot see made. -/
+def AObj.isUnknown : AObj → Bool
+  | .unknown _ _ => true
+  | .site _ => false
 
 /-- A cell: a place that holds an abstract value and can be written. A
 field or element of an abstract object, a local variable, a captured
-variable and a global are cells; a cell of the unknown object is a cell
-like any other, so a field of a caller's struct is tracked, as one
-summary cell for every caller struct of the type. The path is the
-selections from the object, as `Place.path` is from a root. -/
+variable and a global are cells; a cell of an unknown object is a cell
+like any other, so a field of a caller's struct is tracked, one cell
+per parameter that may hold the struct, joined by the weak writes of
+the parameters that may alias it. The path is the selections from the
+object, as `Place.path` is from a root. -/
 structure ACell where
   obj : AObj
   path : List Sel
@@ -151,11 +218,14 @@ inductive Token where
   | unknown
   deriving DecidableEq, Repr
 
-/-- The type of the object a site makes, read from the program: the
-result type of a zerolog call, and `other` for a variable and a closure,
-which are told apart by their sites. -/
+/-- The type of an object, read from the program: an unknown object's
+own type; the result type of a zerolog call, for its site; `other 0`
+for a variable the function makes, the untyped type of a pointer
+parameter, so the two may alias; and `other x` for a closure and
+anything else, told apart by its site, since a closure is not a value
+a parameter of another type holds. -/
 def objTy (p : Prog) : AObj → ATy
-  | .unknown ty => ty
+  | .unknown _ ty => ty
   | .site x =>
     match p.ops[x]? with
     | some (.call ei _ _) =>
@@ -167,7 +237,38 @@ def objTy (p : Prog) : AObj → ATy
         | .context => .context
         | .none => .other x
       | none => .other x
+    | some (.root true) => .other 0
     | _ => .other x
+
+/-- Two abstract objects may be one concrete object: they are different
+objects of one type, and at least one of them is an unknown object.
+Two unknown objects of one type may alias, as two parameters may hold
+one pointer; an unknown object and an allocation site of its type may
+alias, as a value of unknown origin may be an object a known site
+made, escaped and come back; two sites never alias, as two allocation
+sites make different objects, and one site is one object over every
+iteration. The relation is symmetric by construction. That it
+over-approximates concrete aliasing — that objects it tells apart
+never alias — is the hypothesis named in the header. A write to one
+object weak-writes every object it may alias (`storeTokens`,
+`callTransfer`, `havoc`), which is what the relation is for. -/
+def mayAlias (p : Prog) (o o' : AObj) : Bool :=
+  o != o' && objTy p o == objTy p o' && (o.isUnknown || o'.isUnknown)
+
+/-- Two parameters of one type may alias; a parameter and a variable
+the function makes may alias, `Prog` giving neither a type; two
+variables never do; and neither do parameters of different types. -/
+example : mayAlias { ops := [.root true, .root true], blocks := [] }
+    (.unknown 2 (.other 0)) (.unknown 3 (.other 0)) = true := rfl
+
+example : mayAlias { ops := [.root true, .root true], blocks := [] }
+    (.unknown 2 (.other 0)) (.site 0) = true := rfl
+
+example : mayAlias { ops := [.root true, .root true], blocks := [] }
+    (.site 0) (.site 1) = false := rfl
+
+example : mayAlias { ops := [.root true], blocks := [] }
+    (.unknown 1 .event) (.unknown 2 .logger) = false := rfl
 
 /-! ## Provenance
 
@@ -193,7 +294,8 @@ inductive Provenance where
   | fresh
   /-- `Event.Discard` ran on it; it logs nothing. -/
   | disabled
-  /-- The caller's object, or one an unseen call may have changed. -/
+  /-- An unknown origin's object, or one an unseen call may have
+  changed. The provenance every unknown object starts with. -/
   | unknown
   deriving DecidableEq, Repr
 
@@ -245,8 +347,9 @@ singletons; the join of the two is what a typed program would give a
 Phi of a fresh and another context, and the transfers below are stated
 for it: a `Ctx` call adds the source when the argument may be another
 context and `fresh` when it may be fresh, and is taken to replace the
-context only in the derived state of a new object, never by removing a
-provenance a summary object may still have. -/
+context only in the derived state of a new object, or where an
+in-place update is strong (`strongProvObject`), never by removing a
+provenance a summary object or a may-alias may still have. -/
 inductive CtxKind where
   | fresh
   | other
@@ -268,8 +371,9 @@ abbrev AVal := Token → Prop
 what each cell may hold, the context state of each object, what each
 context value may be, and which values are defined on some path that
 reaches the point. Definedness is what an unseen call may havoc: the
-objects and cells the defined values reach. A value that is not defined
-holds the tokens its definition would give it — an address of a variable
+objects and cells the defined values reach, and their may-aliases. A
+value that is not defined holds the tokens its definition would give
+it — an address of a variable
 not yet made, the arguments of a func literal not yet called — and
 those tokens alone do not make the variable reachable. -/
 structure AState where
@@ -295,11 +399,15 @@ def top : AState :=
 
 /-- The join of two states is pointwise union: of the tokens each value
 and cell may hold, and of the provenances of each object. The domain is
-finite in a program and every transfer below is monotone under weak
-updates, so the least fixpoint is reached by iterating to stability and
-no widening is needed; the definition of the fixpoint does not need the
-iteration, and the proof that the iteration reaches it is the
-prototype's termination argument, not a guard. -/
+finite in a program — finitely many sites, unknown origins, cells,
+tokens and provenances, one unknown object per origin notwithstanding —
+and every transfer below is monotone under weak updates, the strong
+updates being confined to a cell or object whose value after the
+update does not depend on the value before it, so the least fixpoint
+is reached by iterating to stability and no widening is needed; the
+definition of the fixpoint does not need the iteration, and the proof
+that the iteration reaches it is the prototype's termination argument,
+not a guard. -/
 def join (a b : AState) : AState :=
   { vals := fun v t => a.vals v t ∨ b.vals v t,
     cells := fun c t => a.cells c t ∨ b.cells c t,
@@ -343,23 +451,28 @@ def setCtx (s : AState) (x : Nat) (v : CtxVal) : AState :=
 /-- `s` with provenances joined into the state of `o`. An object is a
 summary over the runs and iterations that made it, so a call that makes
 it again, or changes it in place on one path, joins: what another run
-left there is still may-be. -/
+left there is still may-be. The weak provenance write of an in-place
+call is this join into the receiver's objects and every object they
+may alias, in `callTransfer`. -/
 def joinProv (s : AState) (o : AObj) (ps : ProvSet) : AState :=
   { s with prov := fun o' q => s.prov o' q ∨ (o' = o ∧ ps q) }
 
-/-- `s` with tokens joined into a cell: a weak update. A store through a
-value that may hold several objects writes the cell of each, and what
-the cell held stays, because another run, another iteration or another
-alias may still read it. Weak updates are what make the transfers
-monotone, and what catches a store through a pointer that may alias
-the one a read goes through (#453). -/
+/-- `s` with tokens joined into a cell: a weak update, the write a
+store makes into every cell it may write but the one it strongly
+updates — the cells of the objects its address may alias, and the
+summary cells of its own object. What the cell held stays, because
+another run, another iteration or another alias may still read it.
+Weak updates are what make the transfers monotone, and what catches a
+store through a pointer that may alias the one a read goes through
+(#453), now that the two pointers hold different objects. -/
 def joinCell (s : AState) (c : ACell) (v : AVal) : AState :=
   { s with cells := fun c' t => s.cells c' t ∨ (c' = c ∧ v t) }
 
 /-- `s` with a cell holding only `v`: a strong update, allowed only
 where `strongStore` says the cell is the one concrete cell the store
-writes, of a variable that has not escaped and is not captured, so no
-other run reads what was there. Everywhere else, weak. -/
+writes — of a variable that has not escaped and is not captured, or of
+an unknown origin, whose one instance the store overwrites while the
+may-alias cells keep the weak write. Everywhere else, weak. -/
 def setCell (s : AState) (c : ACell) (v : AVal) : AState :=
   { s with cells := fun c' t => if c' = c then v t else s.cells c' t }
 
@@ -381,22 +494,26 @@ theorem AState.le_join_right (a b : AState) : b.le (a.join b) :=
    fun _ _ h => Or.inr h, fun _ h => Or.inr h⟩
 
 /-- The tokens a state can reach from its defined values, through the
-cells their addresses name: what an unseen call may havoc, and what a
-store through an unknown address may write. -/
+cells their addresses name: what an unseen call may havoc, with the
+cells and objects they may alias, and what a store through an unknown
+address may write. -/
 inductive ReachTok (s : AState) : Token → Prop where
   | val {v : Nat} {t : Token} : s.defs v → s.vals v t → ReachTok s t
   | cell {c : ACell} {t : Token} : ReachTok s (.addr c) → s.cells c t → ReachTok s t
 
 /-- The state at the entry of the function. A pointer parameter holds
-the address of the unknown object — one object for every parameter,
-since `Prog` gives no type to tell them apart — whose cells hold the
-unknown token, what the caller left, and whose provenance is `unknown`.
-A global is the same cell. Everything else is bottom until a path makes
-it. -/
+the address of its own unknown object, one per parameter, whose cells
+hold the unknown token, what the caller left, and whose provenance is
+`unknown`. A global is an unknown origin of its own, the same way.
+Everything else is bottom until a path makes it. The unknown token in
+every cell of an unknown object is what a load reads before any store,
+and what the first strong store through that parameter replaces in its
+own cell while the may-alias cells keep it, joined with what was
+stored. -/
 def initialState : AState :=
   { AState.bot with
-    cells := fun c t => (∃ ty, c.obj = .unknown ty) ∧ t = .unknown,
-    prov := fun o q => (∃ ty, o = .unknown ty) ∧ q = .unknown }
+    cells := fun c t => c.obj.isUnknown = true ∧ t = .unknown,
+    prov := fun o q => o.isUnknown = true ∧ q = .unknown }
 
 /-! ## Addresses, places and strong updates
 
@@ -419,16 +536,18 @@ def selTokens (v : AVal) (sel : Sel) : AVal := fun t =>
 
 /-- The tokens an id that is not an instruction holds, derived from the
 state: a pointer parameter or a variable the function makes holds the
-address of its object — the unknown object for a parameter, its own
-site for a variable — a field or element address selects from its base,
-and the parameter of a func literal holds what its calls pass, joined
-over every call, which is the context-insensitive summary the redesign
+address of its object — the unknown object of its own origin for a
+parameter, of the untyped `other 0`, since `Prog` gives it no type,
+and its own site for a variable — a field or element address selects
+from its base, and the parameter of a func literal holds what its
+calls pass, joined over every call, which is the context-insensitive
+summary the redesign
 starts from. Any other id derives nothing; its value is set by the
 transfer of its instruction and carried by the flow. -/
 def derivedVals (p : Prog) (s : AState) (x : Nat) : AVal :=
   match p.ops[x]? with
   | some (.root true) => fun t => t = .addr ⟨.site x, []⟩
-  | some (.root false) => fun t => t = .addr ⟨.unknown (.other 0), []⟩
+  | some (.root false) => fun t => t = .addr ⟨.unknown x (.other 0), []⟩
   | some (.fieldAddr b k) => selTokens (s.vals b) (.fld k)
   | some (.indexAddr b ix) => selTokens (s.vals b) (.elem ix)
   | some (.litParam args) => fun t => ∃ a ∈ args, s.vals a t
@@ -461,17 +580,26 @@ def derivedState (p : Prog) (s : AState) : AState :=
   { AState.bot with vals := derivedVals p s, ctx := derivedCtx p s,
                     defs := derivedDefs p s }
 
-/-- How much of the cell `q` a store to the cell `c` writes: nothing,
-when they are cells of different objects — a variable the function
-makes is a new instance no parameter points to, and two such variables
-are two instances — and otherwise `Place.cover` of their paths, which
-is kept from the tracer's model because it is what strong and weak
-updates ask: two fields or two constant elements are one cell or
-disjoint, an element at a parameter is the same element wherever it is
-met, and any other pair of elements may be one. -/
-def cellCover (c q : ACell) : Cover :=
-  if c.obj ≠ q.obj then .none
-  else Place.cover ⟨0, c.path⟩ ⟨0, q.path⟩
+/-- How much of the cell `q` a store to the cell `c` writes.
+`Place.cover` of their paths, which is kept from the tracer's model
+because it is what strong and weak updates ask: two fields or two
+constant elements are one cell or disjoint, an element at a parameter
+is the same element wherever it is met, and any other pair of elements
+may be one. Of one object, that is the answer. Of two objects that may
+alias, the answer is capped at `may`: the store writes `q` when the
+two are one concrete object, and does not when they are two, so it is
+a weak write into `q`, never the strong update, however exact the
+paths are. Of two objects that do not may-alias — two variables the
+function makes, a variable and a parameter of a type it cannot be —
+nothing. A store weak-writes every cell it covers but `none`, which
+is every may-alias cell at a path the store may write; a load then
+reads its own cell alone (`loadTokens`), because every store that may
+have written the concrete cell has weak-written the abstract one. -/
+def cellCover (p : Prog) (c q : ACell) : Cover :=
+  if c.obj = q.obj then Place.cover ⟨0, c.path⟩ ⟨0, q.path⟩
+  else if mayAlias p c.obj q.obj then
+    if Place.cover ⟨0, c.path⟩ ⟨0, q.path⟩ = .none then .none else .may
+  else .none
 
 /-- The block an instruction is in, when it is in one. -/
 def defBlock (p : Prog) (x : Nat) : Option Nat := (p.pointOf x).map (·.1)
@@ -501,36 +629,71 @@ def addrEscapes (p : Prog) (r : Nat) : Bool :=
     | .phi edges => edges.contains r
     | _ => false
 
+/-- Whether a path names one exact cell: fields, constant elements
+and elements at a parameter index, which is one value wherever it is
+met. An element at a computed index is not exact, since its summary
+cell is every element the index may name; a store there is weak, into
+its own summary cell and every cell it may cover. -/
+def exactPath (path : List Sel) : Bool :=
+  path.all fun sel => match sel with
+    | .fld _ => true
+    | .elem (.const _) => true
+    | .elem (.once _) => true
+    | .elem .many => false
+
 /-- The cell a store at the address `a` may strongly update, when there
 is one: the place the address names outright — not a Phi of pointers
 and not a pointer read from memory, either of which may hold another
-cell on the run that stores — of a variable the function makes, in a
-block no path returns to, whose address does not escape and which no
-closure captures. Then the cell is one concrete cell, the store writes
-it on every run that reaches the store, and no deferred or escaping
-closure reads the instance an earlier iteration left, so what was there
-is gone. A field or a constant element of such a variable is such a
-cell; an element at a computed index is not, since the summary cell is
-every element the index may name. Every other store is weak. This
-predicate is stated once, here; the proof takes it as the condition
-above, and each way it can fail — an escaped address, a captured
-variable, a variable made in a loop, an address that may hold another
-cell — is a program on which a strong update reports nothing for a
-terminator that logs without the context, which is the counterexample
-the redesign asks to keep beside it. -/
+cell on the run that stores, and whose store is weak into every cell
+it may cover — at an exact path (`exactPath`), of one of two roots:
+
+* A variable the function makes, in a block no path returns to, whose
+  address does not escape and which no closure captures. Then the
+  summary cell is the one concrete cell, the store writes it on every
+  run that reaches the store, and no deferred or escaping closure
+  reads the instance an earlier iteration left, so what was there is
+  gone. The store still weak-writes the unknown objects of its type:
+  a value of unknown origin may be this variable, escaped and come
+  back, and a read through it must join what was stored.
+* A pointer parameter, the unknown object of its origin. The origin
+  is one instance for the whole run (the hypothesis in the header),
+  so the store overwrites that instance's cell whatever else holds
+  the pointer — captured by a closure, escaped to a call, stored in
+  memory, written in a loop — and what was there is gone from a read
+  through this parameter. No condition is asked of capture, escape or
+  loop, because each of those writes is itself a transfer: a store
+  through another holder weak-writes this cell, an unseen call that
+  was given the address havocs it and its aliases, and a closure's
+  writes join the flow at their points. What keeps the other holders
+  sound is the weak write into their cells, the may-alias cells of
+  `cellCover`, which `storeTokens` makes before it replaces this one.
+  This is the store the shadow measurement was about: `*p = …` read
+  back through `p` no longer joins what the caller left there.
+
+The transfer also asks that the address hold that cell's token alone,
+so a state in which the address may hold another cell stores weakly.
+This predicate is stated once, here; the proof takes it as the
+condition above, and each way it can fail — an escaped or captured
+variable, a variable made in a loop, a computed index, an address that
+may hold another cell, an unknown origin that summarizes many
+instances — is a program on which a strong update reports nothing for
+a terminator that logs without the context, which is the
+counterexample the redesign asks to keep beside it. -/
 def strongStore (p : Prog) (a : Nat) : Option ACell :=
   match p.place a with
   | some ⟨r, path⟩ =>
-    match p.ops[r]? with
-    | some (.root true) =>
-      if path.all (fun sel => match sel with | .fld _ => true | .elem (.const _) => true | _ => false) &&
-          !(captured p r) && !(addrEscapes p r) &&
-          (match defBlock p r with
-           | some b => !(p.following b).contains b
-           | none => false)
-      then some ⟨.site r, path⟩
-      else none
-    | _ => none
+    if !(exactPath path) then none
+    else
+      match p.ops[r]? with
+      | some (.root true) =>
+        if !(captured p r) && !(addrEscapes p r) &&
+            (match defBlock p r with
+             | some b => !(p.following b).contains b
+             | none => false)
+        then some ⟨.site r, path⟩
+        else none
+      | some (.root false) => some ⟨.unknown r (.other 0), path⟩
+      | _ => none
   | none => none
 
 /-- The value `x` escapes when it is stored or passed to a func
@@ -552,10 +715,11 @@ closure or later iteration holds an earlier event of the same site
 that a change in place does not reach. Then a `Ctx` call on a receiver
 that must hold this object alone replaces its provenance, as the
 redesign allows where the update is strong, and a chain
-`l.Info().Ctx(ctx).Msg("")` is silent. Everywhere else the update
-joins, and what was there stays: a `Ctx` call on a Phi of two events
-counts for neither alone (#431, #438), and an event made in a loop
-keeps the provenance of the iteration that was kept. -/
+`l.Info().Ctx(ctx).Msg("")` is silent, while the objects it may alias
+keep the weak write. Everywhere else the update joins, and what was
+there stays: a `Ctx` call on a Phi of two events counts for neither
+alone (#431, #438), and an event made in a loop keeps the provenance
+of the iteration that was kept. -/
 def strongObject (p : Prog) (x : Nat) : Bool :=
   !(objEscapes p x) &&
     (match defBlock p x with
@@ -580,6 +744,25 @@ def chainOrigin (p : Prog) : Nat → Nat → Option Nat
     | some (.call _ none _) => some y
     | _ => none
 
+/-- The object `o` may have its provenance replaced by an in-place
+call on the receiver `r`, when the receiver must hold `o` alone: a site
+object the chain of `r` was made at and `strongObject` allows, or an
+unknown object, whose origin is one instance for the whole run, as a
+store to its cell is strong on itself (`strongStore`). A `Ctx` call on
+a parameter event then replaces the `unknown` provenance it started
+with, and the terminator after it is silent; the objects it may alias
+keep the weak write, so a fresh `Ctx` call through one parameter joins
+`fresh` into the other, whose strong update had made it silent, and
+the terminator on the other reports again. In `Prog` a parameter event
+is `Op.unknown`, the unknown token, so no receiver holds an unknown
+object and this case is the typed domain's, stated here so the Go
+domain and this one are the same domain; an unknown origin that
+summarizes many instances needs the site conditions, as in
+`strongStore`. -/
+def strongProvObject (p : Prog) (r : Nat) : AObj → Prop
+  | .site y => chainOrigin p p.ops.length r = some y ∧ strongObject p y = true
+  | .unknown _ _ => True
+
 /-! ## What a zerolog call does to a provenance set
 
 The transfer of a call is `Entry.effect`, read forwards. A handoff makes
@@ -587,11 +770,14 @@ an event or Logger object whose state is the state of what it is made
 from; a chain call of `Logger` or `Context` makes a copy in the state
 of its receiver; `Logger.Output` keeps `stored` and drops the rest to
 `none`, as `Keeps` says; `Event.Ctx` writes every object its receiver
-may hold, joined, which is the in-place call with no separate walk:
+may hold, and every object those may alias, joined but where the
+update is strong, which is the in-place call with no separate walk:
 another variable holding the same object sees the write, because it
-holds the same token (#448); `Event.Discard` joins `disabled` into its
-receiver's objects and returns nil, so a Phi of an event and a `Discard`
-result holds both facts at once (#442). -/
+holds the same token (#448), and a variable holding an object that may
+be the same sees the weak write, because it may alias it;
+`Event.Discard` joins `disabled` the same way and returns nil, so a
+Phi of an event and a `Discard` result holds both facts at once
+(#442). -/
 
 /-- The state of a copy that drops the context slot, `Logger.Output`:
 `stored` is kept, by the analyzer's policy; `disabled` is kept, as the
@@ -619,11 +805,13 @@ def setCtxProvs (src : Provenance) (ctx : CtxVal) (ps : ProvSet) : ProvSet := fu
 receiver may hold: the source, when the argument may be another
 context, and `fresh`, when it may be fresh. What was there stays,
 because the receiver may hold several objects and the call runs on one
-of them, and because a site in a loop is the event of the latest
-iteration and the one kept from an earlier one. Where the receiver must hold one object
-that has not escaped and was not made in a loop, the transfer replaces
-instead (`strongObject`, `setCtxProvs`); the join here is every other
-case. -/
+of them, because a site in a loop is the event of the latest iteration
+and the one kept from an earlier one, and because an object the
+receiver's objects may alias is the event the call ran on only when
+the two are one. Where the receiver must hold one object whose update
+is strong, the transfer replaces that object's provenance instead
+(`strongProvObject`, `setCtxProvs`) and joins this into its aliases;
+the join here is every other case. -/
 def addCtxProvs (src : Provenance) (ctx : CtxVal) : ProvSet := fun q =>
   (q = src ∧ ctx .other) ∨ (q = .fresh ∧ ctx .fresh)
 
@@ -661,39 +849,98 @@ case the domain does not keep is a transfer that joins `unknown`,
 stated once. -/
 
 /-- Havoc: what an unseen call may do to what it can reach. The context
-state of every reachable object joins `unknown`, and every reachable
-cell joins the unknown token, because the call may have written
-anything there (#115) and may keep what it was given and use it later,
-so a later write to it is weak, which every write here already is
-outside `strongStore`. This is the choice with the largest precision
-cost in the redesign, and the measurement that may refine it is step 4
-of the migration; the sound reading is taken first. -/
-def havoc (s : AState) : AState :=
+state of every reachable object, and of every object it may alias,
+joins `unknown`, and every cell a reachable address may write — its
+own cells and their may-alias cells, by `cellCover` — joins the
+unknown token, because the call may have written anything there
+(#115), through the pointer it was given or through another that
+holds the same object, and may keep what it was given and use it
+later, so a later write to it is weak, which every write here already
+is outside `strongStore`. The may-alias part is not optional: a call
+given one parameter may write the object another parameter holds, and
+a strong store through the other, read back after the call, must join
+the unknown token the call may have left. This is the choice with the
+largest precision cost in the redesign, and the measurement that may
+refine it is step 4 of the migration; the sound reading is taken
+first. -/
+def havoc (p : Prog) (s : AState) : AState :=
   { s with
-    cells := fun c t => s.cells c t ∨ (ReachTok s (.addr c) ∧ t = .unknown),
-    prov := fun o q => s.prov o q ∨ (ReachTok s (.obj o) ∧ q = .unknown) }
+    cells := fun q t => s.cells q t ∨
+      ((∃ c, ReachTok s (.addr c) ∧ cellCover p c q ≠ .none) ∧
+        t = .unknown),
+    prov := fun o q => s.prov o q ∨
+      ((∃ o', ReachTok s (.obj o') ∧ (o' = o ∨ mayAlias p o' o = true)) ∧
+        q = .unknown) }
 
-/-- The tokens a load through the address tokens `v` gives: what every
-cell a store to which may write a cell the address may hold holds,
-joined. A load through the unknown token, or through nil, is the
-unknown token. -/
+/-- The tokens a load through the address tokens `v` gives: what the
+cell of each address token holds, and nothing else. A load does not
+join the may-alias cells, nor the summary cells of its own object:
+every store that may have written the concrete cell weak-wrote this
+abstract cell (`cellCover` in `storeTokens`), a havoc joined the
+unknown token into it, an unknown object's cell starts with the
+unknown token and a made variable's cells start with nil, so what the
+cell holds is already the join over every writer. That is the other
+half of the strong update: a store through a parameter replaces its
+own cell, and a load through the same parameter reads that cell alone,
+without the unknown token the caller left in a may-alias cell. A load
+through the unknown token, or through nil, is the unknown token. -/
 def loadTokens (s : AState) (v : AVal) : AVal := fun t =>
-  (∃ c c', v (.addr c) ∧ cellCover c' c ≠ .none ∧ s.cells c' t) ∨
+  (∃ c, v (.addr c) ∧ s.cells c t) ∨
   ((v .unknown ∨ v .nil) ∧ t = .unknown)
 
-/-- A store of the tokens `v` through the address tokens `a`: a weak
-update of every cell a cell the address may hold may write, and a
-strong update of the one cell `strongStore` names, when the address
-names it outright. A store through the unknown token or nil may write
-any cell, so every cell joins `v`. -/
+open Classical in
+/-- A store of the tokens `v` through the address tokens `a`, in two
+parts. First the weak write: `v` joins every cell a cell the address
+may hold may write (`cellCover`) — the summary cells of its own
+object, and the cells of every object it may alias, the same-type
+unknown objects and the known allocation sites alike, so a store
+through a parameter weak-writes a variable the function made and a
+store to that variable weak-writes the parameter's cell. Then, where
+`strongStore` names a cell and the address holds that cell's token
+alone, the strong update: that one cell holds only `v`, the weak
+write into it discarded, and every other cell keeps the join. A store
+through a Phi of pointers, a pointer read from memory or a computed
+index is the weak write alone, into every cell it may cover. A store
+through the unknown token or nil may write any cell, so every cell
+joins `v`, and no strong update follows it, the address holding more
+than the one token. -/
 def storeTokens (p : Prog) (s : AState) (a : Nat) (v : AVal) : AState :=
   let weak : AState :=
     { s with cells := fun q t => s.cells q t ∨
-        (∃ c, s.vals a (.addr c) ∧ cellCover c q ≠ .none ∧ v t) ∨
+        (∃ c, s.vals a (.addr c) ∧ cellCover p c q ≠ .none ∧ v t) ∨
         ((s.vals a .unknown ∨ s.vals a .nil) ∧ v t) }
   match strongStore p a with
-  | some c => weak.setCell c v
+  | some c =>
+    { weak with cells := fun q t =>
+        if q = c ∧ ∀ t, s.vals a t ↔ t = .addr c then v t
+        else weak.cells q t }
   | none => weak
+
+/-- The store the refinement is for, in a program of two pointer
+parameters and a variable: a store through the first parameter is
+strong on its own cell, which no longer holds what the caller left,
+and weak on the second parameter's cell and the variable's, which
+keep what they held and join what was stored; and a store to the
+variable weak-writes the parameters' cells. -/
+example :
+    let p : Prog := { ops := [.root false, .root false, .root true],
+                      blocks := [] }
+    let s : AState := { initialState with
+      vals := fun y t =>
+        (y = 0 ∧ t = .addr ⟨.unknown 0 (.other 0), []⟩) ∨
+        (y = 1 ∧ t = .addr ⟨.unknown 1 (.other 0), []⟩) ∨
+        (y = 2 ∧ t = .addr ⟨.site 2, []⟩) }
+    let s' := storeTokens p s 0 (fun t => t = .nil)
+    (∀ t, s'.cells ⟨.unknown 0 (.other 0), []⟩ t ↔ t = .nil) ∧
+    s'.cells ⟨.unknown 1 (.other 0), []⟩ .unknown ∧
+    s'.cells ⟨.unknown 1 (.other 0), []⟩ .nil ∧
+    s'.cells ⟨.site 2, []⟩ .nil ∧
+    (storeTokens p s 2 (fun t => t = .nil)).cells
+      ⟨.unknown 0 (.other 0), []⟩ .nil := by
+  refine ⟨?_, ?_, ?_, ?_, ?_⟩ <;> simp [storeTokens, strongStore,
+    Prog.place, Prog.placeOf, cellCover, mayAlias, objTy, exactPath,
+    initialState, AObj.isUnknown, Place.cover, Place.coverWith,
+    captured, addrEscapes, defBlock, Prog.pointOf]
 
 open Classical in
 /-- The transfer of a zerolog call: the instruction `x` is a call of the
@@ -706,17 +953,26 @@ says may be fresh or another. The cases are `Entry.effect`:
   (`silentAt`).
 * A method that returns its receiver gives the receiver's tokens,
   nil included. `Event.Ctx` also writes every object the receiver may
-  hold: joined with the source, or with `fresh`, and replaced where
-  the receiver must hold one object that has not escaped and was not
-  made in a loop (`strongObject`), which is what makes a chain silent.
-  It writes nothing into nil, so a `Ctx`
-  call on a Phi of an event and nil updates the event and not the nil
-  (#442), and a call under a nil check is the same transfer with the
-  nil token refined away on the edge (`refineNil`, #447).
-* `Event.Discard` joins `disabled` into its receiver's objects —
-  replaced, where the update is strong as above — and gives nil.
+  hold, and every object those may alias: joined with the source, or
+  with `fresh`, and replaced where the receiver must hold one object
+  whose update is strong (`strongProvObject`), which is what makes a
+  chain silent, and what makes a terminator on a parameter event
+  silent after a `Ctx` call on it in the typed domain. The weak write
+  into the aliases is what keeps the strong update sound: a fresh
+  `Ctx` call through one parameter joins `fresh` into the other. It
+  writes nothing into nil, so a `Ctx` call on a Phi of an event and
+  nil updates the event and not the nil (#442), and a call under a
+  nil check is the same transfer with the nil token refined away on
+  the edge (`refineNil`, #447).
+* `Event.Discard` joins `disabled` into its receiver's objects and
+  their aliases — replaced, where the update is strong as above —
+  and gives nil. The weak `disabled` into an alias can report a
+  terminator that in fact logs nothing, when the alias is the
+  discarded event; it is kept so every in-place write weak-writes its
+  aliases the same way, and the measurement may refine it.
 * `Logger.UpdateContext` changes the Logger it runs on in place from a
-  `Context` the program does not name, so its objects join `unknown`.
+  `Context` the program does not name, so its objects and their
+  aliases join `unknown`.
 * A call that makes an object gives the token of its own site, joined
   with nil when the receiver may be nil and the result is an event, as
   `Event.CreateDict` on a nil event is nil, and with the unknown token
@@ -725,9 +981,13 @@ says may be fresh or another. The cases are `Entry.effect`:
   object the receiver may hold, and from `unknown` when the receiver
   may hold the unknown token — except a `Ctx` call that returns a
   copy, which sets the slot whatever the receiver held, and the
-  functions that build a value, which read no receiver. A receiver
-  that holds no token is a point no path reaches, and makes nothing:
-  the result holds no token and the site joins no provenance.
+  functions that build a value, which read no receiver. Making an
+  object weak-writes no alias: the object made is a new instance,
+  distinct from every object that already exists, and an unknown
+  origin that arises later and may be it starts from `unknown`. A
+  receiver that holds no token is a point no path reaches, and makes
+  nothing: the result holds no token and the site joins no
+  provenance.
 * A call that touches no context and gives a value of another type
   gives the unknown token when it gives a value of the chain at all,
   and nothing otherwise. Its arguments are not in `Prog`, so what a
@@ -746,7 +1006,7 @@ def callTransfer (p : Prog) (s : AState) (x : Nat) (e : Entry) (recv : Option Na
         (fun t => t = .obj (.site x))
     else if e.result = .none then s.setVal x (fun _ => False)
     else s.setVal x (fun t => t = .unknown)
-  | none, _ => (havoc s).setVal x (fun t => t = .unknown)
+  | none, _ => (havoc p s).setVal x (fun t => t = .unknown)
   | some r, _ =>
     let rv : AVal := s.vals r
     match e.effect with
@@ -755,26 +1015,29 @@ def callTransfer (p : Prog) (s : AState) (x : Nat) (e : Entry) (recv : Option Na
     | .setsSlot true =>
       let s' : AState :=
         { s with prov := fun o q =>
-            if (∃ y, o = .site y ∧ chainOrigin p p.ops.length r = some y ∧
-                  strongObject p y = true) ∧
-                (∀ t, rv t ↔ t = .obj o) then
+            if strongProvObject p r o ∧ (∀ t, rv t ↔ t = .obj o) then
               setCtxProvs (provOfSource e.recv) ctx (s.prov o) q
             else s.prov o q ∨
-              (rv (.obj o) ∧ addCtxProvs (provOfSource e.recv) ctx q) }
+              ((rv (.obj o) ∨
+                  ∃ o', rv (.obj o') ∧ mayAlias p o' o = true) ∧
+                addCtxProvs (provOfSource e.recv) ctx q) }
       s'.setVal x rv
     | .returnsNil =>
       let s' : AState :=
         { s with prov := fun o q =>
-            if (∃ y, o = .site y ∧ chainOrigin p p.ops.length r = some y ∧
-                  strongObject p y = true) ∧
-                (∀ t, rv t ↔ t = .obj o) then
+            if strongProvObject p r o ∧ (∀ t, rv t ↔ t = .obj o) then
               q = .disabled ∧ (∃ t, rv t)
-            else s.prov o q ∨ (rv (.obj o) ∧ q = .disabled) }
+            else s.prov o q ∨
+              ((rv (.obj o) ∨
+                  ∃ o', rv (.obj o') ∧ mayAlias p o' o = true) ∧
+                q = .disabled) }
       s'.setVal x (fun t => (∃ t, rv t) ∧ t = .nil)
     | .updatesInPlace =>
       let s' : AState :=
         { s with prov := fun o q => s.prov o q ∨
-            (rv (.obj o) ∧ q = .unknown) }
+            ((rv (.obj o) ∨
+                ∃ o', rv (.obj o') ∧ mayAlias p o' o = true) ∧
+              q = .unknown) }
       s'.setVal x (fun _ => False)
     | .unrelated =>
       if e.result = .none then s.setVal x (fun _ => False)
@@ -798,21 +1061,27 @@ def callTransfer (p : Prog) (s : AState) (x : Nat) (e : Entry) (recv : Option Na
 * `unknown` is a parameter, or the value of a call the analysis cannot
   see: it gives the unknown token, its context value is `other` — a
   parameter context is not fresh — and it havocs what the state can
-  reach, because an unseen call may write what it was given. A
-  parameter at the entry reaches only the unknown object, whose state
-  is already `unknown`; the havoc is the price of `Prog` not telling a
-  parameter from an unseen call, and of the unseen call's arguments
-  not being in the program.
+  reach and its aliases, because an unseen call may write what it was
+  given. A parameter at the entry reaches only the unknown objects of
+  the pointer parameters, whose cells already hold the unknown token;
+  the havoc is the price of `Prog` not telling a parameter from an
+  unseen call, and of the unseen call's arguments not being in the
+  program.
 * `nilConst` gives nil. `root true` makes a variable: its address is
-  the derived token of its site, and its cell joins nil, the zero
-  value, weakly, because the summary cell is every instance a loop
-  makes and a closure may hold an earlier one. The strong update that
-  a reassignment of the variable then makes is `strongStore`'s, where
-  it applies.
-* `store` and `load` are `storeTokens` and `loadTokens`. A load of a
-  context value gives `other`: freshness through memory is not kept,
-  which is the safe direction for a fresh claim, as a call is taken to
-  replace the context only when the argument must be fresh.
+  the derived token of its site, and every cell of the site joins
+  nil, the zero value of each field and element, weakly, because the
+  summary cells are every instance a loop makes and a closure may
+  hold an earlier one. Making the variable weak-writes no may-alias
+  cell: the instance is new, distinct from the caller's objects, and
+  an unknown origin that arises later and may be it starts from the
+  unknown token. The strong update that a reassignment of the
+  variable then makes is `strongStore`'s, where it applies.
+* `store` and `load` are `storeTokens` and `loadTokens`: a store
+  strong on its own cell where `strongStore` allows and weak on every
+  may-alias cell, a load of its own cell alone. A load of a context
+  value gives `other`: freshness through memory is not kept, which is
+  the safe direction for a fresh claim, as a call is taken to replace
+  the context only when the argument must be fresh.
 * `litCall` gives its argument, and the literal's parameter holds it,
   as `derivedVals` joins over every call.
 * `mkClosure` gives the closure object of its site. What the body does
@@ -830,13 +1099,13 @@ def callTransfer (p : Prog) (s : AState) (x : Nat) (e : Entry) (recv : Option Na
 def transfer (p : Prog) (s : AState) (x : Nat) : AState :=
   match p.ops[x]? with
   | some .unknown =>
-    ((havoc s).setVal x (fun t => t = .unknown)).setCtx x
+    ((havoc p s).setVal x (fun t => t = .unknown)).setCtx x
       (fun k => k = .other)
   | some .nilConst => s.setVal x (fun t => t = .nil)
   | some (.call ei recv fresh) =>
     match catalog[ei]? with
     | some e => callTransfer p s x e recv (ctxOfBool fresh)
-    | none => (havoc s).setVal x (fun t => t = .unknown)
+    | none => (havoc p s).setVal x (fun t => t = .unknown)
   | some (.litCall param arg) =>
     { s.setVal x (s.vals arg) with
       vals := fun y t => if y = param then s.vals arg t
@@ -844,7 +1113,8 @@ def transfer (p : Prog) (s : AState) (x : Nat) : AState :=
       ctx := fun y k => if y = param then s.ctx arg k else s.ctx y k,
       defs := fun y => s.defs y ∨ y = x ∨ y = param }
   | some (.root true) =>
-    (s.joinCell ⟨.site x, []⟩ (fun t => t = .nil)).setVal x
+    (({ s with cells := fun (c : ACell) (t : Token) => s.cells c t ∨
+        (c.obj = .site x ∧ t = .nil) } : AState)).setVal x
       (fun t => t = .addr ⟨.site x, []⟩)
   | some (.store a v) =>
     { storeTokens p s a (s.vals v) with
@@ -980,7 +1250,12 @@ by how it runs:
   site, so the body reads the joined cell, which is sound.
 
 A closure both called and deferred is entered both ways, each at its
-own points. -/
+own points. A body's writes are joined back into the state at the
+call or the return, not replaced into it: the body transfer already
+weak-wrote the may-alias cells and objects, and the join carries
+those writes. A summary application that replaces a must-write cell
+in the Go domain is the same domain only when it weak-writes the
+may-alias cells too, as the header's hypothesis states. -/
 def closureEntryState (p : Prog) (X : Point → AState) (e : Nat) : AState :=
   let called : AState := AState.joinList
     ((pointsOf p fun op => op == .callFn e).map X)
@@ -1045,7 +1320,8 @@ def PreFix (p : Prog) (X : Point → AState) : Prop :=
 flow equations, as the intersection of their pre-fixpoints. It is a
 definition, not a computation; that iterating the equations from the
 bottom state reaches it in finitely many rounds — finitely many sites,
-cells, tokens and provenances, and monotone transfers — is the
+unknown origins, cells, tokens and provenances, and monotone
+transfers — is the
 prototype's worklist, and the proof's Park induction: a state the
 equations do not grow, that a run's abstraction is below, is above the
 least fixpoint. -/
@@ -1504,17 +1780,21 @@ terminator is silent — every token its receiver may hold is nil,
 `{event, context, stored}` — then the event the run logs is nil,
 disabled, or carries the context. Direct logging is the same on the
 Logger. The hypotheses are `Prog.wf`, the shape the exporter gives,
-and the ones in the header that the concrete semantics is built on: a
-deferred call runs at a return, a sent event keeps its context, the
-`fresh` flag of a call is accurate, and `Entry.effect` is what a
-zerolog call does to the context. Each keeps its counterexample shape
-in the redesign or in `proof/INVARIANTS.md`, so what it costs stays
-stated. There is no hypothesis for a strong update: `strongStore` is
-the predicate, stated once, and the proof owes that a store it allows
-writes the one cell. There is none for the havoc at an unseen call, the
-one unknown object per type, or the context-insensitive summary:
-those are transfers and flow equations above, and their precision is
-what the prototype measures.
+and the ones in the header: a deferred call runs at a return, a sent
+event keeps its context, the `fresh` flag of a call is accurate, and
+`Entry.effect` is what a zerolog call does to the context; and, for
+the unknown object per origin, that `mayAlias` over-approximates
+concrete aliasing, that an unknown origin is one instance for the
+whole run, and that every write weak-writes its aliases or havocs
+what it can reach. Each keeps its counterexample shape in the
+redesign or in `proof/INVARIANTS.md`, so what it costs stays stated.
+There is no further hypothesis for a strong update: `strongStore` and
+`strongProvObject` are the predicates, stated once, and the proof
+owes that an update they allow writes the one cell or object, the
+may-alias cells and objects keeping the weak write. There is none for
+the havoc at an unseen call or the context-insensitive summary: those
+are transfers and flow equations above, and their precision is what
+the prototype measures.
 
 This is a definition, not a theorem. The proof — a concretization
 relation between a run state and an abstract state, preserved by each

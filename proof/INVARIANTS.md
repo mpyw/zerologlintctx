@@ -470,30 +470,47 @@ fails when a gap closes.
 ## The abstract domain of the redesign (`ZerologLintCtx/Abstract.lean`, #454)
 
 Step 2 of the migration in [Redesign](../docs/REDESIGN.md): the domain as
-definitions, and the soundness statement, with no proof yet and no Go
-change. Nothing in this section is a claim the proofs hold; it is the
-contract the Go prototype is written against, and the statement the
-proof in step 5 is to prove.
+definitions, and the soundness statement, with no proof yet. Step 4
+refines the unknown objects, as the shadow measurement asked: one
+unknown object per unknown origin instead of one per type, with
+may-alias weak writes. Nothing in this section is a claim the proofs
+hold; it is the contract the Go prototype is written against, and the
+statement the proof in step 5 is to prove.
 
 | Definition | What it is |
 | --- | --- |
-| `Abstract.AObj`, `Abstract.Token`, `Abstract.ACell` | An abstract object per allocation site and one unknown object per type; a token is nil, an object, the address of a cell, or unknown; a cell is an object and the selections from it |
+| `Abstract.AObj`, `Abstract.Token`, `Abstract.ACell` | An abstract object per allocation site, and one unknown object per unknown origin — a parameter in `Prog` — of a type; a token is nil, an object, the address of a cell, or unknown; a cell is an object and the selections from it |
+| `Abstract.mayAlias`, `Abstract.cellCover` | Two different objects of one type may alias when at least one is an unknown object: two parameters of one type, and a parameter and a known allocation site of its type; two sites never do. A store to a cell covers a may-alias cell at `may`, never `must`, however exact the paths are |
 | `Abstract.Provenance`, `Abstract.MustContext`, `Abstract.DisabledAlone` | The context state of an object: `none`, `event`, `context`, `stored`, `fresh`, `disabled`, `unknown`; must-context is a non-empty subset of `{event, context, stored}` |
 | `Abstract.AState`, `Abstract.AState.join` | What each value and cell may hold, the state of each object, each context value, and which values are defined; the join is pointwise union |
-| `Abstract.transfer`, `Abstract.callTransfer` | One instruction form at a time; a zerolog call by `Entry.effect`. A store is a weak update, and a strong update only where `Abstract.strongStore` allows it; an in-place `Ctx` or `Discard` replaces the provenance only where `Abstract.strongObject` allows it and the receiver must hold that object alone; an unseen call havocs what the state can reach |
+| `Abstract.transfer`, `Abstract.callTransfer` | One instruction form at a time; a zerolog call by `Entry.effect`. A store weak-writes every cell it may cover — the may-alias cells of the same-type unknown objects and known sites alike, so a store to a known site weak-writes the unknown objects of its type — and strongly updates its own cell only where `Abstract.strongStore` allows it and the address holds that cell alone: a variable that has not escaped and is not captured, or a pointer parameter, whose one instance the store overwrites. A load reads its own cell alone, every writer having weak-written it. An in-place `Ctx` or `Discard` weak-writes the provenance of the receiver's objects and their aliases, replacing it only where `Abstract.strongProvObject` allows it and the receiver must hold that object alone; `Logger.UpdateContext` joins `unknown` the same way. An unseen call havocs what the state can reach and its aliases |
 | `Abstract.flow`, `Abstract.abstractStates` | The flow equations over program points — Phis on the entering edge, a called closure entered from its calls and left after each, a deferred closure entered from the returns, an escaping closure entered from and left to every point — and their least fixpoint, as the intersection of the pre-fixpoints |
 | `Abstract.Silent`, `Abstract.silentAt` | A terminator is silent when every token its receiver may hold is nil, an object that must have context, or an object `disabled` alone |
 | `Abstract.CStep`, `Abstract.CReach` | A concrete semantics beside `Prog` that can alias: object identity and a heap `Event.Ctx` and `Event.Discard` change in place, two pointer parameters that may hold one instance, a call that writes any cell, and a closure that captures the instance of its iteration and may store |
-| `Abstract.Soundness` | The statement: for a `Prog.wf` program, every run, and every terminator or direct log call it reaches with a defined receiver, a silent abstract state at that point logs an event that is nil, disabled, or carries the context. A `Prop` definition, not a theorem; nothing may use it as a fact until the proof lands |
+| `Abstract.Soundness` | The statement, unchanged in shape: for a `Prog.wf` program, every run, and every terminator or direct log call it reaches with a defined receiver, a silent abstract state at that point logs an event that is nil, disabled, or carries the context. A `Prop` definition, not a theorem; nothing may use it as a fact until the proof lands |
 
 The hypotheses are in the header of `Abstract.lean`: a deferred call
 runs at a return and no panic runs it earlier, a sent event keeps its
 context, the `fresh` flag of a call is accurate, and `Entry.effect` is
-what a zerolog call does to the context. What `Prog` cannot say yet is
-recorded at the definition it limits: no branch condition, so nil-check
-refinement is defined and not applied; no type on a root, so every
-pointer parameter shares the one unknown object; no context value, so a
-call carries the `fresh` flag; a func literal only returning its
-parameter; an unseen call with no arguments, whose havoc is over what
-the state can reach; and a deferred terminator only as a terminator in
-a deferred closure's body.
+what a zerolog call does to the context. The per-origin unknown objects
+add three: `mayAlias` over-approximates concrete aliasing, so objects
+of different types and two allocation sites never alias, and a global,
+a channel or map value and an unseen call's result are unknown origins
+only with an origin and a type that keep that true; an unknown origin
+is one concrete instance for the whole run, as a parameter is, so an
+origin that summarizes many instances — received or returned in a
+loop, read from a global other code writes — needs the site conditions
+for a strong update instead; and every write weak-writes its aliases
+or havocs what it can reach, summary application in the Go domain
+included, which is what lets a load read its own cell alone. What
+`Prog` cannot say yet is recorded at the definition it limits: no
+branch condition, so nil-check refinement is defined and not applied;
+no type on a root, so every pointer parameter is an unknown origin of
+the one untyped `other 0`, each its own object, all may-aliasing each
+other and every variable the function makes; no unknown object for a
+parameter event, which is still the unknown token, so the strong
+provenance update of an unknown object is the typed domain's; no
+context value, so a call carries the `fresh` flag; a func literal only
+returning its parameter; an unseen call with no arguments, whose havoc
+is over what the state can reach and its aliases; and a deferred
+terminator only as a terminator in a deferred closure's body.
