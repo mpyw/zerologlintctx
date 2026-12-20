@@ -184,7 +184,7 @@ func (ctx *fixpointContext) applySummary(st *domain.State, fn *ssa.Function, exc
 	}
 	for key, alias := range sum.exit.MustAlias {
 		if st.MustAlias == nil {
-			st.MustAlias = make(map[string]string)
+			st.MustAlias = make(map[string]domain.MustAlias)
 		}
 		st.MustAlias[key] = alias
 	}
@@ -234,7 +234,7 @@ func (e *fixpointEngine) summaryJoinEntry(fn *ssa.Function, st *domain.State, ar
 		Concurrent: make(map[int]bool, 16),
 		MustCells:  make(map[string]domain.MustCell, len(st.MustCells)),
 		MustProv:   make(map[string]domain.Prov, len(st.MustProv)),
-		MustAlias:  make(map[string]string, len(st.MustAlias)),
+		MustAlias:  make(map[string]domain.MustAlias, len(st.MustAlias)),
 	}
 	for i, param := range fn.Params {
 		if !e.KeepType(param.Type()) {
@@ -501,7 +501,7 @@ func summaryExitMustEqual(a, b *domain.State) bool {
 		}
 	}
 	for key, alias := range a.MustAlias {
-		if b.MustAlias[key] != alias {
+		if !b.MustAlias[key].Equal(alias) {
 			return false
 		}
 	}

@@ -129,3 +129,42 @@ func TestStateJoinLaws(t *testing.T) {
 		t.Error("joining bottom changed the state")
 	}
 }
+
+// TestMustAliasDroppedByWrite checks a place alias is dropped
+// by a write to a cell it names — the place itself or the
+// place its value was read from, and a may-alias cell of
+// either — and kept by a write elsewhere.
+func TestMustAliasDroppedByWrite(t *testing.T) {
+	table := NewTable()
+	e := &table
+	// Two unknown objects of one type may alias; a site object
+	// of the same type may alias either.
+	box := e.OriginObj("box", nil, true, nil, 0)
+	other := e.OriginObj("other", nil, true, nil, 0)
+	place := Cell{Obj: box, Path: "0"}
+	source := Cell{Obj: other, Path: "0"}
+	mk := func() *State {
+		st := NewState()
+		st.SetMustAlias("box*.0", "other*.0", []Cell{place, source})
+		return st
+	}
+	for _, tc := range []struct {
+		name  string
+		write Cell
+		kept  bool
+	}{
+		{"the place", place, false},
+		{"the source place", source, false},
+		{"a may-alias cell", Cell{Obj: other, Path: "0"}, false},
+		{"another field", Cell{Obj: box, Path: "1"}, true},
+	} {
+		st := mk()
+		e.DropMustAliases(st, []Cell{tc.write})
+		if _, ok := st.MustAlias["box*.0"]; ok != tc.kept {
+			t.Errorf("%s: alias kept = %v, want %v", tc.name, ok, tc.kept)
+		}
+		if tc.kept && st.MustResolve("box*.0") != "other*.0" {
+			t.Errorf("%s: resolve = %q, want other*.0", tc.name, st.MustResolve("box*.0"))
+		}
+	}
+}

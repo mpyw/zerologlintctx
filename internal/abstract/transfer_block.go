@@ -13,6 +13,7 @@ import (
 	"reflect"
 	"sort"
 	"strconv"
+	"strings"
 
 	"golang.org/x/tools/go/ssa"
 
@@ -227,7 +228,7 @@ func (ctx *fixpointContext) transferFilteredState(st *domain.State, roots []doma
 	out.Concurrent = make(map[int]bool, len(reachable))
 	out.MustCells = make(map[string]domain.MustCell, len(st.MustCells))
 	out.MustProv = make(map[string]domain.Prov, len(st.MustProv))
-	out.MustAlias = make(map[string]string, len(st.MustAlias))
+	out.MustAlias = make(map[string]domain.MustAlias, len(st.MustAlias))
 	for obj := range reachable {
 		for _, cell := range e.cellsByObj[obj] {
 			if val, ok := st.Cells[cell]; ok {
@@ -583,7 +584,14 @@ func (ctx *fixpointContext) transferRetypeValue(instr ssa.Instruction, val domai
 // normalized through the operations that keep the same
 // concrete value — a chain call returning its receiver, a
 // conversion, a field or tuple extraction, a load or field
-// address of a place. Two values with one identity are the
+// address of a place. The two derivations of one place hold
+// one identity: the field extracted from a loaded struct and
+// the load of that field's address are the same choice, as
+// are an element of a loaded array and the load of its
+// address, so a store through a Phi pointer put in a field is
+// the write the load back through the field reads. An
+// address identity ends in &, and the load of it is the place
+// identity without it. Two values with one identity are the
 // same choice on every run that reaches both; two receives,
 // two calls and two Phis are different choices however alike
 // their token sets are.
@@ -657,21 +665,57 @@ func (ctx *fixpointContext) transferMustIdentitySeen(v ssa.Value, seen map[ssa.V
 	case *ssa.TypeAssert:
 		return ctx.transferMustIdentitySeen(v.X, seen)
 	case *ssa.Field:
-		return ctx.transferMustIdentitySeen(v.X, seen) + "." + strconv.Itoa(v.Field)
+		if base := ctx.transferMustIdentitySeen(v.X, seen); base != "" {
+			return base + "." + strconv.Itoa(v.Field)
+		}
+	case *ssa.Index:
+		if base := ctx.transferMustIdentitySeen(v.X, seen); base != "" {
+			return base + "[" + ctx.transferMustIdentity(v.Index) + "]"
+		}
 	case *ssa.Extract:
 		return ctx.transferMustIdentitySeen(v.Tuple, seen) + "." + strconv.Itoa(v.Index)
 	case *ssa.UnOp:
 		if v.Op == token.MUL {
-			return ctx.transferMustIdentitySeen(v.X, seen) + "*"
+			if base := ctx.transferMustIdentitySeen(v.X, seen); base != "" {
+				return transferMustLoadIdentity(base)
+			}
 		}
 	case *ssa.FieldAddr:
-		return ctx.transferMustIdentitySeen(v.X, seen) + "." + strconv.Itoa(v.Field) + "&"
+		if base := ctx.transferMustIdentitySeen(v.X, seen); base != "" {
+			return transferMustAddrIdentity(base, "."+strconv.Itoa(v.Field))
+		}
 	case *ssa.IndexAddr:
-		return ctx.transferMustIdentitySeen(v.X, seen) + "[" + ctx.transferMustIdentity(v.Index) + "]&"
+		if base := ctx.transferMustIdentitySeen(v.X, seen); base != "" {
+			return transferMustAddrIdentity(base, "["+ctx.transferMustIdentity(v.Index)+"]")
+		}
 	case *ssa.Slice:
 		return ctx.transferMustIdentitySeen(v.X, seen) + "[:]"
 	}
 	return fmt.Sprintf("%p", v)
+}
+
+// transferMustAddrIdentity is the identity of the address of
+// the place step selects from the value base names: a field
+// or element of the struct or array base points to, or, where
+// base is itself the address of a place, of that place. The
+// load of the address is the place identity the extraction
+// of the same field or element from the loaded value holds.
+func transferMustAddrIdentity(base, step string) string {
+	if strings.HasSuffix(base, "&") {
+		return strings.TrimSuffix(base, "&") + step + "&"
+	}
+	return base + "*" + step + "&"
+}
+
+// transferMustLoadIdentity is the identity of the value a
+// load of the address identity names holds: the place itself
+// where the address is a field or element address, and one
+// dereference past the pointer otherwise.
+func transferMustLoadIdentity(identity string) string {
+	if strings.HasSuffix(identity, "&") {
+		return strings.TrimSuffix(identity, "&")
+	}
+	return identity + "*"
 }
 
 // transferWriteProv writes prov to the provenance of obj in st:

@@ -53,8 +53,10 @@ type State struct {
 	// value into a place aliases the place's load identity to
 	// the value's identity, so a chain taken from a variable
 	// and the variable itself guard one fact. It intersects
-	// at joins and clears with the facts.
-	MustAlias map[string]string
+	// at joins and clears with the facts, and a write to a
+	// cell it names drops it: the place, or the place the
+	// value was read from, may hold another choice after it.
+	MustAlias map[string]MustAlias
 	// mustID identifies the must-write layer, shared between
 	// clones until a write copies it (mustShared), as the weak
 	// layer is: a state Clone or a join of states holding one
@@ -62,6 +64,29 @@ type State struct {
 	// the layer holds.
 	MustID     int64
 	MustShared bool
+}
+
+// MustAlias is one place alias: the identity of the choice
+// the place holds, and the cells whose write may change
+// which choice that is — the cells of the place itself and
+// of the place the value was read from.
+type MustAlias struct {
+	identity string
+	cells    []Cell
+}
+
+// Equal reports whether two aliases name one choice and are
+// dropped by writes to the same cells.
+func (a MustAlias) Equal(b MustAlias) bool {
+	if a.identity != b.identity || len(a.cells) != len(b.cells) {
+		return false
+	}
+	for i, cell := range a.cells {
+		if b.cells[i] != cell {
+			return false
+		}
+	}
+	return true
 }
 
 // MustResolve is identity resolved through the place
@@ -79,8 +104,8 @@ func (s *State) MustResolve(identity string) string {
 			seen = make(map[string]bool)
 		}
 		seen[identity] = true
-		if next, ok := s.MustAlias[identity]; ok && next != identity {
-			identity = next
+		if next, ok := s.MustAlias[identity]; ok && next.identity != identity {
+			identity = next.identity
 			continue
 		}
 		// A place alias substitutes as a prefix: a field
@@ -96,7 +121,7 @@ func (s *State) MustResolve(identity string) string {
 				continue
 			}
 			if alias, ok := s.MustAlias[identity[:i]]; ok {
-				identity = alias + identity[i:]
+				identity = alias.identity + identity[i:]
 				substituted = true
 				break
 			}
@@ -108,8 +133,8 @@ func (s *State) MustResolve(identity string) string {
 }
 
 // SetMustAlias records that the place loadIdentity holds
-// the choice identity names.
-func (s *State) SetMustAlias(loadIdentity, identity string) {
+// the choice identity names, until a write to one of cells.
+func (s *State) SetMustAlias(loadIdentity, identity string, cells []Cell) {
 	if loadIdentity == "" || identity == "" {
 		return
 	}
@@ -121,14 +146,34 @@ func (s *State) SetMustAlias(loadIdentity, identity string) {
 		delete(s.MustAlias, loadIdentity)
 		return
 	}
-	if s.MustAlias[loadIdentity] == identity {
+	alias := MustAlias{identity: identity, cells: sortCells(cells)}
+	if s.MustAlias[loadIdentity].Equal(alias) {
 		return
 	}
 	s.mustCopy()
 	if s.MustAlias == nil {
-		s.MustAlias = make(map[string]string)
+		s.MustAlias = make(map[string]MustAlias)
 	}
-	s.MustAlias[loadIdentity] = identity
+	s.MustAlias[loadIdentity] = alias
+}
+
+// sortCells is cells sorted and deduplicated, as a fact or
+// an alias keeps them.
+func sortCells(cells []Cell) []Cell {
+	out := append([]Cell(nil), cells...)
+	sort.Slice(out, func(i, j int) bool {
+		if out[i].Obj != out[j].Obj {
+			return out[i].Obj < out[j].Obj
+		}
+		return out[i].Path < out[j].Path
+	})
+	kept := out[:0]
+	for _, cell := range out {
+		if len(kept) == 0 || kept[len(kept)-1] != cell {
+			kept = append(kept, cell)
+		}
+	}
+	return kept
 }
 
 // MustCell is one guarded must-write fact for cells: the
@@ -259,14 +304,7 @@ func (e *Table) SetMustCell(s *State, fn *ssa.Function, val Value, identity stri
 	if s.MustCells == nil {
 		s.MustCells = make(map[string]MustCell)
 	}
-	copied := append([]Cell(nil), cells...)
-	sort.Slice(copied, func(i, j int) bool {
-		if copied[i].Obj != copied[j].Obj {
-			return copied[i].Obj < copied[j].Obj
-		}
-		return copied[i].Path < copied[j].Path
-	})
-	s.MustCells[key] = MustCell{Cells: copied, Val: stored}
+	s.MustCells[key] = MustCell{Cells: sortCells(cells), Val: stored}
 }
 
 // SetMustProv records that an in-place call on val set the
@@ -321,6 +359,34 @@ func (e *Table) DropMustCells(s *State, cells []Cell, keep string) {
 				delete(s.MustCells, key)
 				break
 			}
+		}
+	}
+}
+
+// DropMustAliases drops the place aliases a write to cells
+// may reach, as DropMustCells drops the facts: after it, the
+// place an alias names, or the place its value was read
+// from, may hold another choice than the alias says.
+func (e *Table) DropMustAliases(s *State, cells []Cell) {
+	if len(s.MustAlias) == 0 || len(cells) == 0 {
+		return
+	}
+	for key, alias := range s.MustAlias {
+		drop := false
+		for _, written := range cells {
+			for _, cell := range alias.cells {
+				if e.cellsMayAlias(written, cell) {
+					drop = true
+					break
+				}
+			}
+			if drop {
+				break
+			}
+		}
+		if drop {
+			s.mustCopy()
+			delete(s.MustAlias, key)
 		}
 	}
 }
@@ -461,7 +527,7 @@ func (s *State) mustCopy() {
 	for key, prov := range s.MustProv {
 		mustProv[key] = prov
 	}
-	mustAlias := make(map[string]string, len(s.MustAlias))
+	mustAlias := make(map[string]MustAlias, len(s.MustAlias))
 	for key, alias := range s.MustAlias {
 		mustAlias[key] = alias
 	}
@@ -637,7 +703,7 @@ func NewState() *State {
 		WeakProv:   make(map[string]*WeakProvWriters),
 		MustCells:  make(map[string]MustCell),
 		MustProv:   make(map[string]Prov),
-		MustAlias:  make(map[string]string),
+		MustAlias:  make(map[string]MustAlias),
 		WeakID:     weakNextID.Add(1),
 		MustID:     weakNextID.Add(1),
 	}
@@ -827,9 +893,20 @@ func (s *State) JoinIntoMust(e *Table, o *State, pathJoin, mustIntersect bool) b
 			}
 		}
 		for key, alias := range s.MustAlias {
-			if o.MustAlias[key] != alias {
+			other, ok := o.MustAlias[key]
+			if !ok || other.identity != alias.identity {
 				s.mustCopy()
 				delete(s.MustAlias, key)
+				changed = true
+				continue
+			}
+			// The alias is dropped by a write to a cell
+			// either side names.
+			joined := MustAlias{identity: alias.identity,
+				cells: sortCells(append(alias.cells, other.cells...))}
+			if !joined.Equal(alias) {
+				s.mustCopy()
+				s.MustAlias[key] = joined
 				changed = true
 			}
 		}
@@ -938,7 +1015,7 @@ func (s *State) Equal(e *Table, o *State) bool {
 		}
 	}
 	for key, alias := range s.MustAlias {
-		if o.MustAlias[key] != alias {
+		if !o.MustAlias[key].Equal(alias) {
 			return false
 		}
 	}

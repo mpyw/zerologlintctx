@@ -546,6 +546,14 @@ control "a boxed irrelevant value holds no token in the abstract domain" interna
     's/return ctx\.transferUnknownResult\(instr, typ\)/return val/' \
     go test -count=1 -run TestAbstractIssues .
 
+control "a field load and a field extraction hold different identities in the abstract domain" internal/abstract/transfer_block.go \
+    's/return base \+ "\*" \+ step \+ "&"/return base + step + "&"/' \
+    go test -count=1 -run TestAbstractIssues .
+
+control "a write drops no place alias in the abstract domain" internal/abstract/domain/state.go \
+    's/delete\(s\.MustAlias, key\)/_ = key/' \
+    go test -count=1 -run TestMustAliasDroppedByWrite ./internal/abstract/domain
+
 
 
 # The abstract interpretation against the Lean domain

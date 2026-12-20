@@ -522,3 +522,62 @@ func corpusExternalBoundMethod(ctx context.Context, log zerolog.Logger, cond boo
 		log.Info().Msg("external bound method") // want `zerolog call chain missing .Ctx\(ctx\)`
 	}
 }
+
+// A Phi of pointers put in a field is the pointer read back from
+// the field, whichever derivation the read takes: the field
+// extracted from the loaded struct and the load of the field's
+// address hold one must-write identity, so a store through the
+// Phi is the write the read through the field reads. This was
+// the largest false-positive group in memory, phi and inplace.
+type reviewLoggerPtrBox struct{ p *zerolog.Logger }
+
+func reviewPickedPointerInFieldStoredThrough(ctx context.Context, base zerolog.Logger, other bool) {
+	a := base
+	b := base
+	p := &a
+	if other {
+		p = &b
+	}
+	h := reviewLoggerPtrBox{p}
+	*p = base.With().Ctx(ctx).Logger()
+	h.p.Print("picked, put in a field, stored through") // OK
+}
+
+func reviewPickedPointerInFieldStoredWithoutCtx(ctx context.Context, base zerolog.Logger, other bool) {
+	a := base.With().Ctx(ctx).Logger()
+	b := base.With().Ctx(ctx).Logger()
+	p := &a
+	if other {
+		p = &b
+	}
+	h := reviewLoggerPtrBox{p}
+	*p = base
+	h.p.Print("picked, put in a field, stored through without ctx") // want `zerolog direct logging bypasses context; use Event chain with .Ctx\(ctx\)`
+}
+
+// A place alias names the cells of the place and of the place
+// its value was read from, and a write to either drops it: a
+// helper that resets the field the pointer was read from
+// breaks the alias, and one that writes nothing does not. The
+// current analyzer reports both, taking any call to mutate.
+type reviewLoggerPtrField struct{ f *zerolog.Logger }
+
+func reviewResetField(m *reviewLoggerPtrField, o *zerolog.Logger) { m.f = o }
+
+func reviewFieldPointerResetByHelper(ctx context.Context, m *reviewLoggerPtrField, o *zerolog.Logger, log zerolog.Logger) {
+	*m.f = log
+	h := reviewLoggerPtrBox{p: m.f}
+	reviewResetField(m, o)
+	*h.p = log.With().Ctx(ctx).Logger()
+	m.f.Info().Msg("a helper resets m.f") // want `zerolog call chain missing .Ctx\(ctx\)`
+}
+
+func reviewNoWriteField(*reviewLoggerPtrField) {}
+
+func reviewFieldPointerKeptByHelper(ctx context.Context, m *reviewLoggerPtrField, log zerolog.Logger) {
+	*m.f = log
+	h := reviewLoggerPtrBox{p: m.f}
+	reviewNoWriteField(m)
+	*h.p = log.With().Ctx(ctx).Logger()
+	m.f.Info().Msg("a helper writes nothing") // OK
+}

@@ -1192,7 +1192,7 @@ func (ctx *fixpointContext) summarize(ins []*domain.State, blockWrites []*fixpoi
 		filtered.Concurrent = make(map[int]bool, len(exit.Concurrent))
 		filtered.MustCells = make(map[string]domain.MustCell, len(exit.MustCells))
 		filtered.MustProv = make(map[string]domain.Prov, len(exit.MustProv))
-		filtered.MustAlias = make(map[string]string, len(exit.MustAlias))
+		filtered.MustAlias = make(map[string]domain.MustAlias, len(exit.MustAlias))
 		for cell := range sum.mayCells {
 			if val, ok := exit.Cells[cell]; ok {
 				filtered.Cells[cell] = val

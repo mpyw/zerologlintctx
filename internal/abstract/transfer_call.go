@@ -188,6 +188,7 @@ func (ctx *fixpointContext) transferApplyInterference(st *domain.State, fn *ssa.
 		cells = append(cells, cell)
 	}
 	e.DropMustCells(st, cells, "")
+	e.DropMustAliases(st, cells)
 	var objs []int
 	for obj := range sum.mayProv {
 		objs = append(objs, obj)

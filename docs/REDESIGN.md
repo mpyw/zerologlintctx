@@ -859,9 +859,21 @@ cells and functions the state holds at all.
   reads it. The identity is the derivation of the value,
   normalized through chain calls, conversions, field and
   tuple extractions, loads and field addresses of a place,
-  and a Phi whose edges hold one choice; a store into a place
+  and a Phi whose edges hold one choice. The two derivations
+  of one place hold one identity: the field extracted from a
+  loaded struct and the load of that field's address are the
+  same choice, as are an element of a loaded array and the
+  load of its address, so a Phi pointer put in a field and
+  stored through is the write the read back through the field
+  reads. A store into a place
   aliases the place's load identity to the stored value's
-  identity, as a prefix for field loads through a copy. A free
+  identity, as a prefix for field loads through a copy. The
+  alias names the cells of the place and of the place the
+  value was read from, and a may-write to either drops it,
+  as it drops a fact: after such a write the two places may
+  hold different choices, however alike their token sets
+  are. A helper that writes nothing keeps the alias, by its
+  summary; one that resets the source place breaks it. A free
   variable's identity is the identity of the value it captures,
   recorded where the closure is made, so the holder a literal
   writes through is the holder its maker reads after the call; a

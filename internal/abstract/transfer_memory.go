@@ -671,8 +671,10 @@ func (ctx *fixpointContext) transferStore(st *domain.State, addr domain.Value, a
 		ctx.transferHavoc(st, transferCallPlan{args: []domain.Value{val}})
 	}
 	if valVal != nil {
-		st.SetMustAlias(ctx.transferMustIdentity(addrVal)+"*",
-			st.MustResolve(ctx.transferMustIdentity(valVal)))
+		cells := append([]domain.Cell(nil), targets...)
+		cells = append(cells, ctx.transferPlaceCells(st, valVal)...)
+		st.SetMustAlias(transferMustLoadIdentity(ctx.transferMustIdentity(addrVal)),
+			st.MustResolve(ctx.transferMustIdentity(valVal)), cells)
 	}
 	if !addr.HasToken(domain.TokenUnknown) && len(targets) > 0 {
 		// Guarded by the address token set: a load through the
@@ -681,6 +683,74 @@ func (ctx *fixpointContext) transferStore(st *domain.State, addr domain.Value, a
 		// store itself is the last write to its targets.
 		e.SetMustCell(st, ctx.fn, addr, ctx.transferMustIdentity(addrVal), targets, val)
 	}
+}
+
+// transferPlaceCells is the cells the value v was read
+// from, where its derivation names a place: a load, a field
+// or element of a loaded or held composite. A place alias
+// names them beside the cells it was stored into, so a
+// write to either place drops the alias. A value with no
+// place derivation — a call result, a receive, a Phi —
+// names none, and its token set is what guards the facts
+// read through the alias.
+func (ctx *fixpointContext) transferPlaceCells(st *domain.State, v ssa.Value) []domain.Cell {
+	return ctx.transferPlaceCellsSeen(st, v, make(map[ssa.Value]bool))
+}
+
+func (ctx *fixpointContext) transferPlaceCellsSeen(st *domain.State, v ssa.Value, seen map[ssa.Value]bool) []domain.Cell {
+	if v == nil || seen[v] {
+		return nil
+	}
+	seen[v] = true
+	var base []domain.Cell
+	var step string
+	switch v := v.(type) {
+	case *ssa.UnOp:
+		if v.Op != token.MUL {
+			return nil
+		}
+		for _, t := range ctx.transferValue(st, v.X).Points.Tokens {
+			if t >= 0 {
+				base = append(base, ctx.e.transferCellOfAddr(int(t)))
+			}
+		}
+		return base
+	case *ssa.Field:
+		base, step = ctx.transferPlaceCellsSeen(st, v.X, seen), strconv.Itoa(v.Field)
+		if base == nil {
+			for _, t := range ctx.transferValue(st, v.X).Points.Tokens {
+				if t >= 0 {
+					base = append(base, domain.Cell{Obj: int(t)})
+				}
+			}
+		}
+	case *ssa.Index:
+		base, step = ctx.transferPlaceCellsSeen(st, v.X, seen), ctx.transferIndexPath(st, v.Index)
+		if base == nil {
+			for _, t := range ctx.transferValue(st, v.X).Points.Tokens {
+				if t >= 0 {
+					base = append(base, domain.Cell{Obj: int(t)})
+				}
+			}
+		}
+	case *ssa.Convert:
+		return ctx.transferPlaceCellsSeen(st, v.X, seen)
+	case *ssa.ChangeType:
+		return ctx.transferPlaceCellsSeen(st, v.X, seen)
+	case *ssa.ChangeInterface:
+		return ctx.transferPlaceCellsSeen(st, v.X, seen)
+	case *ssa.MakeInterface:
+		return ctx.transferPlaceCellsSeen(st, v.X, seen)
+	case *ssa.TypeAssert:
+		return ctx.transferPlaceCellsSeen(st, v.X, seen)
+	default:
+		return nil
+	}
+	cells := make([]domain.Cell, 0, len(base))
+	for _, cell := range base {
+		cells = append(cells, domain.Cell{Obj: cell.Obj, Path: domain.FieldPath(cell.Path, step)})
+	}
+	return cells
 }
 
 // transferAddrType is the type of an address value, for its unknown object.
@@ -758,6 +828,7 @@ func (ctx *fixpointContext) transferStoreCell(st *domain.State, cell domain.Cell
 	// guard; the store that establishes a fact re-records it
 	// after its own writes (transferStore).
 	e.DropMustCells(st, []domain.Cell{cell}, "")
+	e.DropMustAliases(st, []domain.Cell{cell})
 	st.DropMustByValue(val)
 	ctx.writes.recordCell(cell)
 	if e.writtenCells[ctx.fn] == nil {
