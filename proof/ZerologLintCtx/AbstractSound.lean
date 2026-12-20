@@ -1,4 +1,5 @@
 import ZerologLintCtx.Abstract
+import ZerologLintCtx.Memory
 
 /-!
 # Soundness of the abstract domain (#454, step 5)
@@ -1520,6 +1521,514 @@ theorem Alpha.initial {p : Prog} {s : CState} (hs : CInitial p s) :
       hinitial.2.2.1 _ _ ⟨rfl, rfl⟩
     exact ⟨⟨.unknown, hprov⟩,
       fun _ _ => Or.inr (Or.inl hprov), fun _ => hprov⟩
+
+/-! ## Token discipline of the least fixpoint
+
+The tokens an id may hold are disciplined by its form: a root holds
+its own address alone, a `mkClosure` its own object, an `unknown`
+the unknown token, a `nilConst` nil. Each is a crafted pre-fixpoint:
+the state that allows only those tokens for such ids and everything
+else, which one round of the flow equations does not grow. -/
+
+/-- The abstract object of a root: its site for a variable the
+function makes, its unknown object for a pointer parameter. -/
+def rootObj (r : Nat) (known : Bool) : AObj :=
+  if known then .site r else .unknown r (.other 0)
+
+/-- The tokens an id of each form may hold, where the form decides. -/
+def TokenKind (p : Prog) (y : Nat) (t : Token) : Prop :=
+  match p.ops[y]? with
+  | some (.root known) => t = .addr ⟨rootObj y known, []⟩
+  | some (.mkClosure _) => t = .obj (.site y)
+  | some .unknown => t = .unknown
+  | some .nilConst => t = .nil
+  | _ => True
+
+theorem wf_phi_op {p : Prog} (hwf : p.wf = true) {b y : Nat}
+    (hy : y ∈ phisOf p b) : ∃ edges, p.ops[y]? = some (.phi edges) := by
+  have hc := Prog.wf_core hwf
+  unfold Prog.wfCore at hc
+  simp only [Bool.and_eq_true] at hc
+  unfold phisOf at hy
+  cases hb : p.blocks[b]? with
+  | none => simp [hb] at hy
+  | some blk =>
+    simp only [hb, Option.map_some, Option.getD_some] at hy
+    have hblk := (List.all_eq_true.1 hc.1.2) blk (List.mem_of_getElem? hb)
+    simp only [Bool.and_eq_true] at hblk
+    have hphi := (List.all_eq_true.1 hblk.1.2) y hy
+    cases hop : p.ops[y]? with
+    | none => simp [hop] at hphi
+    | some op =>
+      cases op <;> simp [hop] at hphi
+      exact ⟨_, rfl⟩
+
+theorem joinList_vals_mem {l : List AState} {y : Nat} {t : Token}
+    (h : (AState.joinList l).vals y t) : ∃ s ∈ l, s.vals y t := by
+  have key : ∀ (l : List AState) (acc : AState),
+      (l.foldl AState.join acc).vals y t →
+      acc.vals y t ∨ ∃ s ∈ l, s.vals y t := by
+    intro l
+    induction l with
+    | nil => intro acc h; exact Or.inl h
+    | cons a l ih =>
+      intro acc h
+      simp only [List.foldl_cons] at h
+      rcases ih _ h with h | ⟨s, hs, hst⟩
+      · rcases h with h | h
+        · exact Or.inl h
+        · exact Or.inr ⟨a, by simp, h⟩
+      · exact Or.inr ⟨s, List.mem_cons_of_mem a hs, hst⟩
+  unfold AState.joinList at h
+  rcases key l AState.bot h with h | h
+  · cases h
+  · exact h
+
+theorem joinList_cells_mem {l : List AState} {c : ACell} {t : Token}
+    (h : (AState.joinList l).cells c t) : ∃ s ∈ l, s.cells c t := by
+  have key : ∀ (l : List AState) (acc : AState),
+      (l.foldl AState.join acc).cells c t →
+      acc.cells c t ∨ ∃ s ∈ l, s.cells c t := by
+    intro l
+    induction l with
+    | nil => intro acc h; exact Or.inl h
+    | cons a l ih =>
+      intro acc h
+      simp only [List.foldl_cons] at h
+      rcases ih _ h with h | ⟨s, hs, hst⟩
+      · rcases h with h | h
+        · exact Or.inl h
+        · exact Or.inr ⟨a, by simp, h⟩
+      · exact Or.inr ⟨s, List.mem_cons_of_mem a hs, hst⟩
+  unfold AState.joinList at h
+  rcases key l AState.bot h with h | h
+  · cases h
+  · exact h
+
+theorem joinList_prov_mem {l : List AState} {o : AObj} {q : Provenance}
+    (h : (AState.joinList l).prov o q) : ∃ s ∈ l, s.prov o q := by
+  have key : ∀ (l : List AState) (acc : AState),
+      (l.foldl AState.join acc).prov o q →
+      acc.prov o q ∨ ∃ s ∈ l, s.prov o q := by
+    intro l
+    induction l with
+    | nil => intro acc h; exact Or.inl h
+    | cons a l ih =>
+      intro acc h
+      simp only [List.foldl_cons] at h
+      rcases ih _ h with h | ⟨s, hs, hst⟩
+      · rcases h with h | h
+        · exact Or.inl h
+        · exact Or.inr ⟨a, by simp, h⟩
+      · exact Or.inr ⟨s, List.mem_cons_of_mem a hs, hst⟩
+  unfold AState.joinList at h
+  rcases key l AState.bot h with h | h
+  · cases h
+  · exact h
+
+theorem joinList_defs_mem {l : List AState} {y : Nat}
+    (h : (AState.joinList l).defs y) : ∃ s ∈ l, s.defs y := by
+  have key : ∀ (l : List AState) (acc : AState),
+      (l.foldl AState.join acc).defs y →
+      acc.defs y ∨ ∃ s ∈ l, s.defs y := by
+    intro l
+    induction l with
+    | nil => intro acc h; exact Or.inl h
+    | cons a l ih =>
+      intro acc h
+      simp only [List.foldl_cons] at h
+      rcases ih _ h with h | ⟨s, hs, hst⟩
+      · rcases h with h | h
+        · exact Or.inl h
+        · exact Or.inr ⟨a, by simp, h⟩
+      · exact Or.inr ⟨s, List.mem_cons_of_mem a hs, hst⟩
+  unfold AState.joinList at h
+  rcases key l AState.bot h with h | h
+  · cases h
+  · exact h
+
+theorem exitsJoin_vals_mem {p : Prog} {X : Point → AState}
+    {bs : List Nat} {y : Nat} {t : Token}
+    (h : (exitsJoin p X bs).vals y t) :
+    ∃ b ∈ bs, (X (exitPoint p b)).vals y t := by
+  unfold exitsJoin at h
+  obtain ⟨s, hs, hst⟩ := joinList_vals_mem h
+  obtain ⟨b, hb, rfl⟩ := List.mem_map.mp hs
+  exact ⟨b, hb, hst⟩
+
+theorem closureEntryState_vals_mem {p : Prog} {X : Point → AState}
+    {e y : Nat} {t : Token} (h : (closureEntryState p X e).vals y t) :
+    ∃ pt, (X pt).vals y t := by
+  unfold closureEntryState at h
+  rcases h with h | h
+  · rcases h with h | h
+    · obtain ⟨s, hs, hst⟩ := joinList_vals_mem h
+      obtain ⟨pt, -, rfl⟩ := List.mem_map.mp hs
+      exact ⟨pt, hst⟩
+    · by_cases hempty :
+          (pointsOf p fun op => op == .deferFn e).isEmpty
+      · simp only [hempty, if_true] at h
+        cases h
+      · simp only [hempty, Bool.false_eq_true, if_false] at h
+        rcases h with h | h
+        · obtain ⟨b, -, hb⟩ := exitsJoin_vals_mem h
+          exact ⟨exitPoint p b, hb⟩
+        · obtain ⟨b, -, hb⟩ := exitsJoin_vals_mem h
+          exact ⟨exitPoint p b, hb⟩
+  · by_cases hesc : p.escaping e
+    · simp only [hesc, if_true] at h
+      obtain ⟨s, hs, hst⟩ := joinList_vals_mem h
+      obtain ⟨pt, -, rfl⟩ := List.mem_map.mp hs
+      exact ⟨pt, hst⟩
+    · simp only [hesc, Bool.false_eq_true, if_false] at h
+      cases h
+
+theorem escapingWrites_vals_mem {p : Prog} {X : Point → AState}
+    {y : Nat} {t : Token} (h : (escapingWrites p X).vals y t) :
+    ∃ pt, (X pt).vals y t := by
+  unfold escapingWrites at h
+  obtain ⟨b, -, hb⟩ := exitsJoin_vals_mem h
+  exact ⟨exitPoint p b, hb⟩
+
+/-- Where a token in the flow at a point comes from. -/
+theorem flow_vals_cases {p : Prog} {X : Point → AState} {pt : Point}
+    {y : Nat} {t : Token} (h : (flow p X pt).vals y t) :
+    derivedVals p (X pt) y t ∨
+    (∃ b i x, pt = (b, i + 1) ∧ (instrsOf p b)[i]? = some x ∧
+      (transfer p (X (b, i)) x).vals y t) ∨
+    (∃ b, pt = (b, 0) ∧
+      ((∃ q, (enterBlock p q b (X (exitPoint p q))).vals y t) ∨
+        (closureEntryState p X b).vals y t)) ∨
+    ∃ pt', (X pt').vals y t := by
+  obtain ⟨b, i⟩ := pt
+  unfold flow at h
+  simp only [AState.join, derivedState] at h
+  rcases h with (((h | h) | h) | h) | h
+  · exact Or.inl h
+  · by_cases hpt : (b, i) = (0, 0)
+    · simp only [hpt, if_true] at h
+      cases h
+    · simp only [hpt, if_false] at h
+      cases h
+  · cases i with
+    | zero => cases h
+    | succ i =>
+      cases hx : (instrsOf p b)[i]? with
+      | none =>
+        simp only [hx] at h
+        cases h
+      | some x =>
+        simp only [hx] at h
+        cases hop : p.ops[x]? with
+        | some op =>
+          cases op with
+          | callFn e =>
+            simp only [hop, AState.join] at h
+            rcases h with h | h
+            · exact Or.inr (Or.inl ⟨b, i, x, rfl, hx, h⟩)
+            · obtain ⟨b', -, hb'⟩ := exitsJoin_vals_mem h
+              exact Or.inr (Or.inr (Or.inr ⟨exitPoint p b', hb'⟩))
+          | _ =>
+            simp only [hop] at h
+            exact Or.inr (Or.inl ⟨b, i, x, rfl, hx, h⟩)
+        | none =>
+          simp only [hop] at h
+          exact Or.inr (Or.inl ⟨b, i, x, rfl, hx, h⟩)
+  · cases i with
+    | zero =>
+      by_cases hclo : (closureEntries p).contains b
+      · simp only [hclo, if_true, AState.join] at h
+        rcases h with h | h
+        · obtain ⟨s, hs, hst⟩ := joinList_vals_mem h
+          obtain ⟨q, -, rfl⟩ := List.mem_map.mp hs
+          exact Or.inr (Or.inr (Or.inl ⟨b, rfl, Or.inl ⟨q, hst⟩⟩))
+        · exact Or.inr (Or.inr (Or.inl ⟨b, rfl, Or.inr h⟩))
+      · simp only [hclo, Bool.false_eq_true, if_false] at h
+        obtain ⟨s, hs, hst⟩ := joinList_vals_mem h
+        obtain ⟨q, -, rfl⟩ := List.mem_map.mp hs
+        exact Or.inr (Or.inr (Or.inl ⟨b, rfl, Or.inl ⟨q, hst⟩⟩))
+    | succ i => cases h
+  · exact Or.inr (Or.inr (Or.inr (escapingWrites_vals_mem h)))
+
+/-- Where a token a transfer gives an id comes from: the state
+before, the argument of a func literal call, or the instruction's
+own result, whose token the form of the instruction decides where
+`TokenKind` speaks. -/
+theorem transfer_vals_kind {p : Prog} (hwf : p.wf = true)
+    {s : AState} {x y : Nat} {t : Token}
+    (hs : ∀ z u, s.vals z u → TokenKind p z u)
+    (h : (transfer p s x).vals y t) : TokenKind p y t := by
+  have hpreserve : ∀ {s' : AState}, (∀ z u, s'.vals z u → s.vals z u) →
+      s'.vals y t → TokenKind p y t :=
+    fun hsub hy => hs y t (hsub y t hy)
+  cases hop : p.ops[x]? with
+  | none =>
+    unfold transfer at h
+    simp only [hop] at h
+    exact hs y t (by first | exact h | simpa [AState.setVal, AState.setCtx, havoc, hy] using h)
+  | some op =>
+    cases op with
+    | unknown =>
+      unfold transfer at h
+      simp only [hop] at h
+      by_cases hy : y = x
+      · subst hy
+        have ht : t = .unknown := by simpa [AState.setVal, AState.setCtx] using h
+        unfold TokenKind
+        simp only [hop, ht]
+      · exact hs y t (by first | exact h | simpa [AState.setVal, AState.setCtx, havoc, hy] using h)
+    | nilConst =>
+      unfold transfer at h
+      simp only [hop] at h
+      by_cases hy : y = x
+      · subst hy
+        have ht : t = .nil := by simpa [AState.setVal] using h
+        unfold TokenKind
+        simp only [hop, ht]
+      · exact hs y t (by first | exact h | simpa [AState.setVal, AState.setCtx, havoc, hy] using h)
+    | call ei recv fresh =>
+      unfold transfer at h
+      simp only [hop] at h
+      cases hcat : catalog[ei]? with
+      | none =>
+        simp only [hcat] at h
+        by_cases hy : y = x
+        · subst hy
+          unfold TokenKind
+          simp only [hop]
+        · exact hs y t (by first | exact h | simpa [AState.setVal, AState.setCtx, havoc, hy] using h)
+      | some e =>
+        simp only [hcat] at h
+        by_cases hy : y = x
+        · subst hy
+          unfold TokenKind
+          simp only [hop]
+        · -- A call transfer sets only its own id's value.
+          have hne : (callTransfer p s x e recv (ctxOfBool fresh)).vals
+              y t → s.vals y t := by
+            intro h'
+            cases recv with
+            | none =>
+              cases hrecv : e.recv with
+              | none =>
+                by_cases hmakes : makesObject e <;>
+                  by_cases hresult : e.result = .none <;>
+                  simpa [callTransfer, hrecv, hmakes, hresult,
+                    AState.setVal, AState.joinProv, hy] using h'
+              | event =>
+                simpa [callTransfer, hrecv, AState.setVal, havoc, hy]
+                  using h'
+              | logger =>
+                simpa [callTransfer, hrecv, AState.setVal, havoc, hy]
+                  using h'
+              | context =>
+                simpa [callTransfer, hrecv, AState.setVal, havoc, hy]
+                  using h'
+            | some r =>
+              cases heffect : e.effect with
+              | setsSlot b =>
+                cases b <;>
+                  simpa [callTransfer, heffect, AState.setVal,
+                    AState.joinProv, hy] using h'
+              | unrelated =>
+                by_cases hresult : e.result = .none <;>
+                  simpa [callTransfer, heffect, hresult, AState.setVal,
+                    hy] using h'
+              | _ =>
+                simpa [callTransfer, heffect, AState.setVal,
+                  AState.joinProv, hy] using h'
+          exact hs y t (hne h)
+    | phi edges =>
+      unfold transfer at h
+      simp only [hop] at h
+      exact hs y t (by first | exact h | simpa [AState.setVal, AState.setCtx, havoc, hy] using h)
+    | litParam args =>
+      unfold transfer at h
+      simp only [hop] at h
+      exact hs y t (by first | exact h | simpa [AState.setVal, AState.setCtx, havoc, hy] using h)
+    | litCall param arg =>
+      unfold transfer at h
+      simp only [hop] at h
+      by_cases hy : y = param
+      · subst hy
+        obtain ⟨args, hparam, -⟩ := Prog.wf_lit hwf hop
+        unfold TokenKind
+        simp only [hparam]
+      · simp only [hy, if_false] at h
+        by_cases hyx : y = x
+        · subst hyx
+          unfold TokenKind
+          simp only [hop]
+        · exact hs y t (by simpa [AState.setVal, hyx] using h)
+    | root known =>
+      cases known with
+      | true =>
+        unfold transfer at h
+        simp only [hop] at h
+        by_cases hy : y = x
+        · subst hy
+          have ht : t = .addr ⟨.site y, []⟩ := by simpa [AState.setVal] using h
+          unfold TokenKind rootObj
+          simp only [hop, ht, if_true]
+        · exact hs y t (by first | exact h | simpa [AState.setVal, AState.setCtx, havoc, hy] using h)
+      | false =>
+        unfold transfer at h
+        simp only [hop] at h
+        exact hs y t h
+    | fieldAddr base k =>
+      unfold transfer at h
+      simp only [hop] at h
+      exact hs y t h
+    | indexAddr base ix =>
+      unfold transfer at h
+      simp only [hop] at h
+      exact hs y t h
+    | store a v =>
+      unfold transfer at h
+      simp only [hop] at h
+      exact hs y t (by cases hstrong : strongStore p a <;> simpa [storeTokens, hstrong] using h)
+    | load a =>
+      unfold transfer at h
+      simp only [hop] at h
+      by_cases hy : y = x
+      · subst hy
+        unfold TokenKind
+        simp only [hop]
+      · exact hs y t (by first | exact h | simpa [AState.setVal, AState.setCtx, havoc, hy] using h)
+    | mkClosure entry =>
+      unfold transfer at h
+      simp only [hop] at h
+      by_cases hy : y = x
+      · subst hy
+        have ht : t = .obj (.site y) := by simpa [AState.setVal] using h
+        unfold TokenKind
+        simp only [hop, ht]
+      · exact hs y t (by first | exact h | simpa [AState.setVal, AState.setCtx, havoc, hy] using h)
+    | callFn entry =>
+      unfold transfer at h
+      simp only [hop] at h
+      exact hs y t h
+    | deferFn entry =>
+      unfold transfer at h
+      simp only [hop] at h
+      exact hs y t h
+
+theorem enterBlock_vals_of_not_phi {p : Prog} {q b y : Nat}
+    {s : AState} {t : Token}
+    (hy : ∀ blk, p.blocks[b]? = some blk → y ∉ blk.phis)
+    (h : (enterBlock p q b s).vals y t) : s.vals y t := by
+  cases hb : p.blocks[b]? with
+  | none => simp [enterBlock, hb] at h; cases h
+  | some blk =>
+    simp only [enterBlock, hb] at h
+    rw [if_neg (hy blk hb)] at h
+    exact h
+
+/-- The token discipline holds in the least fixpoint. -/
+theorem vals_kind_abstractStates {p : Prog} (hwf : p.wf = true)
+    {pt : Point} {y : Nat} {t : Token}
+    (h : (abstractStates p pt).vals y t) : TokenKind p y t := by
+  let X : Point → AState := fun _ =>
+    { AState.top with vals := fun z u => TokenKind p z u }
+  have hX : PreFix p X := by
+    intro pt'
+    refine ⟨?_, fun c u _ => trivial, fun o q _ => trivial,
+      fun z k _ => trivial, fun z _ => trivial⟩
+    intro y t ht
+    show TokenKind p y t
+    rcases flow_vals_cases ht with h | h | h | h
+    · -- Derived values of a disciplined id are its address, or none.
+      unfold derivedVals at h
+      cases hop : p.ops[y]? with
+      | none => simp only [hop] at h
+      | some op =>
+        cases op with
+        | root known =>
+          cases known with
+          | true =>
+            simp only [hop] at h
+            unfold TokenKind rootObj
+            simp only [hop, h, if_true]
+          | false =>
+            simp only [hop] at h
+            unfold TokenKind rootObj
+            simp only [hop, h, Bool.false_eq_true, if_false]
+        | unknown => simp only [hop] at h
+        | nilConst => simp only [hop] at h
+        | call ei recv fresh =>
+          unfold TokenKind
+          simp only [hop]
+        | phi edges =>
+          unfold TokenKind
+          simp only [hop]
+        | litParam args =>
+          unfold TokenKind
+          simp only [hop]
+        | litCall param arg =>
+          simp only [hop] at h
+        | fieldAddr base k =>
+          unfold TokenKind
+          simp only [hop]
+        | indexAddr base ix =>
+          unfold TokenKind
+          simp only [hop]
+        | store a v => simp only [hop] at h
+        | load a => simp only [hop] at h
+        | mkClosure entry => simp only [hop] at h
+        | callFn entry => simp only [hop] at h
+        | deferFn entry => simp only [hop] at h
+    · obtain ⟨b, i, x, -, -, hx⟩ := h
+      exact transfer_vals_kind hwf (fun z u hu => hu) hx
+    · obtain ⟨b, -, h⟩ := h
+      rcases h with ⟨q, hq⟩ | hq
+      · -- Entering a block: a Phi's kind is undecided, another id
+        -- keeps the tokens it had.
+        by_cases hy : ∃ blk, p.blocks[b]? = some blk ∧ y ∈ blk.phis
+        · obtain ⟨blk, hb, hy⟩ := hy
+          obtain ⟨edges, hphi⟩ := wf_phi_op hwf (by
+            unfold phisOf
+            rw [hb]
+            exact hy)
+          unfold TokenKind
+          rw [hphi]
+          trivial
+        · exact enterBlock_vals_of_not_phi
+            (fun blk hb hymem => hy ⟨blk, hb, hymem⟩) hq
+      · obtain ⟨pt'', hpt''⟩ := closureEntryState_vals_mem hq
+        exact hpt''
+    · obtain ⟨pt'', hpt''⟩ := h
+      exact hpt''
+  have hle := abstractStates_le_preFix hX pt
+  exact hle.1 y t h
+
+theorem vals_root_abstractStates {p : Prog} (hwf : p.wf = true)
+    {pt : Point} {y : Nat} {known : Bool} {t : Token}
+    (hop : p.ops[y]? = some (.root known))
+    (h : (abstractStates p pt).vals y t) :
+    t = .addr ⟨rootObj y known, []⟩ := by
+  have hk := vals_kind_abstractStates hwf h
+  unfold TokenKind at hk
+  simp only [hop] at hk
+  exact hk
+
+theorem vals_mkClosure_abstractStates {p : Prog} (hwf : p.wf = true)
+    {pt : Point} {y e : Nat} {t : Token}
+    (hop : p.ops[y]? = some (.mkClosure e))
+    (h : (abstractStates p pt).vals y t) : t = .obj (.site y) := by
+  have hk := vals_kind_abstractStates hwf h
+  unfold TokenKind at hk
+  simp only [hop] at hk
+  exact hk
+
+theorem vals_unknown_abstractStates {p : Prog} (hwf : p.wf = true)
+    {pt : Point} {y : Nat} {t : Token}
+    (hop : p.ops[y]? = some .unknown)
+    (h : (abstractStates p pt).vals y t) : t = .unknown := by
+  have hk := vals_kind_abstractStates hwf h
+  unfold TokenKind at hk
+  simp only [hop] at hk
+  exact hk
+
 
 end Abstract
 
