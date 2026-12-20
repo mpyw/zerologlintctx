@@ -12857,4 +12857,473 @@ theorem Inv.step_load {p : Prog} (hwf : p.wf = true)
     · exact absurd rfl hrx
   · exact h.exceptionGhost_seqExec rfl
 
+/-- An exact path names one concrete path. -/
+theorem PathCorr.eq_of_exactPath {iv : Nat → Nat}
+    {path₁ path₂ : List CSel} {path : List Sel}
+    (hexact : exactPath path = true)
+    (h₁ : PathCorr iv path₁ path) (h₂ : PathCorr iv path₂ path) :
+    path₁ = path₂ := by
+  induction h₁ generalizing path₂ with
+  | nil => cases h₂; rfl
+  | fld h₁ ih =>
+    cases h₂ with
+    | fld h₂ =>
+      exact congrArg (List.cons _) (ih (by
+        unfold exactPath at hexact ⊢
+        simp only [List.all_cons, Bool.and_eq_true] at hexact
+        exact hexact.2) h₂)
+  | elemConst h₁ ih =>
+    cases h₂ with
+    | elemConst h₂ =>
+      exact congrArg (List.cons _) (ih (by
+        unfold exactPath at hexact ⊢
+        simp only [List.all_cons, Bool.and_eq_true] at hexact
+        exact hexact.2) h₂)
+  | elemOnce h₁ ih =>
+    cases h₂ with
+    | elemOnce h₂ =>
+      exact congrArg (List.cons _) (ih (by
+        unfold exactPath at hexact ⊢
+        simp only [List.all_cons, Bool.and_eq_true] at hexact
+        exact hexact.2) h₂)
+  | elemMany h₁ ih =>
+    unfold exactPath at hexact
+    simp at hexact
+
+/-- A strong store's cell is at an exact path. -/
+theorem strongStore_exactPath {p : Prog} {a : Nat} {c : ACell}
+    (h : strongStore p a = some c) : exactPath c.path = true := by
+  unfold strongStore at h
+  match hplace : p.place a with
+  | none => simp [hplace] at h
+  | some ⟨r, path⟩ =>
+    simp only [hplace] at h
+    split at h
+    · cases h
+    · rename_i hexact
+      have hexact : exactPath path = true := by
+        simpa using hexact
+      split at h
+      · simp at h
+        rw [← h.2]
+        exact hexact
+      · simp at h
+        rw [← h]
+        exact hexact
+      · cases h
+
+/-- A store weak-writes a covered cell, strong update or not: where
+the strong update replaces the cell, it replaces it with the stored
+tokens. -/
+theorem storeTokens_cells_cover {p : Prog} {s : AState} {a : Nat}
+    {v : AVal} {c₀ q : ACell} {t : Token}
+    (haddr : s.vals a (.addr c₀)) (hcover : cellCover p c₀ q ≠ .none)
+    (hv : v t) : (storeTokens p s a v).cells q t := by
+  unfold storeTokens
+  cases hstrong : strongStore p a with
+  | none =>
+    simp only [hstrong]
+    exact Or.inr (Or.inl ⟨c₀, haddr, hcover, hv⟩)
+  | some c =>
+    simp only [hstrong]
+    by_cases hq : q = c ∧ ∀ t, s.vals a t ↔ t = .addr c
+    · rw [if_pos hq]
+      exact hv
+    · rw [if_neg hq]
+      exact Or.inr (Or.inl ⟨c₀, haddr, hcover, hv⟩)
+
+/-- A store keeps a cell's tokens where it does not strongly
+replace that cell. -/
+theorem storeTokens_cells_old {p : Prog} {s : AState} {a : Nat}
+    {v : AVal} {q : ACell} {t : Token}
+    (hnot : ¬ (strongStore p a = some q ∧
+      ∀ t, s.vals a t ↔ t = .addr q))
+    (h : s.cells q t) : (storeTokens p s a v).cells q t := by
+  unfold storeTokens
+  cases hstrong : strongStore p a with
+  | none =>
+    simp only [hstrong]
+    exact Or.inl h
+  | some c =>
+    simp only [hstrong]
+    by_cases hq : q = c ∧ ∀ t, s.vals a t ↔ t = .addr c
+    · obtain ⟨rfl, hq2⟩ := hq
+      exact absurd ⟨hstrong, hq2⟩ hnot
+    · rw [if_neg hq]
+      exact Or.inl h
+
+/-- Storing through an address preserves the invariant: the stored
+value's tokens weak-write every covered cell, and a cell the store
+strongly replaces is the concrete cell it writes. -/
+theorem Inv.step_store {p : Prog} (hwf : p.wf = true)
+    (hshape : Shape p) {s : CState} (h : Inv p s)
+    {x a v : Nat} {c : CCell}
+    (hx : (instrsOf p s.blk)[s.idx]? = some x)
+    (hop : p.ops[x]? = some (.store a v))
+    (heval : EvalAddr p s a c) (hdefs_v : s.defs v) :
+    ∃ h' : Inv p { s with
+        idx := s.idx + 1,
+        cells := fun c' => if c' = c then some (s.env v)
+          else s.cells c' },
+      h'.R = h.R ∧ h'.ghost = h.ghost.seqExec (s.blk, s.idx) ∧
+      h'.a = abstractStates p (s.blk, s.idx + 1) := by
+  have ha_eq : h.a = abstractStates p (s.blk, s.idx) := by
+    rcases h.alphaPoint with heq | ⟨hnone, -, -, -, -⟩
+    · exact heq
+    · rw [hx] at hnone
+      cases hnone
+  obtain ⟨r, path, hplace⟩ := place_of_store hwf hop
+  obtain ⟨known, hr, hdefs_r, henv_r, hcorr⟩ :=
+    heval.place_of_place hplace
+  have hR : h.R c.1 (rootObj r known) :=
+    h.rootRel r known c.1 hr hdefs_r henv_r
+  have haddr_tok : h.a.vals a (.addr ⟨rootObj r known, path⟩) := by
+    rw [ha_eq]
+    unfold rootObj
+    exact place_addr_token (closed_abstractStates p (s.blk, s.idx))
+      hplace hr
+  have htransfer : transfer p (abstractStates p (s.blk, s.idx)) x =
+      { storeTokens p (abstractStates p (s.blk, s.idx)) a
+          ((abstractStates p (s.blk, s.idx)).vals v) with
+        defs := fun y =>
+          (abstractStates p (s.blk, s.idx)).defs y ∨ y = x } := by
+    unfold transfer
+    rw [hop]
+  have hcell_next : ∀ q t,
+      (storeTokens p h.a a (h.a.vals v)).cells q t →
+      (abstractStates p (s.blk, s.idx + 1)).cells q t := by
+    intro q t ht
+    apply sequential_cells_le_abstractStates hx
+    rw [htransfer, ← ha_eq]
+    exact ht
+  have hcell_cover : ∀ q t,
+      cellCover p ⟨rootObj r known, path⟩ q ≠ .none →
+      h.a.vals v t →
+      (abstractStates p (s.blk, s.idx + 1)).cells q t :=
+    fun q t hcover ht =>
+      hcell_next q t (storeTokens_cells_cover haddr_tok hcover ht)
+  have hcell_old_tok : ∀ q t,
+      ¬ (strongStore p a = some q ∧
+        ∀ t, h.a.vals a t ↔ t = .addr q) →
+      h.a.cells q t →
+      (abstractStates p (s.blk, s.idx + 1)).cells q t :=
+    fun q t hnot ht =>
+      hcell_next q t (storeTokens_cells_old hnot ht)
+  have hcell_stored : ∀ q t, h.R c.1 q.obj →
+      PathCorr s.iv c.2 q.path → h.a.vals v t →
+      (abstractStates p (s.blk, s.idx + 1)).cells q t := by
+    intro q t hRq hcorrq ht
+    apply hcell_cover q t _ ht
+    apply cellCover_of_pathCorr hcorr hcorrq
+    exact h.aliasComplete c.1 (rootObj r known) q.obj hR hRq
+  have hstrong_cell : ∀ q inst pathc,
+      strongStore p a = some q →
+      h.R inst q.obj → PathCorr s.iv pathc q.path →
+      inst = c.1 ∧ pathc = c.2 := by
+    intro q inst pathc hstrong hRq hcorrq
+    obtain ⟨r', path', known', hplace', hr', hq⟩ :=
+      strongStore_place hstrong
+    rw [hplace] at hplace'
+    cases hplace'
+    have hknown : known' = known := by
+      rw [hr] at hr'
+      cases hr'
+      rfl
+    subst hknown
+    have hq' : q = ⟨rootObj r known', path⟩ := by
+      rw [hq]
+      unfold rootObj
+      cases known' <;> rfl
+    subst hq'
+    refine ⟨h.strongStoreUnique a _ hstrong inst c.1 hRq hR, ?_⟩
+    exact PathCorr.eq_of_exactPath (strongStore_exactPath hstrong)
+      hcorrq hcorr
+  have hok_v : operandOK p s.blk v := by
+    apply hshape.1 s.blk x (List.mem_of_getElem? hx)
+    unfold operandsOf
+    rw [hop]
+    simp
+  refine h.transport_sequential hwf hshape hx rfl rfl rfl rfl ?_ ?_ ?_
+    ?_ ?_ ?_ ?_ ?_ ?_ ?_ ?_ ?_ ?_ ?_ ?_ ?_ ?_ ?_ ?_ ?_ ?_
+  · exact h.deferShape
+  · intro d hd
+    exact Or.inl hd
+  · intro y hy
+    exact hy
+  · intro y hy
+    exact Or.inl hy
+  · intro y hyx _
+    rfl
+  · refine prov_le_next_of_transfer hx ?_ ha_eq ?_
+    · intro ei recv fresh hcall
+      rw [hop] at hcall
+      cases hcall
+    · intro o q hq
+      rw [htransfer, ← ha_eq]
+      unfold storeTokens
+      cases strongStore p a <;> exact hq
+  · intro o
+    constructor <;> intro hfine <;> exact hfine
+  · refine provAll_next_of_transfer hx ?_ ha_eq h.provAll
+    intro ei recv fresh hcall
+    rw [hop] at hcall
+    cases hcall
+  · intro m e hm hdefs
+    exact h.snapShape m e hm hdefs
+  · intro _
+    constructor
+    · intro b k hcon
+      rw [hop] at hcon
+      cases hcon
+    · intro b ix hcon
+      rw [hop] at hcon
+      cases hcon
+  · intro r' known' inst hr' hdefs henv
+    exact h.rootRel r' known' inst hr' hdefs henv
+  · intro y hynew hdefs
+    rcases hynew with rfl | ⟨param, arg, hlit, rfl⟩
+    · obtain ⟨t, ht, ha⟩ := h.alpha.1 y hdefs
+      refine ⟨t, ht, sequential_vals_le_abstractStates hx ?_⟩
+      rw [htransfer, ← ha_eq]
+      unfold storeTokens
+      cases strongStore p a <;> exact ha
+    · rw [hop] at hlit
+      cases hlit
+  · intro y hynew
+    apply sequential_defs_le_abstractStates hx
+    rw [htransfer]
+    rcases hynew with rfl | ⟨param, arg, hlit, rfl⟩
+    · exact Or.inr rfl
+    · rw [hop] at hlit
+      cases hlit
+  · intro w T hholder hcase
+    rcases hcase with ⟨y, hynew, hdefs, hw, hT⟩ |
+      ⟨m, e, env, defs, y, known', rfl, hdefs, hm, henv, hdefs',
+        hr', hw, hT⟩ |
+      ⟨cc, inst, pathc, hT, hRcc, hpath, hcell, hload⟩
+    · rcases hynew with rfl | ⟨param, arg, hlit, rfl⟩
+      · obtain ⟨tok, ht, ha⟩ := h.alpha.1 y hdefs
+        refine Or.inl ⟨h.a.vals y, ?_, ?_, tok, ha, ?_⟩
+        · rw [hw]
+          exact Holder.env hdefs
+            (operandOK_of_mem_instr hshape h.pointValid.1
+              (List.mem_of_getElem? hx))
+        · intro t ht'
+          rw [hT]
+          apply sequential_vals_le_abstractStates hx
+          rw [htransfer, ← ha_eq]
+          unfold storeTokens
+          cases strongStore p a <;> exact ht'
+        · rw [hw]
+          exact ht
+      · rw [hop] at hlit
+        cases hlit
+    · rw [hop] at hm
+      cases hm
+    · by_cases hcc : (inst, pathc) = c
+      · have hw' : w = s.env v := by
+          have hcell' := hcell
+          simp only [hcc, if_true] at hcell'
+          exact Option.some.inj hcell'.symm
+        subst hw'
+        obtain ⟨tok, ht, ha⟩ := h.alpha.1 v hdefs_v
+        refine Or.inl ⟨h.a.vals v, Holder.env hdefs_v hok_v, ?_,
+          tok, ha, ht⟩
+        intro t ht'
+        rw [hT]
+        apply hcell_stored cc t _ _ ht'
+        · have hinst : inst = c.1 := congrArg Prod.fst hcc
+          rw [← hinst]
+          exact hRcc
+        · have hpathc : pathc = c.2 := congrArg Prod.snd hcc
+          rw [← hpathc]
+          exact hpath
+      · have hcell_old : s.cells (inst, pathc) = some w := by
+          have hcell' := hcell
+          simp only [hcc, if_false] at hcell'
+          exact hcell'
+        refine Or.inl ⟨h.a.cells cc,
+          Holder.cell hRcc hpath hcell_old hload, ?_, ?_⟩
+        · intro t ht
+          rw [hT]
+          apply hcell_old_tok cc t _ ht
+          rintro ⟨hstrong, -⟩
+          obtain ⟨hinst, hpathc⟩ :=
+            hstrong_cell cc inst pathc hstrong hRcc hpath
+          exact hcc (Prod.ext hinst hpathc)
+        · exact h.holder_token_exists
+            (Holder.cell hRcc hpath hcell_old hload)
+  · intro w T hholder haddrOnly inst pathc hw
+    have horigin : ∃ T₀, Holder p h.R s h.a w T₀ ∧
+        ∀ t, T₀ t → T t := by
+      cases hholder with
+      | env hdefs hok =>
+        rename_i y
+        refine ⟨h.a.vals y, Holder.env hdefs hok, ?_⟩
+        intro t ht
+        apply sequential_vals_le_abstractStates hx
+        rw [htransfer, ← ha_eq]
+        unfold storeTokens
+        cases strongStore p a <;> exact ht
+      | cell hRcc hpath hcell hload =>
+        rename_i cc inst₀ path₀
+        by_cases hcc : (inst₀, path₀) = c
+        · have hw' : w = s.env v := by
+            have hcell' := hcell
+            simp only [hcc, if_true] at hcell'
+            exact Option.some.inj hcell'.symm
+          subst hw'
+          refine ⟨h.a.vals v, Holder.env hdefs_v hok_v, ?_⟩
+          intro t ht
+          apply hcell_stored cc t _ _ ht
+          · have hinst : inst₀ = c.1 := congrArg Prod.fst hcc
+            rw [← hinst]
+            exact hRcc
+          · have hpathc : path₀ = c.2 := congrArg Prod.snd hcc
+            rw [← hpathc]
+            exact hpath
+        · have hcell_old : s.cells (inst₀, path₀) = some w := by
+            have hcell' := hcell
+            simp only [hcc, if_false] at hcell'
+            exact hcell'
+          refine ⟨h.a.cells cc,
+            Holder.cell hRcc hpath hcell_old hload, ?_⟩
+          intro t ht
+          apply hcell_old_tok cc t _ ht
+          rintro ⟨hstrong, -⟩
+          obtain ⟨hinst, hpathc⟩ :=
+            hstrong_cell cc inst₀ path₀ hstrong hRcc hpath
+          exact hcc (Prod.ext hinst hpathc)
+      | frame hf hdefs hok =>
+        rename_i f y
+        exact ⟨_, Holder.frame hf hdefs hok, fun t ht => ht⟩
+      | defer hd hdefs hr' =>
+        rename_i d y known'
+        exact ⟨_, Holder.defer hd hdefs hr', fun t ht => ht⟩
+      | snap hdefs hm henv hdefs' hr' =>
+        rename_i m e y env defs known'
+        exact ⟨_, Holder.snap hdefs hm henv hdefs' hr',
+          fun t ht => ht⟩
+    obtain ⟨T₀, hholder₀, hsub⟩ := horigin
+    have haddr₀ : AddressOnly T₀ :=
+      fun t ht => haddrOnly t (hsub t ht)
+    obtain ⟨o, path', htok, hval, hread⟩ :=
+      h.alpha.2.2.2.1 w T₀ hholder₀ haddr₀ inst pathc hw
+    refine ⟨o, path', hsub _ htok, hval, ?_, ?_⟩
+    · intro w' hcell'
+      by_cases hcc : (inst, pathc) = c
+      · have hw' : w' = s.env v := by
+          simp only [hcc, if_true] at hcell'
+          exact Option.some.inj hcell'.symm
+        subst hw'
+        obtain ⟨t, ht, ha⟩ := h.alpha.1 v hdefs_v
+        refine ⟨t, ht, hcell_stored ⟨o, path'⟩ t ?_ ?_ ha⟩
+        · have hinst : inst = c.1 := congrArg Prod.fst hcc
+          rw [← hinst]
+          unfold ValToken at hval
+          rw [hw] at hval
+          exact hval.1
+        · have hpathc : pathc = c.2 := congrArg Prod.snd hcc
+          rw [← hpathc]
+          unfold ValToken at hval
+          rw [hw] at hval
+          exact hval.2
+      · have hcell_old : s.cells (inst, pathc) = some w' := by
+          simp only [hcc, if_false] at hcell'
+          exact hcell'
+        obtain ⟨t, ht, ha⟩ := hread.1 w' hcell_old
+        refine ⟨t, ht, hcell_old_tok ⟨o, path'⟩ t ?_ ha⟩
+        rintro ⟨hstrong, -⟩
+        have hval' := hval
+        unfold ValToken at hval'
+        rw [hw] at hval'
+        obtain ⟨hinst, hpathc⟩ :=
+          hstrong_cell ⟨o, path'⟩ inst pathc hstrong hval'.1 hval'.2
+        exact hcc (Prod.ext hinst hpathc)
+    · intro hcell'
+      by_cases hcc : (inst, pathc) = c
+      · simp only [hcc, if_true] at hcell'
+        cases hcell'
+      · have hcell_old : s.cells (inst, pathc) = none := by
+          simp only [hcc, if_false] at hcell'
+          exact hcell'
+        rcases hread.2 hcell_old with ha | ha
+        · refine Or.inl (hcell_old_tok ⟨o, path'⟩ .nil ?_ ha)
+          rintro ⟨hstrong, -⟩
+          have hval' := hval
+          unfold ValToken at hval'
+          rw [hw] at hval'
+          obtain ⟨hinst, hpathc⟩ :=
+            hstrong_cell ⟨o, path'⟩ inst pathc hstrong hval'.1
+              hval'.2
+          exact hcc (Prod.ext hinst hpathc)
+        · refine Or.inr (hcell_old_tok ⟨o, path'⟩ .unknown ?_ ha)
+          rintro ⟨hstrong, -⟩
+          have hval' := hval
+          unfold ValToken at hval'
+          rw [hw] at hval'
+          obtain ⟨hinst, hpathc⟩ :=
+            hstrong_cell ⟨o, path'⟩ inst pathc hstrong hval'.1
+              hval'.2
+          exact hcc (Prod.ext hinst hpathc)
+  · intro r' known' inst hr' hdefs henv hRr pathc path' hcorr'
+    have hread := h.alpha.2.2.2.2 r' known' inst hr' hdefs henv hRr
+      pathc path' hcorr'
+    refine ⟨?_, ?_⟩
+    · intro w' hcell'
+      by_cases hcc : (inst, pathc) = c
+      · have hw' : w' = s.env v := by
+          simp only [hcc, if_true] at hcell'
+          exact Option.some.inj hcell'.symm
+        subst hw'
+        obtain ⟨t, ht, ha⟩ := h.alpha.1 v hdefs_v
+        refine ⟨t, ht,
+          hcell_stored ⟨rootObj r' known', path'⟩ t ?_ ?_ ha⟩
+        · have hinst : inst = c.1 := congrArg Prod.fst hcc
+          rw [← hinst]
+          exact hRr
+        · have hpathc : pathc = c.2 := congrArg Prod.snd hcc
+          rw [← hpathc]
+          exact hcorr'
+      · have hcell_old : s.cells (inst, pathc) = some w' := by
+          simp only [hcc, if_false] at hcell'
+          exact hcell'
+        obtain ⟨t, ht, ha⟩ := hread.1 w' hcell_old
+        refine ⟨t, ht,
+          hcell_old_tok ⟨rootObj r' known', path'⟩ t ?_ ha⟩
+        rintro ⟨hstrong, -⟩
+        obtain ⟨hinst, hpathc⟩ :=
+          hstrong_cell ⟨rootObj r' known', path'⟩ inst pathc
+            hstrong hRr hcorr'
+        exact hcc (Prod.ext hinst hpathc)
+    · intro hcell'
+      by_cases hcc : (inst, pathc) = c
+      · simp only [hcc, if_true] at hcell'
+        cases hcell'
+      · have hcell_old : s.cells (inst, pathc) = none := by
+          simp only [hcc, if_false] at hcell'
+          exact hcell'
+        rcases hread.2 hcell_old with ha | ha
+        · refine Or.inl
+            (hcell_old_tok ⟨rootObj r' known', path'⟩ .nil ?_ ha)
+          rintro ⟨hstrong, -⟩
+          obtain ⟨hinst, hpathc⟩ :=
+            hstrong_cell ⟨rootObj r' known', path'⟩ inst pathc
+              hstrong hRr hcorr'
+          exact hcc (Prod.ext hinst hpathc)
+        · refine Or.inr
+            (hcell_old_tok ⟨rootObj r' known', path'⟩ .unknown ?_ ha)
+          rintro ⟨hstrong, -⟩
+          obtain ⟨hinst, hpathc⟩ :=
+            hstrong_cell ⟨rootObj r' known', path'⟩ inst pathc
+              hstrong hRr hcorr'
+          exact hcc (Prod.ext hinst hpathc)
+  · exact h.execBefore_seqExec rfl rfl rfl
+  · exact h.allocExec_seqExec
+  · intro y inst hlatest
+    exact h.latestRel y inst hlatest
+  · intro r' y hchain hstrong hdefs o henv
+    exact h.chainLatest r' y hchain hstrong hdefs o henv
+  · exact h.exceptionGhost_seqExec rfl
+
 end Abstract
