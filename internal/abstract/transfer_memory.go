@@ -483,6 +483,11 @@ func (ctx *fixpointContext) transferLoadCell(st *domain.State, cell domain.Cell,
 	if !e.KeepType(typ) {
 		return domain.Value{}
 	}
+	// The type is recorded at the load, as at a store: the
+	// initial value a path join gives an absent cell is the
+	// materialized value this load reads, not the unknown
+	// token, so a load of a larger state is a larger value.
+	e.recordCellType(cell, typ)
 	if domain.IsComposite(typ) {
 		// Assemble the fields from their cells when any is there.
 		fields := domain.FieldTypes(typ)

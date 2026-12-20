@@ -3,6 +3,8 @@ package domain
 import (
 	"testing"
 
+	"pgregory.net/rapid"
+
 	"github.com/mpyw/zerologlintctx/internal/zerologapi"
 )
 
@@ -167,4 +169,133 @@ func TestMustAliasDroppedByWrite(t *testing.T) {
 			t.Errorf("%s: resolve = %q, want other*.0", tc.name, st.MustResolve("box*.0"))
 		}
 	}
+}
+
+// drawValue draws a domain value: a token set over a few
+// objects, a freshness, and sometimes a field.
+func drawValue(t *rapid.T, label string) Value {
+	var val Value
+	for _, token := range []Token{TokenUnknown, TokenNil, 0, 1, 2, 3} {
+		if rapid.Bool().Draw(t, label+"Token") {
+			val.AddToken(token)
+		}
+	}
+	val.Fresh = Freshness(rapid.IntRange(0, 3).Draw(t, label+"Fresh"))
+	if rapid.Bool().Draw(t, label+"Field") {
+		field := ObjectValue(rapid.IntRange(0, 3).Draw(t, label+"FieldObj"))
+		val.Fields = map[int]*Value{0: &field}
+	}
+	return val
+}
+
+// valueBelow reports a ⊑ b, by the join.
+func valueBelow(a, b Value) bool {
+	return joinValues(a, b).Equal(b)
+}
+
+// TestValueJoinMonotoneRapid is the monotonicity the
+// fixpoint rests on, over generated values: a join grows
+// each side, and joining a larger value gives a larger
+// result. KeepsProv is monotone in the provenance it keeps
+// from, and MustHaveContext only falls as provenance grows.
+func TestValueJoinMonotoneRapid(t *testing.T) {
+	rapid.Check(t, func(t *rapid.T) {
+		a := drawValue(t, "a")
+		b := drawValue(t, "b")
+		c := drawValue(t, "c")
+		ab := joinValues(a, b)
+		if !valueBelow(a, ab) || !valueBelow(b, ab) {
+			t.Fatalf("join(%v, %v) = %v is not above both", a, b, ab)
+		}
+		if !valueBelow(joinValues(a, c), joinValues(ab, c)) {
+			t.Fatalf("join is not monotone: a=%v b=%v c=%v", a, b, c)
+		}
+		// A provenance a run gives is non-empty: 0 is the
+		// absent entry, read as the object's default where
+		// a verdict asks, and KeepsProv of it is none.
+		p := Prov(rapid.IntRange(1, 127).Draw(t, "p"))
+		q := p | Prov(rapid.IntRange(0, 127).Draw(t, "q"))
+		for _, keeps := range []zerologapi.Sources{
+			0, zerologapi.SourceEvent, zerologapi.SourceContext,
+			zerologapi.SourceStored,
+			zerologapi.SourceEvent | zerologapi.SourceContext | zerologapi.SourceStored,
+		} {
+			if KeepsProv(p, keeps)&^KeepsProv(q, keeps) != 0 {
+				t.Fatalf("KeepsProv(%b) is not below KeepsProv(%b)", p, q)
+			}
+		}
+		if q.MustHaveContext() && !p.MustHaveContext() && p != 0 {
+			t.Fatalf("MustHaveContext rose from %b to %b", p, q)
+		}
+	})
+}
+
+// drawState draws a state over three objects: cells,
+// provenances, concurrent objects and weak writes. It holds
+// no must-write fact: facts intersect at a join, so the
+// state order there is the other way, and their laws are
+// TestMustAliasDroppedByWrite's and the fixtures'.
+func drawState(t *rapid.T, label string) *State {
+	st := NewState()
+	for obj := range 3 {
+		for _, path := range []string{"", "0"} {
+			if rapid.Bool().Draw(t, label+"Cell") {
+				st.Cells[Cell{Obj: obj, Path: path}] = drawValue(t, label+"CellVal")
+			}
+		}
+		if rapid.Bool().Draw(t, label+"Prov") {
+			st.Prov[obj] = Prov(rapid.IntRange(1, 127).Draw(t, label+"ProvVal"))
+		}
+		if rapid.Bool().Draw(t, label+"Concurrent") {
+			st.Concurrent[obj] = true
+		}
+		if rapid.Bool().Draw(t, label+"WeakCell") {
+			st.WeakCellWrite(WeakKey{TypeKey: "T"}, obj, drawValue(t, label+"WeakCellVal"))
+		}
+		if rapid.Bool().Draw(t, label+"WeakProv") {
+			st.WeakProvWrite("T", obj, Prov(rapid.IntRange(1, 127).Draw(t, label+"WeakProvVal")))
+		}
+	}
+	return st
+}
+
+// stateBelow reports a ⊑ b, by the join.
+func stateBelow(e *Table, a, b *State) bool {
+	joined := a.Clone()
+	joined.JoinInto(e, b, true)
+	return joined.Equal(e, b)
+}
+
+func joinStates(e *Table, a, b *State) *State {
+	joined := a.Clone()
+	joined.JoinInto(e, b, true)
+	return joined
+}
+
+// TestStateJoinMonotoneRapid is the state join's laws over
+// generated states: commutative, idempotent, and monotone,
+// so iterating the transfer to stability reaches the least
+// fixpoint the soundness argument names.
+func TestStateJoinMonotoneRapid(t *testing.T) {
+	table := NewTable()
+	e := &table
+	for obj := range 3 {
+		e.NewObj(string(rune('a'+obj)), Object{Kind: ObjectCell})
+	}
+	rapid.Check(t, func(t *rapid.T) {
+		a := drawState(t, "a")
+		b := drawState(t, "b")
+		c := drawState(t, "c")
+		ab, ba := joinStates(e, a, b), joinStates(e, b, a)
+		if !stateBelow(e, ab, ba) || !stateBelow(e, ba, ab) {
+			t.Fatal("state join is not commutative")
+		}
+		if !stateBelow(e, a, ab) || !stateBelow(e, ab, joinStates(e, ab, ab)) ||
+			!stateBelow(e, joinStates(e, ab, ab), ab) {
+			t.Fatal("state join is not idempotent or not above its sides")
+		}
+		if !stateBelow(e, joinStates(e, a, c), joinStates(e, ab, c)) {
+			t.Fatal("state join is not monotone")
+		}
+	})
 }

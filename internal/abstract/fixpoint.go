@@ -862,6 +862,7 @@ type fixpointWriteSet struct {
 	weakProv  map[fixpointWeakProvWrite]bool
 }
 
+//declscope:shared(test) // transfer_memory_test.go builds a context by it
 func newFixpointWriteSet() *fixpointWriteSet {
 	return &fixpointWriteSet{}
 }
