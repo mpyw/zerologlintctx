@@ -267,3 +267,197 @@ analyzer explained; the fixpoint never hits its round cap in
 any of these (when it does, every terminator is reported, so a
 capped run cannot pass silently); and main is merged into the
 branch as it moves.
+
+## Step 5: relevance, demand, must-write facts, and the gate measured
+
+Step 5 removes the order-dependent state bounds of step 4 and
+buys the state size back with relevance and demand slicing,
+guarded must-write facts, flow-insensitive globals, bounded
+materialized origins and accumulating summaries, as pinned in
+the step-5 decisions of `docs/REDESIGN.md`. The transfer rules
+do not change. Two transfer bugs found while measuring are
+fixed with it: a single-value type assertion is the asserted
+value itself, not a tuple, so an event boxed in an interface
+and asserted back keeps its token; and `transferPoolNew` never
+found the `New` field of a `sync.Pool` (the composite check was
+negated), so `Get` read only the pool cell, whose zero value is
+nil, and a terminator on what `Get` returned was silent however
+`New` made it. `Get` now joins what `New` makes, and an unseen
+`New` joins unknown. Both shapes are pinned in
+`testdata/src/zerologabstract/issues`.
+
+### Shadow, step 5
+
+Same measurement, classified by the fixture function:
+
+| | step 4 | step 5 |
+|---|---:|---:|
+| current analyzer | 930 | 930 |
+| abstract | 1127 | 1091 |
+| new only | 224 | 206 |
+| new only in `good` (false positives) | 188 | 159 |
+| new only in `bad` | 10 | 10 |
+| new only in `limitation` | 17 | 17 |
+| new only in `evil`/`other` | 9 | 7 |
+| old only | 27 | 32 |
+| old only in `bad` (misses) | 5 | 4 |
+| old only in `limitation` (improvements) | 22 | 27 |
+| old only in `evil` | 0 | 1 |
+
+The 10 new-only diagnostics in `bad` functions are a second
+diagnostic on a line the current analyzer already reports: the
+per-call func-literal shapes, where the context-insensitive
+summary joins the call with ctx and the call without, and
+`badEventCtxBackgroundThroughFuncLiteralParamInClosure`, where
+the abstract analysis reports the same line as `.Ctx(ctx)` and
+the current analyzer wants `.Ctx(*p)`. The 7 in `evil`/`other`
+are context-name differences on shadowed or interleaved
+contexts and terminators in helper functions the current
+analyzer reaches under another name. The 17 new-only in
+`limitation` functions are known false negatives of the
+current analyzer that the abstract analysis reports, and the
+27 old-only in `limitation` functions are known false
+positives of the current analyzer that it no longer reports,
+`limitationSyncPool` among them, silent through the `New`
+summary. No `LIMITATION` fixture or
+`docs/ARCHITECTURE.md` text was changed: the abstract
+analysis is not the default, so the current analyzer's
+expectations still stand, and the limitation list is rewritten
+only at the swap, for the rows that then remain.
+
+The 4 old-only `bad` diagnostics are the step-4 remainder,
+classified, not fixed:
+
+- `badEventCtxBackgroundThroughFuncLiteralParamInClosure` is
+  a context-name difference, above. It is not silent.
+- `badEventMadeUnderFalseConstant` is the constant-folding
+  decision: the event is made on an edge no run takes.
+- `badEventCtxInPlaceOtherHolder` is the zero-value decision:
+  both holders hold a nil event, so the abstract verdict is
+  silent on a terminator that logs nothing.
+- `badEventCtxOnPreviousIterationLoadedBefore` is the
+  temporal/correlation shape: an event loaded before its
+  holder is replaced in a loop is the same abstract loop site
+  as the replacement. Closing it needs the correlation domain
+  the redesign does not take.
+
+The 159 remaining `good` false positives, by fixture package:
+`memory` 69, `phi` 35, `inplace` 28, `iife` 9, `deferred` 8,
+`closures` 3, `freshctx` 3, `alias` 2, `methods` 1,
+`stores` 1. By shape they are the price of the domain as
+pinned, in four groups:
+
+- **Correlation between two values** (the largest group, in
+  `memory`, `phi` and `inplace`): a pointer picked between a
+  field and a Logger with ctx, a holder kept from a previous
+  loop iteration, an element made in a loop and read through
+  a box, a variable index read at a constant index. The state
+  joins the two choices, so the read may hold the one without
+  ctx. This is the disjunctive domain `docs/REDESIGN.md`
+  names and does not take.
+- **Must-write identity lost through a copy or a closure**
+  (`memory`, `inplace`, `iife`): a pointer received, loaded
+  or returned, put in a struct field or captured, stored
+  through the copy and read through the original; an in-place
+  `Ctx` in a nested IIFE on a field of a pointer parameter; a
+  global field replaced and read in an IIFE. The guarded fact
+  is keyed by the derivation identity, and these derivations
+  do not normalize to one identity, so the read sees the may
+  state with the initial unknown value joined in.
+- **Deferred and goroutine calls in loops** (`deferred`,
+  `closures`): a deferred terminator registered in a loop is
+  judged at the returns in the joined state of every
+  iteration, including the one before the `Ctx` call of its
+  own iteration.
+- **Shapes the current analyzer takes by heuristic**
+  (`alias`, `stores`): an event returned by a func value the
+  analysis cannot see, which the current analyzer traces as
+  if the first argument were the receiver, and a Logger
+  converted through a defined type, whose underlying type in
+  the fixture stub is an empty struct, so relevance slicing
+  holds no token for it. The redesign takes an unseen call to
+  return unknown; adopting the first-argument heuristic would
+  be a design change, recorded here rather than taken
+  silently.
+
+None of the 159 is documented as a limitation with its own
+fixture yet, and the four groups above are a classification,
+not the limitation list the gate asks for. That, with the
+corpus diffs below and the unfinished proof, is why the gate
+is not met and step 6 does not start.
+
+### Corpus, step 5
+
+All five modules finish under `-abstract` in this environment
+(`GOMAXPROCS=2 GOMEMLIMIT=3GiB`), where step 4 finished only
+topaz. The golden files are untouched and the current
+analyzer reproduces them exactly. The fixpoint never hits its
+round cap (`capped=false` for every package analyzed). Wall
+times are this environment's, with other work running beside
+the fleet-server and reva runs, so the ratios are an upper
+bound, not a benchmark.
+
+| module | current | abstract | both | abstract only | current only | current wall | abstract wall |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| autobrr | 589 | 239 | 223 | 16 | 366 | 22.0s | 76.3s |
+| cloudflared | 90 | 77 | 51 | 26 | 39 | 15.1s | 18.7s |
+| fleet-server | 179 | 130 | 107 | 23 | 72 | 25.2s | 191.7s |
+| reva | 913 | 262 | 244 | 18 | 669 | 40.4s | 445.0s |
+| topaz | 78 | 73 | 50 | 23 | 28 | 21.4s | 95.8s |
+
+Every diff is a missing-`.Ctx(ctx)` diagnostic on one side
+only; no position is reported by both with a different
+message. The diffs are not explained line by line, and
+sampling them does not support reading either direction as
+an improvement: abstract-only sites are mostly field or
+global Loggers logged without `Ctx` in a closure or helper
+the abstract analysis reaches from a context in scope, or on
+a Logger parameter whose provenance is unknown; current-only
+sites are mostly the same shape — a field Logger logged
+without `Ctx` — where the abstract analysis is silent,
+because a summary or a must-write fact from a constructor
+store gives the field a provenance with ctx, or because the
+function is not reached from a root. Which of those silences
+are correct and which are misses has not been established
+per site, and at 366 current-only diagnostics on autobrr
+and 669 on reva it cannot be waved through: the corpus part of the
+gate — every diff explained — is not met. Performance is
+the other half: even discounting contention, the abstract
+analysis is several times the current analyzer's wall time
+on fleet-server, reva and topaz, dominated by state cloning,
+joining and garbage collection in the packages with the most
+functions, not by any one transfer rule.
+
+### Oracle, step 5
+
+At `ZLC_ORACLE_PROGRAMS=2000` with `ZLC_ORACLE_ABSTRACT=1`,
+all 11 shapes pass with 0 misses. False reports remain
+higher than the current analyzer's on the closure shapes, as
+at step 4: 52.9% of kept terminators on closures that escape
+and 56.1% on mixed closures, against 3.7% on Ctx in place
+and 6.1% on memory. The oracle part of the gate is met; it measures
+misses on generated programs, and does not substitute for
+the fixture false positives or the corpus diffs above.
+
+### Gate judgment
+
+Against the gate above: oracle met; round cap never fires;
+main has not moved. Not met: 159 fixture `good` false
+positives, classified in four groups but not documented as
+limitations with fixtures; corpus diffs not explained per
+site, with the current-only direction large enough to hide
+misses; and the proof, where `Alpha` preservation under
+`CStep` and the receiver type discipline remain and
+`Soundness` is still a `Prop` definition, not a theorem. The
+proof stays in the gate for the reason the pull request
+records: it is the local-soundness core, and the differential
+test, oracle and corpus measure the Go domain without
+substituting for it. Step 6 — the default switch, old code
+deletion and the limitation list rewrite — therefore does
+not start on this branch yet. What remains, in order: finish
+the proof; explain or close the corpus current-only diffs,
+starting with autobrr; reduce or document the 159 false
+positives group by group, each remaining one as a limitation
+with a fixture; and bring the wall time down. The merge to
+main is the owner's decision when the branch is
+release-ready; until then it accumulates here.
