@@ -856,11 +856,10 @@ func (e *fixpointEngine) analyzeFunction(fn *ssa.Function) bool {
 		e.analyzedEscapedVersion[fn] = e.makerVersions[fn]
 	}()
 	ins := make([]*domainState, len(fn.Blocks))
-	outs := make([]*domainState, len(fn.Blocks))
 	edges := make(map[[2]int]*domainState)
 	blockWrites := make([]*fixpointWriteSet, len(fn.Blocks))
 	for i := range ins {
-		ins[i], outs[i] = domainBottomState(), domainBottomState()
+		ins[i] = domainBottomState()
 		blockWrites[i] = newFixpointWriteSet()
 	}
 	ins[0] = entry.clone()
@@ -884,11 +883,8 @@ func (e *fixpointEngine) analyzeFunction(fn *ssa.Function) bool {
 		}
 		ctx.block = b
 		ctx.writes = newFixpointWriteSet()
-		out, succStates := ctx.transferBlock(ins[b.Index], edges)
+		_, succStates := ctx.transferBlock(ins[b.Index], edges)
 		blockWrites[b.Index] = ctx.writes
-		if out != nil {
-			outs[b.Index] = out
-		}
 		succList := make([]*ssa.BasicBlock, 0, len(succStates))
 		for succ := range succStates {
 			succList = append(succList, succ)
@@ -930,6 +926,9 @@ func (e *fixpointEngine) analyzeFunction(fn *ssa.Function) bool {
 	e.contributeGlobals(ctx.returnStates)
 	sum := ctx.summarize(ins, blockWrites)
 	old := e.summaries[fn]
+	if old != nil {
+		sum = summaryAccumulate(e, old, sum)
+	}
 	e.summaries[fn] = sum
 	return !summaryEqual(e, old, sum)
 }

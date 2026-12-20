@@ -323,6 +323,62 @@ func summaryResultType(fn *ssa.Function) types.Type {
 	return results
 }
 
+// summaryAccumulate joins a new summary into the one before it:
+// the exit state and the return value join, the may-writes union
+// and the must-writes intersect. A summary is not replaced by
+// the next round's: the transfer is not monotone in the summary
+// it applies — a strong update or a nil refinement in a callee
+// can take a token out of a cell one round and put it back the
+// next, through a recursive call — and replacing oscillates
+// between the two instead of settling. Accumulating is the
+// least fixpoint of the same equations, as the entry states
+// already accumulate over calls.
+//
+//declscope:shared // summaries, built by fixpoint and applied by transfer
+func summaryAccumulate(e *fixpointEngine, old, sum *functionSummary) *functionSummary {
+	out := &functionSummary{
+		hasRet:    old.hasRet || sum.hasRet,
+		mayCells:  make(map[domainCell]bool, len(old.mayCells)+len(sum.mayCells)),
+		mustCells: make(map[domainCell]bool, len(old.mustCells)),
+		mayProv:   make(map[int]bool, len(old.mayProv)+len(sum.mayProv)),
+		mustProv:  make(map[int]bool, len(old.mustProv)),
+	}
+	out.ret = old.ret
+	out.ret.joinInto(sum.ret)
+	for c := range old.mayCells {
+		out.mayCells[c] = true
+	}
+	for c := range sum.mayCells {
+		out.mayCells[c] = true
+	}
+	for c := range old.mustCells {
+		if sum.mustCells[c] {
+			out.mustCells[c] = true
+		}
+	}
+	for obj := range old.mayProv {
+		out.mayProv[obj] = true
+	}
+	for obj := range sum.mayProv {
+		out.mayProv[obj] = true
+	}
+	for obj := range old.mustProv {
+		if sum.mustProv[obj] {
+			out.mustProv[obj] = true
+		}
+	}
+	switch {
+	case old.exit == nil || old.exit.bottom:
+		out.exit = sum.exit
+	case sum.exit == nil || sum.exit.bottom:
+		out.exit = old.exit
+	default:
+		out.exit = old.exit.clone()
+		out.exit.joinInto(e, sum.exit, false)
+	}
+	return out
+}
+
 // summaryEqual reports whether two summaries are the same.
 //
 //declscope:shared // summaries, built by fixpoint and applied by transfer

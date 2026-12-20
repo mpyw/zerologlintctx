@@ -852,6 +852,17 @@ cells and functions the state holds at all.
   the element a later read names. This is a refinement of
   the state, not a new verdict rule: the fact says only that
   this read is the write the same choice made.
+- **Summaries accumulate.** A round's summary joins into the
+  summary before it — exit state and return value join,
+  may-writes union, must-writes intersect — as entry states
+  accumulate over calls. Replacing it oscillates: the transfer
+  is not monotone in the summary it applies, since a strong
+  update or a nil refinement in a callee can take a token out
+  of a cell one round and a recursive call put it back the
+  next, and a package of mutually recursive converters then
+  runs to the round cap with its state alternating. The
+  accumulated summary is the least fixpoint of the same
+  equations.
 - **Bounds that remain.** A value naming more than a cap of
   objects collapses to the unknown token, keeping `nil`, and
   the collapse is sticky: a collapsed value stays collapsed
