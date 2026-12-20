@@ -1294,7 +1294,13 @@ replace the provenance of an instance the first listing made and a
 holder still holds, with no cycle back to the first listing for
 `strongObject` to see. An edge stays in its region, and a block is
 in one closure body: two bodies sharing a block would let a value
-one body made be read in the other under the first body's tokens. -/
+one body made be read in the other under the first body's tokens.
+A predecessor is an edge too: the flow joins the state at a
+predecessor's exit into a block, so a predecessor in another region
+would carry that region's tokens into a closure body the entry
+equations do not join, and a holder in the caller could gain a
+token no entry state holds. go/ssa gives `Preds` as the inverse of
+`Succs`, which is what the exporter copies. -/
 def Shape (p : Prog) : Prop :=
   (∀ b x, x ∈ instrsOf p b → ∀ y ∈ operandsOf p x, operandOK p b y) ∧
   (∀ b x, x ∈ phisOf p b → ∀ y ∈ operandsOf p x, operandOK p b y) ∧
@@ -1315,7 +1321,9 @@ def Shape (p : Prog) : Prop :=
   (∀ b blk t, p.blocks[b]? = some blk → t ∈ blk.succs →
     regionSame p b t) ∧
   (∀ b e e', e ∈ closureEntries p → e' ∈ closureEntries p →
-    b ∈ bodyBlocks p e → b ∈ bodyBlocks p e' → e = e')
+    b ∈ bodyBlocks p e → b ∈ bodyBlocks p e' → e = e') ∧
+  (∀ b blk q, p.blocks[b]? = some blk → q ∈ blk.preds →
+    regionSame p q b)
 
 /-- The root `r` is captured by the closure whose body starts at
 `e`: its body loads or stores through an address of `r`. Those roots

@@ -6075,7 +6075,7 @@ theorem regionSame_trans {p : Prog} (hshape : Shape p)
   · rcases h' with ⟨h3, -⟩ | ⟨e', he', h3, h4⟩
     · rw [hclo h2] at h3
       cases h3
-    · have : e = e' := hshape.2.2.2.2.2.2.2.2.2.2 b' e e' he he' h2 h3
+    · have : e = e' := hshape.2.2.2.2.2.2.2.2.2.2.1 b' e e' he he' h2 h3
       subst this
       exact Or.inr ⟨e, he, h1, h4⟩
 

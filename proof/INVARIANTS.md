@@ -555,7 +555,11 @@ strong update at a site listed twice could replace the provenance
 of an instance the first listing made and a holder still holds;
 an edge stays in its region, and a block is in one closure body —
 two bodies sharing a block would let a value one body made be read
-in the other under the first body's tokens.
+in the other under the first body's tokens; and a predecessor is in
+the block's region, since the flow joins a predecessor's exit state
+into the block, so a predecessor in another region would carry its
+tokens into a closure body past the entry equations — go/ssa gives
+`Preds` as the inverse of `Succs`, which the exporter copies.
 `Abstract.ReceiverTyped` is the receiver type discipline: a
 terminator's or direct log call's receiver, where a run reaches it
 defined, is nil or an object, never a closure, an address or a
