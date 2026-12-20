@@ -127,6 +127,16 @@ func (ctx *fixpointContext) transferApplyInterference(st *domainState, fn *ssa.F
 	for obj := range sum.exit.concurrent {
 		st.concurrent[obj] = true
 	}
+	var cells []domainCell
+	for cell := range sum.mayCells {
+		cells = append(cells, cell)
+	}
+	e.domainDropMustCells(st, cells, "")
+	var objs []int
+	for obj := range sum.mayProv {
+		objs = append(objs, obj)
+	}
+	e.domainDropMustProv(st, objs, "")
 }
 
 // transferCallKind is what a resolved call does.
@@ -181,6 +191,9 @@ type transferCallPlan struct {
 	recvAddr domainValue
 	//
 	//declscope:private
+	recvAddrVal ssa.Value
+	//
+	//declscope:private
 	recvType types.Type
 	//
 	//declscope:private
@@ -229,7 +242,7 @@ func (p *transferCallPlan) joinInto(o transferCallPlan) bool {
 	if o.hasRecv {
 		if !p.hasRecv {
 			p.recv, p.hasRecv = o.recv.clone(), true
-			p.recvAddr, p.recvType = o.recvAddr.clone(), o.recvType
+			p.recvAddr, p.recvAddrVal, p.recvType = o.recvAddr.clone(), o.recvAddrVal, o.recvType
 			changed = true
 		} else {
 			joined := p.recv.clone()
@@ -258,6 +271,7 @@ func (ctx *fixpointContext) transferRecvAddrOf(st *domainState, plan *transferCa
 		return
 	}
 	plan.recvAddr = ctx.transferValueOf(st, load.X)
+	plan.recvAddrVal = load.X
 	plan.recvType = load.Type()
 }
 
@@ -373,6 +387,7 @@ func (ctx *fixpointContext) transferDeclaredPlan(st *domainState, cc *ssa.CallCo
 			if ptr, isPtr := types.Unalias(cc.Args[0].Type()).Underlying().(*types.Pointer); isPtr &&
 				zerologapi.TypeOf(ptr.Elem()) == zerologapi.TypeLogger {
 				plan.recvAddr = args[0]
+				plan.recvAddrVal = cc.Args[0]
 				plan.recvType = ptr.Elem()
 			}
 		}
@@ -492,7 +507,7 @@ func (ctx *fixpointContext) transferResolveEmbedded(st *domainState, recvVal ssa
 		// is what the pointer holds.
 		if api.Recv != zerologapi.TypeEvent {
 			if ptr, isPtr := types.Unalias(recvVal.Type()).Underlying().(*types.Pointer); isPtr {
-				return ctx.transferLoad(st, recv, ptr.Elem())
+				return ctx.transferLoad(st, recv, recvVal, ptr.Elem())
 			}
 		}
 		return recv
@@ -507,7 +522,7 @@ func (ctx *fixpointContext) transferResolveEmbedded(st *domainState, recvVal ssa
 			structType := ptr.Elem()
 			addr := ctx.transferFieldAddr(st, cur, curType, field, types.NewPointer(domainFieldTypes(structType)[field]))
 			curType = domainFieldTypes(structType)[field]
-			cur = ctx.transferLoad(st, addr, curType)
+			cur = ctx.transferLoad(st, addr, nil, curType)
 		} else {
 			if f, ok := cur.fields[field]; ok {
 				cur = f.clone()
@@ -573,6 +588,7 @@ func (ctx *fixpointContext) transferCall(st *domainState, instr ssa.Instruction,
 		joined.joinInto(ctx.e, clone, true)
 	}
 	st.cells, st.prov, st.concurrent, st.deferred = joined.cells, joined.prov, joined.concurrent, joined.deferred
+	st.mustCells, st.mustProv = joined.mustCells, joined.mustProv
 	st.weakCells, st.weakProv = joined.weakCells, joined.weakProv
 	st.weakID, st.weakShared = joined.weakID, true
 	joined.weakShared = true
@@ -704,6 +720,9 @@ func (ctx *fixpointContext) transferApplyDeferredAction(st *domainState, d *defe
 // object is what made entry states grow without bound on the
 // corpus.
 func (ctx *fixpointContext) transferHavoc(st *domainState, plan transferCallPlan) {
+	// What an unseen call may write is not bounded by the cells
+	// it names, so no guarded fact survives it.
+	st.domainClearMust()
 	e := ctx.e
 	roots := summaryCloneValues(plan.args)
 	if plan.hasRecv {

@@ -186,6 +186,31 @@ func (ctx *fixpointContext) transferFilteredState(st *domainState, roots []domai
 			out.concurrent[obj] = true
 		}
 	}
+	for key, fact := range st.mustCells {
+		keep := true
+		for _, cell := range fact.cells {
+			if !reachable[cell.obj] {
+				keep = false
+			}
+		}
+		if keep {
+			out.mustCells[key] = fact
+		}
+	}
+	for key := range st.mustProv {
+		keep := true
+		for _, t := range domainMustTokens(key) {
+			if t >= 0 && !reachable[int(t)] {
+				keep = false
+			}
+		}
+		if keep {
+			out.mustProv[key] = st.mustProv[key]
+		}
+	}
+	for key, alias := range st.mustAlias {
+		out.mustAlias[key] = alias
+	}
 	out.weakCells, out.weakProv = st.weakCells, st.weakProv
 	out.weakID, out.weakShared = st.weakID, true
 	st.weakShared = true
@@ -248,6 +273,15 @@ func (ctx *fixpointContext) transferReturn(st *domainState, instr *ssa.Return) {
 	}
 	for obj := range st.concurrent {
 		retState.concurrent[obj] = true
+	}
+	for key, fact := range st.mustCells {
+		retState.mustCells[key] = fact
+	}
+	for key, prov := range st.mustProv {
+		retState.mustProv[key] = prov
+	}
+	for key, alias := range st.mustAlias {
+		retState.mustAlias[key] = alias
 	}
 	retState.weakCells, retState.weakProv = st.weakCells, st.weakProv
 	retState.weakID, retState.weakShared = st.weakID, true
@@ -395,7 +429,7 @@ func (ctx *fixpointContext) transferValueOf(st *domainState, v ssa.Value) domain
 	switch v := v.(type) {
 	case *ssa.UnOp:
 		if v.Op == token.MUL {
-			return ctx.transferLoad(st, ctx.transferValueOf(st, v.X), v.Type())
+			return ctx.transferLoad(st, ctx.transferValueOf(st, v.X), v.X, v.Type())
 		}
 	case *ssa.FieldAddr:
 		return ctx.transferFieldAddr(st, ctx.transferValueOf(st, v.X), v.X.Type(), v.Field, v.Type())
@@ -445,9 +479,11 @@ func (ctx *fixpointContext) transferUnknownResult(instr ssa.Instruction, typ typ
 // transferRetypeValue is val read as a value of type typ, after a
 // conversion or a type assertion. A token whose object is of typ,
 // or of a type assignable to typ as an event is to an interface it
-// implements, keeps its object. Any other token — an interface
-// origin asserted to a pointer type, a pointer converted to a
-// named type of the same underlying — is replaced by the unknown
+// implements, or of a type with the same underlying type as typ
+// (a defined Logger converted back to Logger is the same value),
+// keeps its object. Any other token — an interface origin
+// asserted to a pointer type, a pointer converted to a type of
+// a different underlying — is replaced by the unknown
 // object of this instruction and typ, so may-alias is only ever
 // between objects of one type and a weak write is never keyed by a
 // type the object is not of.
@@ -463,13 +499,90 @@ func (ctx *fixpointContext) transferRetypeValue(instr ssa.Instruction, val domai
 		case t == domainTokenUnknown:
 			out.joinInto(ctx.transferUnknownResult(instr, typ))
 		case types.Identical(ctx.e.objects[t].typ, typ) ||
-			types.AssignableTo(ctx.e.objects[t].typ, typ):
+			types.AssignableTo(ctx.e.objects[t].typ, typ) ||
+			types.Identical(ctx.e.objects[t].typ.Underlying(), typ.Underlying()):
 			out.addToken(t)
 		default:
 			out.joinInto(ctx.transferUnknownResult(instr, typ))
 		}
 	}
 	return out
+}
+
+// transferMustIdentity names the choice a value holds, for the
+// guard of a must-write fact: the derivation of the value,
+// normalized through the operations that keep the same
+// concrete value — a chain call returning its receiver, a
+// conversion, a field or tuple extraction, a load or field
+// address of a place. Two values with one identity are the
+// same choice on every run that reaches both; two receives,
+// two calls and two Phis are different choices however alike
+// their token sets are.
+func transferMustIdentity(v ssa.Value) string {
+	return transferMustIdentitySeen(v, make(map[ssa.Value]bool))
+}
+
+func transferMustIdentitySeen(v ssa.Value, seen map[ssa.Value]bool) string {
+	if v == nil || seen[v] {
+		return ""
+	}
+	seen[v] = true
+	defer delete(seen, v)
+	switch v := v.(type) {
+	case *ssa.Phi:
+		// A Phi whose edges all hold one choice is that
+		// choice: a variable reassigned a chain on itself
+		// in a branch is still the event it was.
+		identity := ""
+		for _, edge := range v.Edges {
+			edgeIdentity := transferMustIdentitySeen(edge, seen)
+			if edgeIdentity == "" {
+				continue
+			}
+			if identity == "" {
+				identity = edgeIdentity
+			} else if identity != edgeIdentity {
+				return fmt.Sprintf("%p", v)
+			}
+		}
+		if identity != "" {
+			return identity
+		}
+	case nil:
+		return ""
+	case *ssa.Call:
+		if fn := v.Call.StaticCallee(); fn != nil && len(v.Call.Args) > 0 {
+			if tf, isFunc := fn.Object().(*types.Func); isFunc &&
+				zerologapi.Classify(tf).SameAsRecv {
+				return transferMustIdentitySeen(v.Call.Args[0], seen)
+			}
+		}
+	case *ssa.Convert:
+		return transferMustIdentitySeen(v.X, seen)
+	case *ssa.ChangeType:
+		return transferMustIdentitySeen(v.X, seen)
+	case *ssa.ChangeInterface:
+		return transferMustIdentitySeen(v.X, seen)
+	case *ssa.MakeInterface:
+		return transferMustIdentitySeen(v.X, seen)
+	case *ssa.TypeAssert:
+		return transferMustIdentitySeen(v.X, seen)
+	case *ssa.Field:
+		return transferMustIdentitySeen(v.X, seen) + "." + strconv.Itoa(v.Field)
+	case *ssa.Extract:
+		return transferMustIdentitySeen(v.Tuple, seen) + "." + strconv.Itoa(v.Index)
+	case *ssa.UnOp:
+		if v.Op == token.MUL {
+			return transferMustIdentitySeen(v.X, seen) + "*"
+		}
+	case *ssa.FieldAddr:
+		return transferMustIdentitySeen(v.X, seen) + "." + strconv.Itoa(v.Field) + "&"
+	case *ssa.IndexAddr:
+		return transferMustIdentitySeen(v.X, seen) + "[" + transferMustIdentity(v.Index) + "]&"
+	case *ssa.Slice:
+		return transferMustIdentitySeen(v.X, seen) + "[:]"
+	}
+	return fmt.Sprintf("%p", v)
 }
 
 // transferWriteProv writes prov to the provenance of obj in st:
@@ -489,6 +602,7 @@ func (ctx *fixpointContext) transferWriteProv(st *domainState, obj int, prov dom
 	} else {
 		st.prov[obj] = ctx.e.domainOwnProvOf(st, obj) | prov
 	}
+	ctx.e.domainDropMustProv(st, []int{obj}, "")
 	st.domainWeakProvWrite(ctx.e.objects[obj].typeKey, obj, prov)
 	ctx.writes.prov[obj] = true
 	ctx.writes.recordWeakProv(ctx.e.objects[obj].typeKey, obj)
@@ -581,7 +695,7 @@ var transferDispatch = func() map[reflect.Type]transferHandler {
 	})
 	transferTyped(table, func(ctx *fixpointContext, st *domainState, instr *ssa.Store) {
 		ctx.transferStore(st, ctx.transferValue(st, instr.Addr), instr.Addr,
-			ctx.transferValue(st, instr.Val), instr.Val.Type())
+			ctx.transferValue(st, instr.Val), instr.Val, instr.Val.Type())
 	})
 	transferTyped(table, func(ctx *fixpointContext, st *domainState, instr *ssa.MapUpdate) {
 		ctx.transferStoreElem(st, ctx.transferValue(st, instr.Map),

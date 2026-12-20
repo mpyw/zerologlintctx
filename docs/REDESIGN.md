@@ -532,12 +532,10 @@ them:
   S67 shape of #442 (the `nil` is a `Discard` of the same event)
   still reports: the domain keeps no correlation between the `nil`
   token and the `disabled` provenance, and closing that shape
-  needs one. The second shape of #448 is the same gap: a chain
-  taken from a Phi before a join holds the same token set as the
-  Phi, and a `Ctx` call on it is a weak update of every object in
-  the set, so the terminator on the Phi still reports. Both are
-  correlations between two values holding the same choice, which
-  a token set per value does not keep.
+  needs one. The second shape of #448, a chain taken from a Phi
+  before a join, is closed by the must-write facts of step 5:
+  the chain and the Phi hold the same token set, and the fact
+  guarded by that set is the correlation.
 - **Fresh arguments.** A `Ctx` call is fresh only when its argument
   must be fresh, as above. An argument that may be fresh and may
   be the context in scope gives the source provenance, not a join
@@ -805,6 +803,42 @@ cells and functions the state holds at all.
   parameters, calls and bounded-depth cells, and the object cap
   is a guard that the corpus must show never fires, like the
   round cap.
+- **Must-write facts.** The may state above cannot say that a
+  store through a Phi pointer, a global field stored on every
+  branch, or an in-place `Ctx` call on a Phi receiver is the
+  write a later read through the same token set sees: the cell
+  and provenance joins keep the initial unknown value and the
+  provenances the write replaced, because another reference may
+  read a different target. Step 5 therefore adds guarded
+  must-write facts beside the may state. A store through an
+  address value whose token set names no unknown object and
+  whose target paths are exact records, under that token set,
+  the value stored; a load through an address with the same
+  token set reads that value instead of the joined cells. An
+  in-place `Ctx` or `Discard` call likewise records, under its
+  receiver token set, the provenance it sets, and a verdict or
+  handoff on a receiver with the same token set reads it. The
+  guard is the token set itself, so a read through a subset or
+  another reference does not use the fact and still sees the
+  may state. A token set guards a fact only when every object
+  it names is one concrete instance for the activation — a
+  parameter, a site of the function outside a loop, a global
+  address — and none is concurrent: a loop site, a site of
+  another function and an origin summarizing many instances
+  name different concrete objects on different iterations,
+  calls or receives, and a fact guarded by them would silence
+  a read of another instance. Facts intersect at a path join (the value or
+  provenance joins where both sides wrote), so a write on one
+  branch or one loop iteration does not become a fact at the
+  merge or loop header. A may-write that may alias a fact's
+  cells, a provenance write to a may-alias object, havoc, an
+  unseen call and a summary application invalidate the facts
+  they may reach; a summary then installs the must-write facts
+  present at all its returns. Summary-element, map and channel
+  stores make no fact: which element they wrote is not the
+  element a later read names. This is a refinement of the
+  state, not a new verdict rule: the fact says only that this
+  read is the write the same token set made.
 - **Bounds that remain.** A value naming more than a cap of
   objects collapses to the unknown token, keeping `nil`, and
   the collapse is sticky: a collapsed value stays collapsed

@@ -1017,6 +1017,15 @@ func (ctx *fixpointContext) summarize(ins []*domainState, blockWrites []*fixpoin
 		for obj := range exit.concurrent {
 			filtered.concurrent[obj] = true
 		}
+		for key, fact := range exit.mustCells {
+			filtered.mustCells[key] = fact
+		}
+		for key, prov := range exit.mustProv {
+			filtered.mustProv[key] = prov
+		}
+		for key, alias := range exit.mustAlias {
+			filtered.mustAlias[key] = alias
+		}
 		// The exit weak layer holds only the weak writes this
 		// function made, not the layer it inherited from its
 		// entry: applying a summary joins its writes, and the

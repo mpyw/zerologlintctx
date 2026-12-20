@@ -248,9 +248,8 @@ func issue448Chain(ctx context.Context, log zerolog.Logger, d bool) {
 
 // The second shape of #448: t is a chain taken from e before the
 // join, so whichever event e is, t is that event and gets ctx.
-// The domain keeps no correlation between the token set of t and
-// the token set of e, so the Ctx call is a weak update of both
-// objects and this still reports.
+// The must-write fact guarded by the token set t and e share
+// is what the verdict on e reads.
 func issue448TakenBeforeJoin(ctx context.Context, log zerolog.Logger, c, d bool) {
 	e := log.Info()
 	if c {
@@ -261,7 +260,7 @@ func issue448TakenBeforeJoin(ctx context.Context, log zerolog.Logger, c, d bool)
 		e = e.Int("n", 1)
 	}
 	t.Ctx(ctx)
-	e.Msg("448 taken") // want `zerolog call chain missing .Ctx\(ctx\)`
+	e.Msg("448 taken") // OK
 }
 
 // ===== #453: a field written through another pointer that may be equal =====

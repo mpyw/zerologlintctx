@@ -157,6 +157,29 @@ func (ctx *fixpointContext) applySummary(st *domainState, fn *ssa.Function, excl
 	for obj := range sum.exit.concurrent {
 		st.concurrent[obj] = true
 	}
+	// The call may write what its summary names and, through
+	// aliases, what it does not: guarded facts of the caller
+	// do not survive it. The facts present at all its returns
+	// are installed instead, guarded by the same token sets.
+	st.domainClearMust()
+	for key, fact := range sum.exit.mustCells {
+		if st.mustCells == nil {
+			st.mustCells = make(map[string]domainMustCell)
+		}
+		st.mustCells[key] = fact
+	}
+	for key, prov := range sum.exit.mustProv {
+		if st.mustProv == nil {
+			st.mustProv = make(map[string]domainProv)
+		}
+		st.mustProv[key] = prov
+	}
+	for key, alias := range sum.exit.mustAlias {
+		if st.mustAlias == nil {
+			st.mustAlias = make(map[string]string)
+		}
+		st.mustAlias[key] = alias
+	}
 	if !sum.hasRet {
 		return domainValue{}
 	}

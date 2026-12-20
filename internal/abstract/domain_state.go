@@ -4,8 +4,12 @@
 package abstract
 
 import (
-	"golang.org/x/tools/go/ssa"
+	"sort"
+	"strconv"
+	"strings"
 	"sync/atomic"
+
+	"golang.org/x/tools/go/ssa"
 )
 
 // domainState is the abstract state at a program point.
@@ -27,6 +31,386 @@ type domainState struct {
 	// until a write copies it (weakShared).
 	weakID     int64
 	weakShared bool
+	// mustCells and mustProv are the guarded must-write facts:
+	// what a store or an in-place call through one token set
+	// wrote, read back only through the same token set. The
+	// may cells and provenances above are unchanged; a fact is
+	// dropped by any may-write that may reach it, and facts
+	// intersect where paths join.
+	mustCells map[string]domainMustCell
+	mustProv  map[string]domainProv
+	// mustAlias names the choice a place holds: a store of a
+	// value into a place aliases the place's load identity to
+	// the value's identity, so a chain taken from a variable
+	// and the variable itself guard one fact. It intersects
+	// at joins and clears with the facts.
+	mustAlias map[string]string
+}
+
+// domainMustResolve is identity resolved through the place
+// aliases of s.
+//
+//declscope:shared // the abstract domain, read by every other stage
+func (s *domainState) domainMustResolve(identity string) string {
+	seen := make(map[string]bool)
+	for {
+		next, ok := s.mustAlias[identity]
+		if !ok || next == identity || seen[identity] {
+			return identity
+		}
+		seen[identity] = true
+		identity = next
+	}
+}
+
+// domainSetMustAlias records that the place loadIdentity holds
+// the choice identity names.
+//
+//declscope:shared // the abstract domain, read by every other stage
+func (s *domainState) domainSetMustAlias(loadIdentity, identity string) {
+	if loadIdentity == "" || identity == "" {
+		return
+	}
+	if s.mustAlias == nil {
+		s.mustAlias = make(map[string]string)
+	}
+	if loadIdentity == identity {
+		delete(s.mustAlias, loadIdentity)
+		return
+	}
+	s.mustAlias[loadIdentity] = identity
+}
+
+// domainMustCell is one guarded must-write fact for cells: the
+// exact cells a store through a token set wrote, and the value
+// it stored. A load through the same token set reads val; a
+// load through any other set reads the may cells.
+//
+//declscope:shared // the abstract domain, read by every other stage
+type domainMustCell struct {
+	cells []domainCell
+	val   domainValue
+}
+
+// domainMustKey names a token set and the choice that holds it
+// as the guard of a must-write fact, or reports false when the
+// set cannot guard one: an empty set, or one naming the
+// unknown token, is not a choice a later read can repeat.
+// Tokens are sorted, so the key is the set, not the order it
+// was built in. The identity is the derivation of the value
+// the write went through (transferMustIdentity): two values
+// holding the same token set are the same choice only when
+// they derive from the same place, as a chain and the Phi it
+// was taken from do, and not when each is its own receive or
+// call, however alike their tokens are.
+func domainMustKey(val domainValue, identity string) (string, bool) {
+	if len(val.points.tokens) == 0 || val.points.collapsed || identity == "" {
+		return "", false
+	}
+	var b strings.Builder
+	b.WriteString(identity)
+	b.WriteByte('|')
+	for i, t := range val.points.tokens {
+		if t == domainTokenUnknown {
+			return "", false
+		}
+		if i > 0 {
+			b.WriteByte(',')
+		}
+		b.WriteString(strconv.Itoa(int(t)))
+	}
+	return b.String(), true
+}
+
+// domainMustGuardable reports whether val can guard a fact in
+// fn: every object it names is one concrete instance for this
+// activation, so a later read through the same token set is a
+// read of the same choice. A site of another function, a loop
+// site and an origin summarizing many instances (a channel
+// receive, a materialized cell) name different concrete
+// objects on different runs or calls, and a fact guarded by
+// them would silence a read of another instance. A global
+// address is one cell, and may guard; a concurrent object may
+// be written between the write and the read, and may not.
+func (e *fixpointEngine) domainMustGuardable(s *domainState, fn *ssa.Function, val domainValue) bool {
+	for _, t := range val.points.tokens {
+		if t == domainTokenNil {
+			continue
+		}
+		if t < 0 || s.concurrent[int(t)] {
+			return false
+		}
+		obj := e.objects[t]
+		if obj.kind == domainObjectAddr {
+			base := e.objects[obj.addrBase]
+			if base.global {
+				continue
+			}
+			if s.concurrent[obj.addrBase] {
+				return false
+			}
+			obj = base
+		}
+		if obj.global {
+			continue
+		}
+		if obj.single {
+			continue
+		}
+		if !obj.unknown && !obj.loop && obj.siteFn == fn {
+			continue
+		}
+		return false
+	}
+	return true
+}
+
+// domainMustTokens is the token set a must-write key names.
+//
+//declscope:shared // the abstract domain, read by every other stage
+func domainMustTokens(key string) []domainToken {
+	if i := strings.LastIndex(key, "|"); i >= 0 {
+		key = key[i+1:]
+	}
+	parts := strings.Split(key, ",")
+	tokens := make([]domainToken, 0, len(parts))
+	for _, part := range parts {
+		if n, err := strconv.Atoi(part); err == nil {
+			tokens = append(tokens, domainToken(n))
+		}
+	}
+	return tokens
+}
+
+// domainMustCellOf is the fact guarded by val, when there is one.
+//
+//declscope:shared // the abstract domain, read by every other stage
+func (s *domainState) domainMustCellOf(val domainValue, identity string) (domainMustCell, bool) {
+	key, ok := domainMustKey(val, s.domainMustResolve(identity))
+	if !ok {
+		return domainMustCell{}, false
+	}
+	fact, ok := s.mustCells[key]
+	return fact, ok
+}
+
+// domainMustProvOf is the provenance fact guarded by val.
+//
+//declscope:shared // the abstract domain, read by every other stage
+func (s *domainState) domainMustProvOf(val domainValue, identity string) (domainProv, bool) {
+	key, ok := domainMustKey(val, s.domainMustResolve(identity))
+	if !ok {
+		return 0, false
+	}
+	prov, ok := s.mustProv[key]
+	return prov, ok
+}
+
+// domainSetMustCell records that a store through val wrote cells
+// with value stored, replacing any fact the same guard held and
+// dropping facts whose cells this store may alias: their guard
+// is another choice, and this store may have written the cell
+// they read. The new fact itself is exact for its guard even
+// when the store weak-wrote the may cells.
+//
+//declscope:shared // the abstract domain, read by every other stage
+func (e *fixpointEngine) domainSetMustCell(s *domainState, fn *ssa.Function, val domainValue, identity string, cells []domainCell, stored domainValue) {
+	key, ok := domainMustKey(val, s.domainMustResolve(identity))
+	if !ok || len(cells) == 0 || !e.domainMustGuardable(s, fn, val) {
+		return
+	}
+	for _, cell := range cells {
+		if s.concurrent[cell.obj] {
+			return
+		}
+	}
+	for _, cell := range cells {
+		if cell.isSummary() {
+			return
+		}
+	}
+	e.domainDropMustCells(s, cells, key)
+	if s.mustCells == nil {
+		s.mustCells = make(map[string]domainMustCell)
+	}
+	copied := append([]domainCell(nil), cells...)
+	sort.Slice(copied, func(i, j int) bool {
+		if copied[i].obj != copied[j].obj {
+			return copied[i].obj < copied[j].obj
+		}
+		return copied[i].path < copied[j].path
+	})
+	s.mustCells[key] = domainMustCell{cells: copied, val: stored}
+}
+
+// domainSetMustProv records that an in-place call on val set the
+// provenance of its objects to prov, dropping provenance facts
+// of may-alias objects: this call may have written the object
+// they guard.
+//
+//declscope:shared // the abstract domain, read by every other stage
+func (e *fixpointEngine) domainSetMustProv(s *domainState, fn *ssa.Function, val domainValue, identity string, prov domainProv) {
+	key, ok := domainMustKey(val, s.domainMustResolve(identity))
+	if !ok || !e.domainMustGuardable(s, fn, val) {
+		return
+	}
+	var objs []int
+	for _, t := range val.points.tokens {
+		if t >= 0 {
+			objs = append(objs, int(t))
+		}
+	}
+	if len(objs) == 0 {
+		return
+	}
+	e.domainDropMustProv(s, objs, key)
+	if s.mustProv == nil {
+		s.mustProv = make(map[string]domainProv)
+	}
+	s.mustProv[key] = prov
+}
+
+// domainDropMustCells drops the cell facts a write to cells may
+// reach, keeping the fact guarded by keep. A write may reach a
+// fact when a cell it writes may alias a cell of the fact: the
+// same path in objects of one type, at least one of unknown
+// class, or the same cell.
+//
+//declscope:shared // the abstract domain, read by every other stage
+func (e *fixpointEngine) domainDropMustCells(s *domainState, cells []domainCell, keep string) {
+	if len(s.mustCells) == 0 || len(cells) == 0 {
+		return
+	}
+	for key, fact := range s.mustCells {
+		if key == keep {
+			continue
+		}
+		for _, written := range cells {
+			drop := false
+			for _, cell := range fact.cells {
+				if e.domainCellsMayAlias(written, cell) {
+					drop = true
+					break
+				}
+			}
+			if drop {
+				delete(s.mustCells, key)
+				break
+			}
+		}
+	}
+}
+
+// domainCellsMayAlias reports whether a write to a may reach b.
+func (e *fixpointEngine) domainCellsMayAlias(a, b domainCell) bool {
+	if a == b {
+		return true
+	}
+	if a.obj == b.obj && (a.path == "" || b.path == "" ||
+		strings.HasPrefix(a.path, b.path+".") ||
+		strings.HasPrefix(b.path, a.path+".")) {
+		// A composite cell and a cell of its field are the
+		// same storage read at two shapes: a store to the
+		// field makes a fact about the composite stale, and
+		// a store of the composite makes a fact about the
+		// field stale.
+		return true
+	}
+	if a.path != b.path {
+		return false
+	}
+	ao, bo := e.objects[a.obj], e.objects[b.obj]
+	return ao.typeKey == bo.typeKey &&
+		(ao.domainMayAliasClass() || bo.domainMayAliasClass())
+}
+
+// domainDropMustProv drops the provenance facts a write to objs
+// may reach, keeping the fact guarded by keep: a fact whose
+// guard names a may-alias object of a written one.
+//
+//declscope:shared // the abstract domain, read by every other stage
+func (e *fixpointEngine) domainDropMustProv(s *domainState, objs []int, keep string) {
+	if len(s.mustProv) == 0 || len(objs) == 0 {
+		return
+	}
+	for key := range s.mustProv {
+		if key == keep {
+			continue
+		}
+		drop := false
+		for _, t := range domainMustTokens(key) {
+			if t < 0 {
+				continue
+			}
+			for _, obj := range objs {
+				if e.domainObjectsMayAlias(int(t), obj) {
+					drop = true
+				}
+			}
+		}
+		if drop {
+			delete(s.mustProv, key)
+		}
+	}
+}
+
+// domainObjectsMayAlias reports whether a provenance write to b
+// may reach a: the same object, or objects of one type at least
+// one of which is of unknown class.
+func (e *fixpointEngine) domainObjectsMayAlias(a, b int) bool {
+	if a == b {
+		return true
+	}
+	ao, bo := e.objects[a], e.objects[b]
+	return ao.typeKey == bo.typeKey &&
+		(ao.domainMayAliasClass() || bo.domainMayAliasClass())
+}
+
+// domainDropMustByValue drops the facts guarded by a token the
+// value val holds. Storing val somewhere makes that choice
+// readable through another place, and a later read through the
+// same token set may be a different concrete instance than the
+// one the fact was made on — a second pointer received from a
+// channel holds the same site tokens as the first.
+//
+//declscope:shared // the abstract domain, read by every other stage
+func (s *domainState) domainDropMustByValue(val domainValue) {
+	if len(val.points.tokens) == 0 {
+		return
+	}
+	holds := func(key string) bool {
+		for _, t := range domainMustTokens(key) {
+			if val.hasToken(t) {
+				return true
+			}
+		}
+		return false
+	}
+	for key := range s.mustCells {
+		if holds(key) {
+			delete(s.mustCells, key)
+		}
+	}
+	for key := range s.mustProv {
+		if holds(key) {
+			delete(s.mustProv, key)
+		}
+	}
+	for _, f := range val.fields {
+		s.domainDropMustByValue(*f)
+	}
+}
+
+// domainClearMust drops every must-write fact. Havoc and a
+// summary application call it before installing the facts they
+// themselves establish: what they may write is not bounded by
+// the cells they name.
+//
+//declscope:shared // the abstract domain, read by every other stage
+func (s *domainState) domainClearMust() {
+	s.mustCells = nil
+	s.mustProv = nil
+	s.mustAlias = nil
 }
 
 // domainWeakNextID is the next weak layer identity.
@@ -133,6 +517,9 @@ func domainNewState() *domainState {
 		deferred:   make(map[ssa.Instruction]*deferredSummaryAction),
 		weakCells:  make(map[domainWeakKey]map[int]domainValue),
 		weakProv:   make(map[string]map[int]domainProv),
+		mustCells:  make(map[string]domainMustCell),
+		mustProv:   make(map[string]domainProv),
+		mustAlias:  make(map[string]string),
 		weakID:     domainWeakNextID.Add(1),
 	}
 }
@@ -160,6 +547,15 @@ func (s *domainState) clone() *domainState {
 	}
 	for instr, d := range s.deferred {
 		out.deferred[instr] = d.clone()
+	}
+	for key, fact := range s.mustCells {
+		out.mustCells[key] = fact
+	}
+	for key, prov := range s.mustProv {
+		out.mustProv[key] = prov
+	}
+	for key, alias := range s.mustAlias {
+		out.mustAlias[key] = alias
 	}
 	out.weakCells, out.weakProv = s.weakCells, s.weakProv
 	out.weakID = s.weakID
@@ -263,6 +659,42 @@ func (s *domainState) joinInto(e *fixpointEngine, o *domainState, pathJoin bool)
 			changed = true
 		}
 	}
+	// Must-write facts intersect: a fact only one side holds is
+	// not a fact of the join, and where both sides wrote, the
+	// value or provenance is their join. This is the same for
+	// a path join and an entry accumulation over calls.
+	for key, fact := range s.mustCells {
+		other, ok := o.mustCells[key]
+		if !ok {
+			delete(s.mustCells, key)
+			changed = true
+			continue
+		}
+		joined := fact.val
+		if joined.joinInto(other.val) {
+			fact.val = joined
+			s.mustCells[key] = fact
+			changed = true
+		}
+	}
+	for key, prov := range s.mustProv {
+		other, ok := o.mustProv[key]
+		if !ok {
+			delete(s.mustProv, key)
+			changed = true
+			continue
+		}
+		if prov|other != prov {
+			s.mustProv[key] = prov | other
+			changed = true
+		}
+	}
+	for key, alias := range s.mustAlias {
+		if o.mustAlias[key] != alias {
+			delete(s.mustAlias, key)
+			changed = true
+		}
+	}
 	if s.weakID != 0 && s.weakID == o.weakID {
 		return changed
 	}
@@ -300,7 +732,9 @@ func (s *domainState) equal(e *fixpointEngine, o *domainState) bool {
 	probe := s.clone()
 	return !probe.joinInto(e, o, false) && len(s.vals) == len(o.vals) &&
 		len(s.cells) == len(o.cells) && len(s.prov) == len(o.prov) &&
-		len(s.weakCells) == len(o.weakCells) && len(s.weakProv) == len(o.weakProv)
+		len(s.weakCells) == len(o.weakCells) && len(s.weakProv) == len(o.weakProv) &&
+		len(s.mustCells) == len(o.mustCells) && len(s.mustProv) == len(o.mustProv) &&
+		len(s.mustAlias) == len(o.mustAlias)
 }
 
 // domainProvOf is the provenance of obj in s: its own, or its
