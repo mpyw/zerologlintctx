@@ -2126,6 +2126,42 @@ inductive Holder (p : Prog) (R : Nat → AObj → Prop) (s : CState)
       p.ops[v]? = some (.root known) →
       Holder p R s a (env v) ((abstractStates p (e, 0)).vals v)
 
+/-- A place in a run that holds a value: the environment, a
+loadable cell, a frame, a deferred snapshot or a closure snapshot,
+as `Holder` reads them without their tokens. The exception witness
+is a place, not an environment id of the body: a Phi that redefines
+the id, or a store into a cell, leaves the latest object held at a
+place no body id names. -/
+def HolderPlace (p : Prog) (R : Nat → AObj → Prop) (s : CState)
+    (w : CVal) : Prop :=
+  (∃ v, s.defs v ∧ operandOK p s.blk v ∧ w = s.env v) ∨
+  (∃ c inst path, R inst c.obj ∧ PathCorr s.iv path c.path ∧
+    s.cells (inst, path) = some w ∧ LoadableCell p R s inst c) ∨
+  (∃ f ∈ s.frames, ∃ v, f.defs v ∧ operandOK p f.blk v ∧
+    w = f.env v) ∨
+  (∃ d ∈ s.defers, ∃ v known, d.2.2 v ∧
+    p.ops[v]? = some (.root known) ∧ w = d.2.1 v) ∨
+  (∃ m e env defs v known, s.defs m ∧
+    p.ops[m]? = some (Op.mkClosure e) ∧
+    s.env m = .closure e env defs ∧ defs v ∧
+    p.ops[v]? = some (.root known) ∧ w = env v)
+
+theorem Holder.place {p : Prog} {R : Nat → AObj → Prop}
+    {s : CState} {a : AState} {w : CVal} {T : AVal}
+    (h : Holder p R s a w T) : HolderPlace p R s w := by
+  cases h with
+  | env hdefs hok => exact Or.inl ⟨_, hdefs, hok, rfl⟩
+  | cell hR hpath hcell hload =>
+    exact Or.inr (Or.inl ⟨_, _, _, hR, hpath, hcell, hload⟩)
+  | frame hf hdefs hok =>
+    exact Or.inr (Or.inr (Or.inl ⟨_, hf, _, hdefs, hok, rfl⟩))
+  | defer hd hdefs hroot =>
+    exact Or.inr (Or.inr (Or.inr (Or.inl
+      ⟨_, hd, _, _, hdefs, hroot, rfl⟩)))
+  | snap hdefs hm henv hdefs' hroot =>
+    exact Or.inr (Or.inr (Or.inr (Or.inr
+      ⟨_, _, _, _, _, _, hdefs, hm, henv, hdefs', hroot, rfl⟩)))
+
 /-- The concretization relation the proof preserves. Values and
 definedness as before; a silent holder of an object logs fine; an
 address holder reads the cell it names; a root holder reads every
@@ -2241,6 +2277,17 @@ def FrameOriginValid (p : Prog) (f : CFrame) : Prop :=
       ∃ b i x : Nat, (instrsOf p b)[i]? = some x ∧
         p.ops[x]? = some (.deferFn e)
 
+/-- Where a defined id was defined: a root, an instruction or a
+Phi of the block's region, or a func literal's parameter in the
+function. A body therefore defines no caller id and no parameter,
+which is what lets a frame value persist through it. -/
+def DefsOrigin (p : Prog) (blk v : Nat) : Prop :=
+  (∃ known, p.ops[v]? = some (.root known)) ∨
+  (∃ b, regionSame p blk b ∧
+    (v ∈ instrsOf p b ∨ v ∈ phisOf p b)) ∨
+  (∃ args, p.ops[v]? = some (Op.litParam args) ∧
+    p.cloOf blk = false)
+
 /-- The invariant of a run state, at the least fixpoint state of
 its point. -/
 structure Inv (p : Prog) (s : CState) where
@@ -2292,6 +2339,7 @@ structure Inv (p : Prog) (s : CState) where
   defsShape : ∀ v, s.defs v →
     (∀ b k, p.ops[v]? ≠ some (.fieldAddr b k)) ∧
     (∀ b ix, p.ops[v]? ≠ some (.indexAddr b ix))
+  defsOrigin : ∀ v, s.defs v → DefsOrigin p s.blk v
   /-- A defined `mkClosure` holds the snapshot it made: the roots
   its body captures, each holding its instance's address. -/
   snapShape : ∀ m e, p.ops[m]? = some (Op.mkClosure e) → s.defs m →
@@ -2323,7 +2371,8 @@ structure Inv (p : Prog) (s : CState) where
       ∃ env defs, f.env m = .closure e env defs ∧
         ∀ v, defs v → capturedBy p e v = true ∧ f.defs v ∧
           ∃ known inst, p.ops[v]? = some (.root known) ∧
-            env v = .addr inst [] ∧ R inst (rootObj v known))
+            env v = .addr inst [] ∧ R inst (rootObj v known)) ∧
+    (∀ v, f.defs v → DefsOrigin p f.blk v)
   /-- A frame's defined values persist in the invariant state: the
   tokens the return point gives a frame value are in the state the
   body is read in, so a havoc there reaches them. The entry state
@@ -2384,8 +2433,7 @@ structure Inv (p : Prog) (s : CState) where
       ∀ e, (∃ b ∈ bodyBlocks p e, x ∈ instrsOf p b) →
         ghost.instEpoch o = ghost.epoch e ∧
         ghost.allocEpoch x = ghost.epoch e ∧
-        ∃ v, s.defs v ∧ operandOK p s.blk v ∧ w = s.env v ∧
-          ∃ b ∈ bodyBlocks p e, v ∈ instrsOf p b ∨ v ∈ phisOf p b) ∨
+        HolderPlace p R s w) ∨
     (∃ origin ty, except = .unknown origin ty)
   /-- A receiver whose chain origin is a site a strong update may
   replace holds the latest instance that site made, where it
@@ -3440,6 +3488,7 @@ def Inv.initial {p : Prog} {s : CState} (hwf : p.wf = true)
       rootRel := ?_
       defsOperandOK := ?_
       defsShape := ?_
+      defsOrigin := ?_
       snapShape := ?_
       deferShape := ?_
       frameVals := ?_
@@ -3589,6 +3638,8 @@ def Inv.initial {p : Prog} {s : CState} (hwf : p.wf = true)
   · intro v hv
     have hop : p.ops[v]? = some (.root false) := hdefs v hv
     refine ⟨fun b k h => ?_, fun b ix h => ?_⟩ <;> rw [hop] at h <;> cases h
+  · intro v hv
+    exact Or.inl ⟨false, hdefs v hv⟩
   · intro m e hm hdefsm
     have hop := hdefs m hdefsm
     rw [hop] at hm
@@ -5774,8 +5825,7 @@ theorem Inv.exceptionLatest_of_le {p : Prog} {s : CState}
       ∀ e, (∃ b ∈ bodyBlocks p e, x ∈ instrsOf p b) →
         h.ghost.instEpoch o = h.ghost.epoch e ∧
         h.ghost.allocEpoch x = h.ghost.epoch e ∧
-        ∃ v, s.defs v ∧ operandOK p s.blk v ∧ w = s.env v ∧
-          ∃ b ∈ bodyBlocks p e, v ∈ instrsOf p b ∨ v ∈ phisOf p b) ∨
+        HolderPlace p h.R s w) ∨
     (∃ origin ty, except = .unknown origin ty) := by
   have hsil0 : SilentExcept h.a T except :=
     SilentExcept.of_le hle hsub (hprov w T hholder except
@@ -5862,6 +5912,7 @@ theorem Inv.transport {p : Prog} {s s' : CState} (h : Inv p s)
     (hdefsShape : ∀ v, s'.defs v →
       (∀ b k, p.ops[v]? ≠ some (.fieldAddr b k)) ∧
       (∀ b ix, p.ops[v]? ≠ some (.indexAddr b ix)))
+    (hdefsOrigin : ∀ v, s'.defs v → DefsOrigin p s'.blk v)
     (hsnapShape : ∀ m e, p.ops[m]? = some (Op.mkClosure e) → s'.defs m →
       ∃ env defs, s'.env m = .closure e env defs ∧
         ∀ v, defs v → capturedBy p e v = true ∧ s'.defs v ∧
@@ -5888,7 +5939,8 @@ theorem Inv.transport {p : Prog} {s s' : CState} (h : Inv p s)
         ∃ env defs, f.env m = .closure e env defs ∧
           ∀ v, defs v → capturedBy p e v = true ∧ f.defs v ∧
             ∃ known inst, p.ops[v]? = some (.root known) ∧
-              env v = .addr inst [] ∧ h.R inst (rootObj v known)))
+              env v = .addr inst [] ∧ h.R inst (rootObj v known)) ∧
+      (∀ v, f.defs v → DefsOrigin p f.blk v))
     (hframePersist : ∀ f ∈ s'.frames, ∀ v, f.defs v →
       a'.defs v ∧ ∀ t, (abstractStates p (f.blk, f.idx)).vals v t →
         a'.vals v t)
@@ -5968,15 +6020,13 @@ theorem Inv.transport {p : Prog} {s s' : CState} (h : Inv p s)
         ∀ e, (∃ b ∈ bodyBlocks p e, x ∈ instrsOf p b) →
           h.ghost.instEpoch o = h.ghost.epoch e ∧
           h.ghost.allocEpoch x = h.ghost.epoch e ∧
-          ∃ v, s.defs v ∧ operandOK p s.blk v ∧ w = s.env v ∧
-            ∃ b ∈ bodyBlocks p e, v ∈ instrsOf p b ∨ v ∈ phisOf p b) →
+          HolderPlace p h.R s w) →
       LoggedFineObj s' o ∨
       (∃ x, except = .site x ∧ ghost'.latest x = some o ∧
         ∀ e, (∃ b ∈ bodyBlocks p e, x ∈ instrsOf p b) →
           ghost'.instEpoch o = ghost'.epoch e ∧
           ghost'.allocEpoch x = ghost'.epoch e ∧
-          ∃ v, s'.defs v ∧ operandOK p s'.blk v ∧ w = s'.env v ∧
-            ∃ b ∈ bodyBlocks p e, v ∈ instrsOf p b ∨ v ∈ phisOf p b)) :
+          HolderPlace p h.R s' w)) :
     ∃ h' : Inv p s', h'.R = h.R ∧ h'.ghost = ghost' ∧ h'.a = a' := by
   have hprov : ∀ w T, Holder p h.R s h.a w T → ∀ except,
       SilentExcept a' T except → ∀ o, T (.obj o) →
@@ -6015,6 +6065,7 @@ theorem Inv.transport {p : Prog} {s s' : CState} (h : Inv p s)
             rootRel := hrootRel
             defsOperandOK := hdefsOperandOK
             defsShape := hdefsShape
+            defsOrigin := hdefsOrigin
             snapShape := hsnapShape
             deferShape := hdeferShape
             frameVals := hframeVals
