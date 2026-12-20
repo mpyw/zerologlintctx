@@ -2245,6 +2245,8 @@ structure Inv (p : Prog) (s : CState) where
   /-- A root holder's instance is its root object. -/
   rootRel : ∀ r known inst, p.ops[r]? = some (.root known) →
     s.defs r → s.env r = .addr inst [] → R inst (rootObj r known)
+  /-- A defined id may be read in the current block. -/
+  defsOperandOK : ∀ v, s.defs v → operandOK p s.blk v
   /-- No defined id is an address naming a place. -/
   defsShape : ∀ v, s.defs v →
     (∀ b k, p.ops[v]? ≠ some (.fieldAddr b k)) ∧
@@ -2269,7 +2271,8 @@ structure Inv (p : Prog) (s : CState) where
     (∀ v, f.defs v →
       (∃ t, ValToken p R s.iv (f.env v) t ∧
         (abstractStates p (f.blk, f.idx)).vals v t) ∧
-      (abstractStates p (f.blk, f.idx)).defs v) ∧
+      (abstractStates p (f.blk, f.idx)).defs v ∧
+      operandOK p f.blk v) ∧
     (∀ m e, p.ops[m]? = some (Op.mkClosure e) → f.defs m →
       ∃ env defs, f.env m = .closure e env defs ∧
         ∀ v, defs v → capturedBy p e v = true ∧
@@ -3320,6 +3323,7 @@ def Inv.initial {p : Prog} {s : CState} (hwf : p.wf = true)
       unknownOrigin := ?_
       siteOrigin := ?_
       rootRel := ?_
+      defsOperandOK := ?_
       defsShape := ?_
       snapShape := ?_
       deferShape := ?_
@@ -3454,6 +3458,9 @@ def Inv.initial {p : Prog} {s : CState} (hwf : p.wf = true)
       exact h.symm
     subst hknown
     exact ⟨r, hop', henv, by unfold rootObj; simp⟩
+  · intro v hv
+    have hop : p.ops[v]? = some (.root false) := hdefs v hv
+    exact Or.inl (by unfold isDerivedOp; simp [hop])
   · intro v hv
     have hop : p.ops[v]? = some (.root false) := hdefs v hv
     refine ⟨fun b k h => ?_, fun b ix h => ?_⟩ <;> rw [hop] at h <;> cases h
@@ -5657,6 +5664,7 @@ theorem Inv.transport {p : Prog} {s s' : CState} (h : Inv p s)
       s'.idx ≤ (instrsOf p s'.blk).length)
     (hrootRel : ∀ r known inst, p.ops[r]? = some (.root known) →
       s'.defs r → s'.env r = .addr inst [] → h.R inst (rootObj r known))
+    (hdefsOperandOK : ∀ v, s'.defs v → operandOK p s'.blk v)
     (hdefsShape : ∀ v, s'.defs v →
       (∀ b k, p.ops[v]? ≠ some (.fieldAddr b k)) ∧
       (∀ b ix, p.ops[v]? ≠ some (.indexAddr b ix)))
@@ -5675,7 +5683,8 @@ theorem Inv.transport {p : Prog} {s s' : CState} (h : Inv p s)
       (∀ v, f.defs v →
         (∃ t, ValToken p h.R s'.iv (f.env v) t ∧
           (abstractStates p (f.blk, f.idx)).vals v t) ∧
-        (abstractStates p (f.blk, f.idx)).defs v) ∧
+        (abstractStates p (f.blk, f.idx)).defs v ∧
+        operandOK p f.blk v) ∧
       (∀ m e, p.ops[m]? = some (Op.mkClosure e) → f.defs m →
         ∃ env defs, f.env m = .closure e env defs ∧
           ∀ v, defs v → capturedBy p e v = true ∧
@@ -5781,6 +5790,7 @@ theorem Inv.transport {p : Prog} {s s' : CState} (h : Inv p s)
             unknownOrigin := h.unknownOrigin
             siteOrigin := h.siteOrigin
             rootRel := hrootRel
+            defsOperandOK := hdefsOperandOK
             defsShape := hdefsShape
             snapShape := hsnapShape
             deferShape := hdeferShape
@@ -5876,6 +5886,59 @@ theorem Inv.holder_token_exists {p : Prog} {s : CState} (h : Inv p s)
       cases known <;> simp [hr]
     · rw [henvv]
       exact ⟨hR, PathCorr.nil⟩
+
+
+
+/-! ## Regions
+
+An edge stays in its region and a block is in one body, by `Shape`;
+so regions are an equivalence on blocks that are in one, and an
+operand read in one block of a region is read in every block of
+it. -/
+
+theorem regionSame_symm {p : Prog} {b b' : Nat}
+    (h : regionSame p b b') : regionSame p b' b := by
+  rcases h with ⟨h1, h2⟩ | ⟨e, he, h1, h2⟩
+  · exact Or.inl ⟨h2, h1⟩
+  · exact Or.inr ⟨e, he, h2, h1⟩
+
+theorem regionSame_trans {p : Prog} (hshape : Shape p)
+    {b b' b'' : Nat} (h : regionSame p b b')
+    (h' : regionSame p b' b'') : regionSame p b b'' := by
+  have hclo : ∀ {e b}, b ∈ bodyBlocks p e → p.cloOf b = true := by
+    intro e b hb
+    unfold bodyBlocks at hb
+    exact (List.mem_filter.1 hb).2
+  rcases h with ⟨h1, h2⟩ | ⟨e, he, h1, h2⟩
+  · rcases h' with ⟨-, h3⟩ | ⟨e, -, h3, -⟩
+    · exact Or.inl ⟨h1, h3⟩
+    · rw [hclo h3] at h2
+      cases h2
+  · rcases h' with ⟨h3, -⟩ | ⟨e', he', h3, h4⟩
+    · rw [hclo h2] at h3
+      cases h3
+    · have : e = e' := hshape.2.2.2.2.2.2.2.2.2.2 b' e e' he he' h2 h3
+      subst this
+      exact Or.inr ⟨e, he, h1, h4⟩
+
+theorem operandOK_of_regionSame {p : Prog} (hshape : Shape p)
+    {b b' y : Nat} (h : regionSame p b b') (hy : operandOK p b y) :
+    operandOK p b' y := by
+  rcases hy with hder | ⟨b'', hb'', hy⟩
+  · exact Or.inl hder
+  · exact Or.inr ⟨b'', regionSame_trans hshape
+      (regionSame_symm h) hb'', hy⟩
+
+theorem regionSame_refl {p : Prog} (hshape : Shape p) {b : Nat}
+    (hb : b < p.blocks.length) : regionSame p b b := by
+  by_cases hclo : p.cloOf b = true
+  · obtain ⟨e, he, hb⟩ := hshape.2.2.2.2.1 b hclo
+    exact Or.inr ⟨e, he, hb, hb⟩
+  · have : p.cloOf b = false := by
+      cases h : p.cloOf b with
+      | false => rfl
+      | true => exact absurd h hclo
+    exact Or.inl ⟨this, this⟩
 
 
 end Abstract

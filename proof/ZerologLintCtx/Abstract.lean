@@ -1261,10 +1261,10 @@ def isDerivedOp (p : Prog) (y : Nat) : Prop :=
   | _ => False
 
 /-- Two blocks are in one region: both in the function, or both in the
-body of one closure. -/
+body of one closure the program makes, calls or defers. -/
 def regionSame (p : Prog) (b b' : Nat) : Prop :=
   (p.cloOf b = false ∧ p.cloOf b' = false) ∨
-    ∃ e, b ∈ bodyBlocks p e ∧ b' ∈ bodyBlocks p e
+    ∃ e ∈ closureEntries p, b ∈ bodyBlocks p e ∧ b' ∈ bodyBlocks p e
 
 /-- An operand of a block may be read there: it is derived, or it is
 defined by an instruction or a Phi of the block's region. A closure
@@ -1292,7 +1292,9 @@ An instruction and a Phi each stand at one point, as go/ssa gives
 each instruction once: a strong update at a site listed twice could
 replace the provenance of an instance the first listing made and a
 holder still holds, with no cycle back to the first listing for
-`strongObject` to see. -/
+`strongObject` to see. An edge stays in its region, and a block is
+in one closure body: two bodies sharing a block would let a value
+one body made be read in the other under the first body's tokens. -/
 def Shape (p : Prog) : Prop :=
   (∀ b x, x ∈ instrsOf p b → ∀ y ∈ operandsOf p x, operandOK p b y) ∧
   (∀ b x, x ∈ phisOf p b → ∀ y ∈ operandsOf p x, operandOK p b y) ∧
@@ -1309,7 +1311,11 @@ def Shape (p : Prog) : Prop :=
     ∀ y ∈ operandsOf p x, ∀ args, p.ops[y]? ≠ some (Op.litParam args)) ∧
   (∀ b (i : Nat) b' (i' : Nat) x, (instrsOf p b)[i]? = some x →
     (instrsOf p b')[i']? = some x → b = b' ∧ i = i') ∧
-  (∀ b b' x, x ∈ phisOf p b → x ∈ phisOf p b' → b = b')
+  (∀ b b' x, x ∈ phisOf p b → x ∈ phisOf p b' → b = b') ∧
+  (∀ b blk t, p.blocks[b]? = some blk → t ∈ blk.succs →
+    regionSame p b t) ∧
+  (∀ b e e', e ∈ closureEntries p → e' ∈ closureEntries p →
+    b ∈ bodyBlocks p e → b ∈ bodyBlocks p e' → e = e')
 
 /-- The root `r` is captured by the closure whose body starts at
 `e`: its body loads or stores through an address of `r`. Those roots

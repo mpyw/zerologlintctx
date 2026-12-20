@@ -142,11 +142,15 @@ import ZerologLintCtx
 #print axioms ZerologLintCtx.Abstract.loadTokens_mono
 #print axioms ZerologLintCtx.Abstract.mayAlias_symm
 #print axioms ZerologLintCtx.Abstract.mem_allPoints
+#print axioms ZerologLintCtx.Abstract.operandOK_of_regionSame
 #print axioms ZerologLintCtx.Abstract.placeOf_mono
 #print axioms ZerologLintCtx.Abstract.place_addr_token
 #print axioms ZerologLintCtx.Abstract.place_cover_self
 #print axioms ZerologLintCtx.Abstract.place_root_op
 #print axioms ZerologLintCtx.Abstract.provWrite_mono
+#print axioms ZerologLintCtx.Abstract.regionSame_refl
+#print axioms ZerologLintCtx.Abstract.regionSame_symm
+#print axioms ZerologLintCtx.Abstract.regionSame_trans
 #print axioms ZerologLintCtx.Abstract.returnsNilWrite_mono
 #print axioms ZerologLintCtx.Abstract.selTokens_mono
 #print axioms ZerologLintCtx.Abstract.sel_cover_self
