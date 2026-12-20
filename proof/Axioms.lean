@@ -87,6 +87,7 @@ import ZerologLintCtx
 #print axioms ZerologLintCtx.Abstract.enterBlock_cells
 #print axioms ZerologLintCtx.Abstract.enterBlock_cells_subset
 #print axioms ZerologLintCtx.Abstract.enterBlock_defs_subset
+#print axioms ZerologLintCtx.Abstract.enterBlock_le_abstractStates_of_pred
 #print axioms ZerologLintCtx.Abstract.enterBlock_mono
 #print axioms ZerologLintCtx.Abstract.enterBlock_prov
 #print axioms ZerologLintCtx.Abstract.enterBlock_vals_cases
@@ -143,8 +144,10 @@ import ZerologLintCtx
 #print axioms ZerologLintCtx.Abstract.returnsNilWrite_mono
 #print axioms ZerologLintCtx.Abstract.selTokens_mono
 #print axioms ZerologLintCtx.Abstract.sel_cover_self
+#print axioms ZerologLintCtx.Abstract.sequential_defs_le_abstractStates
 #print axioms ZerologLintCtx.Abstract.sequential_le_abstractStates
 #print axioms ZerologLintCtx.Abstract.sequential_le_flow
+#print axioms ZerologLintCtx.Abstract.sequential_vals_le_abstractStates
 #print axioms ZerologLintCtx.Abstract.setCtxProvs_mono
 #print axioms ZerologLintCtx.Abstract.setCtxProvs_sub
 #print axioms ZerologLintCtx.Abstract.silent_nil
@@ -161,6 +164,7 @@ import ZerologLintCtx
 #print axioms ZerologLintCtx.Abstract.transfer_cells_subset
 #print axioms ZerologLintCtx.Abstract.transfer_defs_cases
 #print axioms ZerologLintCtx.Abstract.transfer_defs_of
+#print axioms ZerologLintCtx.Abstract.transfer_defs_subset
 #print axioms ZerologLintCtx.Abstract.transfer_mono
 #print axioms ZerologLintCtx.Abstract.transfer_prov_nonempty
 #print axioms ZerologLintCtx.Abstract.transfer_site_prov_nonempty

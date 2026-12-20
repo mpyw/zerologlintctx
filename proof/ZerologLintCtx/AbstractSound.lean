@@ -5297,4 +5297,132 @@ theorem enterBlock_defs_subset {p : Prog} {q b y : Nat}
       exact hdefs y h
 
 
+theorem transfer_defs_subset {p : Prog} {s a : AState} {x y : Nat}
+    (hdefs : ∀ v, s.defs v → a.defs v)
+    (h : (transfer p s x).defs y) :
+    (transfer p a x).defs y := by
+  rcases transfer_defs_cases h with h | rfl | ⟨param, arg, hop, rfl⟩
+  · exact transfer_defs_of (hdefs y h)
+  · unfold transfer at h ⊢
+    cases hop : p.ops[y]? with
+    | none =>
+      simp only [hop] at h ⊢
+      exact hdefs y h
+    | some op =>
+      cases op with
+      | call ei recv fresh =>
+        cases hcat : catalog[ei]? with
+        | none =>
+          simp only [hop, hcat, AState.setVal]
+          exact Or.inr trivial
+        | some e =>
+          simp only [hop, hcat]
+          unfold callTransfer
+          cases recv with
+          | none =>
+            cases he : e.recv with
+            | none =>
+              by_cases hmk : makesObject e = true
+              · simp only [he, hmk, if_true, AState.setVal,
+                  AState.joinProv]
+                exact Or.inr trivial
+              · by_cases hres : e.result = .none <;>
+                  simp only [he, hmk, Bool.false_eq_true, if_false, hres,
+                    if_true, AState.setVal]
+                · exact Or.inr trivial
+                · exact Or.inr trivial
+            | _ =>
+              simp only [he, AState.setVal, havoc]
+              exact Or.inr trivial
+          | some r =>
+            cases heff : e.effect with
+            | setsSlot b =>
+              cases b <;> simp only [heff, AState.setVal,
+                AState.joinProv]
+              · exact Or.inr trivial
+              · exact Or.inr trivial
+            | unrelated =>
+              by_cases hres : e.result = .none <;>
+                simp only [heff, hres, if_true, if_false, AState.setVal]
+              · exact Or.inr trivial
+              · exact Or.inr trivial
+            | _ =>
+              simp only [heff, AState.setVal, AState.joinProv]
+              exact Or.inr trivial
+      | litCall param arg =>
+        simp only [hop, AState.setVal]
+        exact Or.inr (Or.inl trivial)
+      | root known =>
+        cases known <;> simp only [hop, AState.setVal]
+        · exact Or.inr trivial
+        · exact Or.inr trivial
+      | _ =>
+        dsimp only [transfer] at ⊢
+        simp only [hop, AState.setCtx, AState.setVal]
+        first
+          | exact Or.inr trivial
+          | exact Or.inr rfl
+          | exact Or.inl rfl
+  · unfold transfer
+    simp only [hop, AState.setVal]
+    exact Or.inr (Or.inr trivial)
+
+/-- The values of the transfer before a point are in the abstract
+state after it, with no receiver-token hypothesis: a result
+token's condition reads a token of the state before, which every
+pre-fixpoint holds there. -/
+theorem sequential_vals_le_abstractStates {p : Prog} {b i x y : Nat}
+    {t : Token} (hx : (instrsOf p b)[i]? = some x)
+    (h : (transfer p (abstractStates p (b, i)) x).vals y t) :
+    (abstractStates p (b, i + 1)).vals y t :=
+  component_le_abstractStates
+    (comp := fun X => { AState.bot with
+      vals := (transfer p (X (b, i)) x).vals })
+    (fun X hX => ⟨fun v u hu => transfer_vals_subset
+        (abstractStates_le_preFix hX (b, i) |>.1)
+        (abstractStates_le_preFix hX (b, i) |>.2.1) hu,
+      fun c u hu => False.elim hu,
+      fun o q hq => False.elim hq,
+      fun v k hk => False.elim hk,
+      fun v hv => False.elim hv⟩)
+    (fun X => ⟨fun v u hu => sequential_le_flow hx |>.1 v u hu,
+      fun c u hu => False.elim hu,
+      fun o q hq => False.elim hq,
+      fun v k hk => False.elim hk,
+      fun v hv => False.elim hv⟩) |>.1 y t h
+
+theorem sequential_defs_le_abstractStates {p : Prog} {b i x y : Nat}
+    (hx : (instrsOf p b)[i]? = some x)
+    (h : (transfer p (abstractStates p (b, i)) x).defs y) :
+    (abstractStates p (b, i + 1)).defs y :=
+  component_le_abstractStates
+    (comp := fun X => { AState.bot with
+      defs := (transfer p (X (b, i)) x).defs })
+    (fun X hX => ⟨fun v u hu => False.elim hu,
+      fun c u hu => False.elim hu,
+      fun o q hq => False.elim hq,
+      fun v k hk => False.elim hk,
+      fun v hv => transfer_defs_subset
+        (abstractStates_le_preFix hX (b, i) |>.2.2.2.2) hv⟩)
+    (fun X => ⟨fun v u hu => False.elim hu,
+      fun c u hu => False.elim hu,
+      fun o q hq => False.elim hq,
+      fun v k hk => False.elim hk,
+      fun v hv => sequential_le_flow hx |>.2.2.2.2 v hv⟩)
+    |>.2.2.2.2 y h
+
+theorem enterBlock_le_abstractStates_of_pred {p : Prog} {q b : Nat}
+    (hq : q ∈ ((p.blocks[b]?).map (·.preds)).getD []) :
+    (enterBlock p q b (abstractStates p (exitPoint p q))).le
+      (abstractStates p (b, 0)) :=
+  component_le_abstractStates
+    (comp := fun X => enterBlock p q b (X (exitPoint p q)))
+    (fun X hX => enterBlock_mono
+      (abstractStates_le_preFix hX (exitPoint p q)))
+    (fun X => AState.le_trans
+      (AState.le_joinList_of_mem (List.mem_map.mpr ⟨q, hq, rfl⟩))
+      (entry_le_flow p X b))
+
+
+
 end Abstract
