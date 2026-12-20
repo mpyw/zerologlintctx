@@ -4437,6 +4437,864 @@ theorem transfer_prov_nonempty {p : Prog} {s : AState} {x : Nat}
       exact hne
 
 
-end Abstract
+/-- The object tokens whose provenance may be empty at a point: a
+closure's own site and a local variable's root object, whose
+provenance no transfer writes, and a call's own site, whose
+derived provenance is empty where its receiver token is a
+closure or root site token, whose provenance is empty. None is
+silent, so a silent holder never holds one. -/
+def ProvExc (p : Prog) (o : AObj) : Prop :=
+  ∃ x, o = .site x ∧
+    ((∃ e, p.ops[x]? = some (.mkClosure e)) ∨
+      p.ops[x]? = some (.root true) ∨
+      ∃ ei recv fresh e, p.ops[x]? = some (.call ei recv fresh) ∧
+        catalog[ei]? = some e ∧ makesObject e = true)
 
-end ZerologLintCtx
+theorem exitsJoin_prov_nonempty {p : Prog} {bs : List Nat} {b : Nat}
+    {o : AObj} (hb : b ∈ bs)
+    (hne : ∃ q, (abstractStates p (exitPoint p b)).prov o q) :
+    ∃ q, (exitsJoin p (abstractStates p) bs).prov o q := by
+  obtain ⟨q, hq⟩ := hne
+  exact ⟨q, AState.le_joinList_of_mem
+    (List.mem_map.mpr ⟨b, hb, rfl⟩) |>.2.2.1 o q hq⟩
+
+theorem closureEntryState_prov_of_vals_token {p : Prog}
+    {X : Point → AState} {e y : Nat} {o : AObj}
+    (h : (closureEntryState p X e).vals y (.obj o))
+    (hX : ∀ pt v o', (X pt).vals v (.obj o') →
+      (∃ q, (abstractStates p pt).prov o' q) ∨ ProvExc p o') :
+    (∃ q, (closureEntryState p (abstractStates p) e).prov o q) ∨
+      ProvExc p o := by
+  unfold closureEntryState at h ⊢
+  simp only [AState.join] at h ⊢
+  rcases h with (h | h) | h
+  · obtain ⟨s, hs, hst⟩ := joinList_vals_mem h
+    obtain ⟨pt, hpt, rfl⟩ := List.mem_map.mp hs
+    rcases hX pt y o hst with ⟨q, hq⟩ | hexc
+    · refine Or.inl ⟨q, Or.inl (Or.inl ?_)⟩
+      exact AState.le_joinList_of_mem
+        (List.mem_map.mpr ⟨pt, hpt, rfl⟩) |>.2.2.1 o q hq
+    · exact Or.inr hexc
+  · by_cases hempty : (pointsOf p fun op => op == .deferFn e).isEmpty
+    · simp only [hempty, if_true, AState.bot] at h
+    · simp only [hempty, Bool.false_eq_true, if_false, AState.join] at h ⊢
+      rcases h with h | h
+      · obtain ⟨b, hb, hbt⟩ := exitsJoin_vals_mem h
+        rcases hX (exitPoint p b) y o hbt with hne | hexc
+        · exact Or.inl ⟨(exitsJoin_prov_nonempty hb hne).choose,
+            Or.inl (Or.inr (Or.inl
+              (exitsJoin_prov_nonempty hb hne).choose_spec))⟩
+        · exact Or.inr hexc
+      · obtain ⟨b, hb, hbt⟩ := exitsJoin_vals_mem h
+        rcases hX (exitPoint p b) y o hbt with hne | hexc
+        · exact Or.inl ⟨(exitsJoin_prov_nonempty hb hne).choose,
+            Or.inl (Or.inr (Or.inr
+              (exitsJoin_prov_nonempty hb hne).choose_spec))⟩
+        · exact Or.inr hexc
+  · by_cases hesc : p.escaping e
+    · simp only [hesc, if_true] at h ⊢
+      obtain ⟨s, hs, hst⟩ := joinList_vals_mem h
+      obtain ⟨pt, hpt, rfl⟩ := List.mem_map.mp hs
+      rcases hX pt y o hst with ⟨q, hq⟩ | hexc
+      · refine Or.inl ⟨q, Or.inr ?_⟩
+        exact AState.le_joinList_of_mem
+          (List.mem_map.mpr ⟨pt, hpt, rfl⟩) |>.2.2.1 o q hq
+      · exact Or.inr hexc
+    · simp only [hesc, Bool.false_eq_true, if_false, AState.bot] at h
+
+theorem closureEntryState_prov_of_cells_token {p : Prog}
+    {X : Point → AState} {e : Nat} {c : ACell} {o : AObj}
+    (h : (closureEntryState p X e).cells c (.obj o))
+    (hX : ∀ pt c' o', (X pt).cells c' (.obj o') →
+      (∃ q, (abstractStates p pt).prov o' q) ∨ ProvExc p o') :
+    (∃ q, (closureEntryState p (abstractStates p) e).prov o q) ∨
+      ProvExc p o := by
+  unfold closureEntryState at h ⊢
+  simp only [AState.join] at h ⊢
+  rcases h with (h | h) | h
+  · obtain ⟨s, hs, hst⟩ := joinList_cells_mem h
+    obtain ⟨pt, hpt, rfl⟩ := List.mem_map.mp hs
+    rcases hX pt c o hst with ⟨q, hq⟩ | hexc
+    · refine Or.inl ⟨q, Or.inl (Or.inl ?_)⟩
+      exact AState.le_joinList_of_mem
+        (List.mem_map.mpr ⟨pt, hpt, rfl⟩) |>.2.2.1 o q hq
+    · exact Or.inr hexc
+  · by_cases hempty : (pointsOf p fun op => op == .deferFn e).isEmpty
+    · simp only [hempty, if_true, AState.bot] at h
+    · simp only [hempty, Bool.false_eq_true, if_false, AState.join] at h ⊢
+      rcases h with h | h
+      · obtain ⟨b, hb, hbt⟩ := exitsJoin_cells_mem h
+        rcases hX (exitPoint p b) c o hbt with hne | hexc
+        · exact Or.inl ⟨(exitsJoin_prov_nonempty hb hne).choose,
+            Or.inl (Or.inr (Or.inl
+              (exitsJoin_prov_nonempty hb hne).choose_spec))⟩
+        · exact Or.inr hexc
+      · obtain ⟨b, hb, hbt⟩ := exitsJoin_cells_mem h
+        rcases hX (exitPoint p b) c o hbt with hne | hexc
+        · exact Or.inl ⟨(exitsJoin_prov_nonempty hb hne).choose,
+            Or.inl (Or.inr (Or.inr
+              (exitsJoin_prov_nonempty hb hne).choose_spec))⟩
+        · exact Or.inr hexc
+  · by_cases hesc : p.escaping e
+    · simp only [hesc, if_true] at h ⊢
+      obtain ⟨s, hs, hst⟩ := joinList_cells_mem h
+      obtain ⟨pt, hpt, rfl⟩ := List.mem_map.mp hs
+      rcases hX pt c o hst with ⟨q, hq⟩ | hexc
+      · refine Or.inl ⟨q, Or.inr ?_⟩
+        exact AState.le_joinList_of_mem
+          (List.mem_map.mpr ⟨pt, hpt, rfl⟩) |>.2.2.1 o q hq
+      · exact Or.inr hexc
+    · simp only [hesc, Bool.false_eq_true, if_false, AState.bot] at h
+
+theorem escapingWrites_prov_of_vals_token {p : Prog}
+    {X : Point → AState} {y : Nat} {o : AObj}
+    (h : (escapingWrites p X).vals y (.obj o))
+    (hX : ∀ pt v o', (X pt).vals v (.obj o') →
+      (∃ q, (abstractStates p pt).prov o' q) ∨ ProvExc p o') :
+    (∃ q, (escapingWrites p (abstractStates p)).prov o q) ∨
+      ProvExc p o := by
+  unfold escapingWrites at h ⊢
+  obtain ⟨b, hb, hbt⟩ := exitsJoin_vals_mem h
+  rcases hX (exitPoint p b) y o hbt with hne | hexc
+  · exact Or.inl (exitsJoin_prov_nonempty hb hne)
+  · exact Or.inr hexc
+
+theorem escapingWrites_prov_of_cells_token {p : Prog}
+    {X : Point → AState} {c : ACell} {o : AObj}
+    (h : (escapingWrites p X).cells c (.obj o))
+    (hX : ∀ pt c' o', (X pt).cells c' (.obj o') →
+      (∃ q, (abstractStates p pt).prov o' q) ∨ ProvExc p o') :
+    (∃ q, (escapingWrites p (abstractStates p)).prov o q) ∨
+      ProvExc p o := by
+  unfold escapingWrites at h ⊢
+  obtain ⟨b, hb, hbt⟩ := exitsJoin_cells_mem h
+  rcases hX (exitPoint p b) c o hbt with hne | hexc
+  · exact Or.inl (exitsJoin_prov_nonempty hb hne)
+  · exact Or.inr hexc
+
+/-- The object a call makes has nonempty provenance after it,
+where every object token before it does in the state the
+provenance is read in: a derived object's provenance comes from
+its receiver's, and the effects that make an object with no
+receiver make one whose provenance is `none`, `unknown` or
+`stored`/`fresh`. -/
+theorem transfer_site_prov_nonempty {p : Prog} {s a : AState}
+    {x y : Nat}
+    (h : (transfer p s x).vals y (.obj (.site x)))
+    (hop : ∃ ei recv fresh e, p.ops[x]? = some (.call ei recv fresh) ∧
+      catalog[ei]? = some e ∧ makesObject e = true)
+    (hs : ∀ v t, s.vals v t → a.vals v t)
+    (hprov : ∀ v o, s.vals v (.obj o) → ∃ q, a.prov o q) :
+    ∃ q, (transfer p a x).prov (.site x) q := by
+  obtain ⟨ei, recv, fresh, e, hop, hcat, hmk⟩ := hop
+  have hctx : ctxOfBool fresh .other ∨ ctxOfBool fresh .fresh := by
+    cases fresh <;> simp [ctxOfBool]
+  have hderived : ∀ ps : ProvSet,
+      (∃ q, ps q) ∨ e.effect = .emptySlot ∨
+        e.effect = .fromGlobal ∨ e.effect = .returnsStored →
+      ∃ q, derivedProvs e (ctxOfBool fresh) ps q := by
+    intro ps hne
+    rcases derivedProvs_nonempty hmk hctx hne with ⟨q, hq | ⟨-, hno, hnf⟩⟩
+    · exact ⟨q, hq⟩
+    · rcases hctx with hctx | hctx
+      · exact absurd hctx hno
+      · exact absurd hctx hnf
+  unfold transfer at h ⊢
+  simp only [hop, hcat] at h ⊢
+  unfold callTransfer at h ⊢
+  cases recv with
+  | none =>
+    cases he : e.recv with
+    | none =>
+      simp only [he, hmk, if_true, AState.setVal, AState.joinProv] at h ⊢
+      rcases catalog_makesObject_recv_none (List.mem_of_getElem? hcat)
+          hmk he with heff | heff | heff
+      · obtain ⟨q, hq⟩ := hderived ProvSet.empty
+          (Or.inr (Or.inl heff))
+        exact ⟨q, Or.inr ⟨trivial, hq⟩⟩
+      · obtain ⟨q, hq⟩ := hderived ProvSet.empty
+          (Or.inr (Or.inr (Or.inl heff)))
+        exact ⟨q, Or.inr ⟨trivial, hq⟩⟩
+      · obtain ⟨q, hq⟩ := hderived ProvSet.empty
+          (Or.inr (Or.inr (Or.inr heff)))
+        exact ⟨q, Or.inr ⟨trivial, hq⟩⟩
+    | _ =>
+      simp only [he, AState.setVal, havoc] at h
+      by_cases hy : y = x
+      · subst hy
+        simp only [if_true] at h
+        cases h
+      · simp only [hy, if_false] at h
+        simp only [he, AState.setVal, havoc] at ⊢
+        obtain ⟨q, hq⟩ := hprov y (.site x) h
+        exact ⟨q, Or.inl hq⟩
+  | some r =>
+    cases heff : e.effect with
+    | setsSlot b =>
+      cases b with
+      | false =>
+        simp only [heff, AState.setVal, AState.joinProv] at h ⊢
+        by_cases hy : y = x
+        · subst hy
+          simp only [if_true] at h
+          rcases h with ⟨⟨o', ho'⟩ | hunk | ⟨hnil, hres⟩, -⟩ |
+            ⟨-, -, hEq⟩ | ⟨-, hEq⟩
+          · obtain ⟨q, hq⟩ := hderived (a.prov o')
+              (Or.inl (hprov r o' ho'))
+            exact ⟨q, Or.inr ⟨trivial, Or.inl ⟨o', hs r _ ho', hq⟩⟩⟩
+          · obtain ⟨q, hq⟩ := hderived (ProvSet.single .unknown)
+              (Or.inl ⟨.unknown, rfl⟩)
+            exact ⟨q, Or.inr ⟨trivial, Or.inr (Or.inl
+              ⟨hs r _ hunk, hq⟩)⟩⟩
+          · refine ⟨.unknown, Or.inr ⟨trivial, Or.inr (Or.inr ?_)⟩⟩
+            rcases hnil with hnil | ⟨c, hc⟩
+            · exact ⟨Or.inl (hs r _ hnil), hres, rfl⟩
+            · exact ⟨Or.inr ⟨c, hs r _ hc⟩, hres, rfl⟩
+          · cases hEq
+          · cases hEq
+        · simp only [hy, if_false] at h
+          obtain ⟨q, hq⟩ := hprov y (.site x) h
+          exact ⟨q, Or.inl hq⟩
+      | true =>
+        exact absurd hmk (by unfold makesObject; rw [heff]; simp)
+    | copiesSlot =>
+      simp only [heff, AState.setVal, AState.joinProv] at h ⊢
+      by_cases hy : y = x
+      · subst hy
+        simp only [if_true] at h
+        rcases h with ⟨⟨o', ho'⟩ | hunk | ⟨hnil, hres⟩, -⟩ |
+          ⟨-, -, hEq⟩ | ⟨-, hEq⟩
+        · obtain ⟨q, hq⟩ := hderived (a.prov o') (Or.inl (hprov r o' ho'))
+          exact ⟨q, Or.inr ⟨trivial, Or.inl ⟨o', hs r _ ho', hq⟩⟩⟩
+        · obtain ⟨q, hq⟩ := hderived (ProvSet.single .unknown)
+            (Or.inl ⟨.unknown, rfl⟩)
+          exact ⟨q, Or.inr ⟨trivial, Or.inr (Or.inl
+            ⟨hs r _ hunk, hq⟩)⟩⟩
+        · refine ⟨.unknown, Or.inr ⟨trivial, Or.inr (Or.inr ?_)⟩⟩
+          rcases hnil with hnil | ⟨c, hc⟩
+          · exact ⟨Or.inl (hs r _ hnil), hres, rfl⟩
+          · exact ⟨Or.inr ⟨c, hs r _ hc⟩, hres, rfl⟩
+        · cases hEq
+        · cases hEq
+      · simp only [hy, if_false] at h
+        obtain ⟨q, hq⟩ := hprov y (.site x) h
+        exact ⟨q, Or.inl hq⟩
+    | dropsSlot =>
+      simp only [heff, AState.setVal, AState.joinProv] at h ⊢
+      by_cases hy : y = x
+      · subst hy
+        simp only [if_true] at h
+        rcases h with ⟨⟨o', ho'⟩ | hunk | ⟨hnil, hres⟩, -⟩ |
+          ⟨-, -, hEq⟩ | ⟨-, hEq⟩
+        · obtain ⟨q, hq⟩ := hderived (a.prov o') (Or.inl (hprov r o' ho'))
+          exact ⟨q, Or.inr ⟨trivial, Or.inl ⟨o', hs r _ ho', hq⟩⟩⟩
+        · obtain ⟨q, hq⟩ := hderived (ProvSet.single .unknown)
+            (Or.inl ⟨.unknown, rfl⟩)
+          exact ⟨q, Or.inr ⟨trivial, Or.inr (Or.inl
+            ⟨hs r _ hunk, hq⟩)⟩⟩
+        · refine ⟨.unknown, Or.inr ⟨trivial, Or.inr (Or.inr ?_)⟩⟩
+          rcases hnil with hnil | ⟨c, hc⟩
+          · exact ⟨Or.inl (hs r _ hnil), hres, rfl⟩
+          · exact ⟨Or.inr ⟨c, hs r _ hc⟩, hres, rfl⟩
+        · cases hEq
+        · cases hEq
+      · simp only [hy, if_false] at h
+        obtain ⟨q, hq⟩ := hprov y (.site x) h
+        exact ⟨q, Or.inl hq⟩
+    | emptySlot | fromGlobal | returnsStored =>
+      simp only [heff, AState.setVal, AState.joinProv] at h ⊢
+      by_cases hy : y = x
+      · subst hy
+        simp only [if_true] at h
+        rcases h with ⟨⟨o', ho'⟩ | hunk | ⟨hnil, hres⟩, -⟩ |
+          ⟨-, -, hEq⟩ | ⟨-, hEq⟩
+        · obtain ⟨q, hq⟩ := hderived (a.prov o') (Or.inl (hprov r o' ho'))
+          exact ⟨q, Or.inr ⟨trivial, Or.inl ⟨o', hs r _ ho', hq⟩⟩⟩
+        · obtain ⟨q, hq⟩ := hderived (ProvSet.single .unknown)
+            (Or.inl ⟨.unknown, rfl⟩)
+          exact ⟨q, Or.inr ⟨trivial, Or.inr (Or.inl
+            ⟨hs r _ hunk, hq⟩)⟩⟩
+        · refine ⟨.unknown, Or.inr ⟨trivial, Or.inr (Or.inr ?_)⟩⟩
+          rcases hnil with hnil | ⟨c, hc⟩
+          · exact ⟨Or.inl (hs r _ hnil), hres, rfl⟩
+          · exact ⟨Or.inr ⟨c, hs r _ hc⟩, hres, rfl⟩
+        · cases hEq
+        · cases hEq
+      · simp only [hy, if_false] at h
+        obtain ⟨q, hq⟩ := hprov y (.site x) h
+        exact ⟨q, Or.inl hq⟩
+    | _ =>
+      simp only [heff] at h
+      exact absurd hmk (by unfold makesObject; rw [heff]; simp)
+
+
+theorem ReachTok_subset {s a : AState} {t : Token}
+    (hv : ∀ v u, s.vals v u → a.vals v u)
+    (hc : ∀ c u, s.cells c u → a.cells c u)
+    (hdefs : ∀ v, s.defs v → a.defs v)
+    (h : ReachTok s t) : ReachTok a t := by
+  induction h with
+  | val hdef hval => exact ReachTok.val (hdefs _ hdef) (hv _ _ hval)
+  | cell _ hcell ih => exact ReachTok.cell ih (hc _ _ hcell)
+
+/-- A transfer's values from a state whose values and cells are
+below another's are below that state's transfer values: a result
+token's condition reads a receiver, argument or cell token of the
+state before. -/
+theorem transfer_vals_subset {p : Prog} {s a : AState} {x y : Nat}
+    {t : Token}
+    (hv : ∀ v u, s.vals v u → a.vals v u)
+    (hc : ∀ c u, s.cells c u → a.cells c u)
+    (h : (transfer p s x).vals y t) :
+    (transfer p a x).vals y t := by
+  unfold transfer at h ⊢
+  cases hop : p.ops[x]? with
+  | none =>
+    simp only [hop] at h ⊢
+    exact hv y t h
+  | some op =>
+    cases op with
+    | unknown =>
+      simp only [hop, AState.setCtx, AState.setVal, havoc] at h ⊢
+      by_cases hy : y = x
+      · subst hy
+        simp only [if_true] at h ⊢
+        exact h
+      · simp only [hy, if_false] at h ⊢
+        exact hv y t h
+    | nilConst =>
+      simp only [hop, AState.setVal] at h ⊢
+      by_cases hy : y = x
+      · subst hy
+        simp only [if_true] at h ⊢
+        exact h
+      · simp only [hy, if_false] at h ⊢
+        exact hv y t h
+    | call ei recv fresh =>
+      cases hcat : catalog[ei]? with
+      | none =>
+        simp only [hop, hcat, AState.setVal, havoc] at h ⊢
+        by_cases hy : y = x
+        · subst hy
+          simp only [if_true] at h ⊢
+          exact h
+        · simp only [hy, if_false] at h ⊢
+          exact hv y t h
+      | some e =>
+        simp only [hop, hcat] at h ⊢
+        unfold callTransfer at h ⊢
+        cases recv with
+        | none =>
+          cases he : e.recv with
+          | none =>
+            by_cases hmk : makesObject e = true
+            · simp only [he, hmk, if_true, AState.setVal,
+                AState.joinProv] at h ⊢
+              by_cases hy : y = x
+              · subst hy
+                simp only [if_true] at h ⊢
+                exact h
+              · simp only [hy, if_false] at h ⊢
+                exact hv y t h
+            · by_cases hres : e.result = .none <;>
+                simp only [he, hmk, Bool.false_eq_true, if_false, hres,
+                  if_true, AState.setVal] at h ⊢
+              · by_cases hy : y = x
+                · subst hy
+                  simp only [if_true] at h
+                · simp only [hy, if_false] at h ⊢
+                  exact hv y t h
+              · by_cases hy : y = x
+                · subst hy
+                  simp only [if_true] at h ⊢
+                  exact h
+                · simp only [hy, if_false] at h ⊢
+                  exact hv y t h
+          | _ =>
+            simp only [he, AState.setVal, havoc] at h ⊢
+            by_cases hy : y = x
+            · subst hy
+              simp only [if_true] at h ⊢
+              exact h
+            · simp only [hy, if_false] at h ⊢
+              exact hv y t h
+        | some r =>
+          cases heff : e.effect with
+          | setsSlot b =>
+            cases b <;> simp only [heff, AState.setVal,
+              AState.joinProv] at h ⊢
+            · by_cases hy : y = x
+              · subst hy
+                simp only [if_true] at h ⊢
+                rcases h with ⟨hcond, rfl⟩ | ⟨hnil, hres, rfl⟩ |
+                  ⟨⟨c, hc'⟩, rfl⟩
+                · refine Or.inl ⟨?_, rfl⟩
+                  rcases hcond with ⟨o, ho⟩ | hunk | ⟨hnil, hres⟩
+                  · exact Or.inl ⟨o, hv r _ ho⟩
+                  · exact Or.inr (Or.inl (hv r _ hunk))
+                  · refine Or.inr (Or.inr ⟨?_, hres⟩)
+                    rcases hnil with hnil | ⟨c, hc'⟩
+                    · exact Or.inl (hv r _ hnil)
+                    · exact Or.inr ⟨c, hv r _ hc'⟩
+                · exact Or.inr (Or.inl ⟨hv r _ hnil, hres, rfl⟩)
+                · exact Or.inr (Or.inr ⟨⟨c, hv r _ hc'⟩, rfl⟩)
+              · simp only [hy, if_false] at h ⊢
+                exact hv y t h
+            · by_cases hy : y = x
+              · subst hy
+                simp only [if_true] at h ⊢
+                exact hv r t h
+              · simp only [hy, if_false] at h ⊢
+                exact hv y t h
+          | returnsNil =>
+            simp only [heff, AState.setVal] at h ⊢
+            by_cases hy : y = x
+            · subst hy
+              simp only [if_true] at h ⊢
+              obtain ⟨⟨t', ht'⟩, rfl⟩ := h
+              exact ⟨⟨t', hv r t' ht'⟩, rfl⟩
+            · simp only [hy, if_false] at h ⊢
+              exact hv y t h
+          | unrelated =>
+            by_cases hres : e.result = .none <;>
+              simp only [heff, hres, if_true, if_false,
+                AState.setVal] at h ⊢
+            · by_cases hy : y = x
+              · subst hy
+                simp only [if_true] at h
+              · simp only [hy, if_false] at h ⊢
+                exact hv y t h
+            · by_cases hy : y = x
+              · subst hy
+                simp only [if_true] at h ⊢
+                obtain ⟨⟨t', ht'⟩, rfl⟩ := h
+                exact ⟨⟨t', hv r t' ht'⟩, rfl⟩
+              · simp only [hy, if_false] at h ⊢
+                exact hv y t h
+          | writes | logsDirectly | updatesInPlace =>
+            simp only [heff, AState.setVal, AState.joinProv] at h ⊢
+            by_cases hy : y = x
+            · subst hy
+              simp only [if_true] at h
+            · simp only [hy, if_false] at h ⊢
+              exact hv y t h
+          | returnsSelf =>
+            simp only [heff, AState.setVal] at h ⊢
+            by_cases hy : y = x
+            · subst hy
+              simp only [if_true] at h ⊢
+              exact hv r t h
+            · simp only [hy, if_false] at h ⊢
+              exact hv y t h
+          | copiesSlot | dropsSlot | emptySlot | fromGlobal |
+              returnsStored =>
+            simp only [heff, AState.setVal, AState.joinProv] at h ⊢
+            by_cases hy : y = x
+            · subst hy
+              simp only [if_true] at h ⊢
+              rcases h with ⟨hcond, rfl⟩ | ⟨hnil, hres, rfl⟩ |
+                ⟨⟨c, hc'⟩, rfl⟩
+              · refine Or.inl ⟨?_, rfl⟩
+                rcases hcond with ⟨o, ho⟩ | hunk | ⟨hnil, hres⟩
+                · exact Or.inl ⟨o, hv r _ ho⟩
+                · exact Or.inr (Or.inl (hv r _ hunk))
+                · refine Or.inr (Or.inr ⟨?_, hres⟩)
+                  rcases hnil with hnil | ⟨c, hc'⟩
+                  · exact Or.inl (hv r _ hnil)
+                  · exact Or.inr ⟨c, hv r _ hc'⟩
+              · exact Or.inr (Or.inl ⟨hv r _ hnil, hres, rfl⟩)
+              · exact Or.inr (Or.inr ⟨⟨c, hv r _ hc'⟩, rfl⟩)
+            · simp only [hy, if_false] at h ⊢
+              exact hv y t h
+    | litCall param arg =>
+      simp only [hop, AState.setVal] at h ⊢
+      by_cases hy : y = param
+      · subst hy
+        simp only [if_true] at h ⊢
+        exact hv arg t h
+      · simp only [hy, if_false] at h ⊢
+        by_cases hyx : y = x
+        · subst hyx
+          simp only [if_true] at h ⊢
+          exact hv arg t h
+        · simp only [hyx, if_false] at h ⊢
+          exact hv y t h
+    | root known =>
+      cases known with
+      | false =>
+        simp only [hop] at h ⊢
+        exact hv y t h
+      | true =>
+        simp only [hop, AState.setVal] at h ⊢
+        by_cases hy : y = x
+        · subst hy
+          simp only [if_true] at h ⊢
+          exact h
+        · simp only [hy, if_false] at h ⊢
+          exact hv y t h
+    | store a' v =>
+      simp only [hop, storeTokens_vals] at h ⊢
+      exact hv y t h
+    | load a' =>
+      simp only [hop, AState.setCtx, AState.setVal] at h ⊢
+      by_cases hy : y = x
+      · subst hy
+        simp only [if_true] at h ⊢
+        rcases loadTokens_cases h with ⟨c, hc', hcell⟩ | ⟨hunk, rfl⟩
+        · exact Or.inl ⟨c, hv a' _ hc', hc c t hcell⟩
+        · refine Or.inr ⟨?_, rfl⟩
+          rcases hunk with hunk | hnil
+          · exact Or.inl (hv a' _ hunk)
+          · exact Or.inr (hv a' _ hnil)
+      · simp only [hy, if_false] at h ⊢
+        exact hv y t h
+    | mkClosure e =>
+      simp only [hop, AState.setVal] at h ⊢
+      by_cases hy : y = x
+      · subst hy
+        simp only [if_true] at h ⊢
+        exact h
+      · simp only [hy, if_false] at h ⊢
+        exact hv y t h
+    | _ =>
+      simp only [hop] at h ⊢
+      exact hv y t h
+
+/-- A transfer's cells from a state whose values and cells are
+below another's, and whose address tokens are exactly the
+other's, are below that state's transfer cells: a strong store
+in the smaller state is a weak store, joining the stored tokens,
+in the larger, and a strong store in the larger is strong in the
+smaller too, since the address holds its one address token
+there. -/
+theorem transfer_cells_subset {p : Prog} {s a : AState} {x : Nat}
+    {c : ACell} {t : Token}
+    (hv : ∀ v u, s.vals v u → a.vals v u)
+    (hc : ∀ c' u, s.cells c' u → a.cells c' u)
+    (haddr : ∀ v c', a.vals v (.addr c') → s.vals v (.addr c'))
+    (hdefs : ∀ v, s.defs v → a.defs v)
+    (h : (transfer p s x).cells c t) :
+    (transfer p a x).cells c t := by
+  unfold transfer at h ⊢
+  cases hop : p.ops[x]? with
+  | none =>
+    simp only [hop] at h ⊢
+    exact hc c t h
+  | some op =>
+    cases op with
+    | unknown =>
+      simp only [hop, AState.setCtx, AState.setVal] at h ⊢
+      rcases havoc_cells_cases h with h | ⟨⟨c', hreach, hcover⟩, rfl⟩
+      · exact Or.inl (hc c t h)
+      · exact Or.inr ⟨⟨c', ReachTok_subset hv hc hdefs hreach, hcover⟩, rfl⟩
+    | call ei recv fresh =>
+      cases hcat : catalog[ei]? with
+      | none =>
+        simp only [hop, hcat, AState.setVal] at h ⊢
+        rcases havoc_cells_cases h with h | ⟨⟨c', hreach, hcover⟩, rfl⟩
+        · exact Or.inl (hc c t h)
+        · exact Or.inr ⟨⟨c', ReachTok_subset hv hc hdefs hreach, hcover⟩, rfl⟩
+      | some e =>
+        simp only [hop, hcat] at h ⊢
+        unfold callTransfer at h ⊢
+        cases recv with
+        | none =>
+          cases he : e.recv with
+          | none =>
+            by_cases hmk : makesObject e = true <;>
+              simp only [he, hmk, if_true, Bool.false_eq_true, if_false,
+                AState.setVal, AState.joinProv] at h ⊢
+            · exact hc c t h
+            · by_cases hres : e.result = .none <;>
+                simp only [hres, if_true, if_false, AState.setVal] at h ⊢
+              · exact hc c t h
+              · exact hc c t h
+          | _ =>
+            simp only [he, AState.setVal] at h ⊢
+            rcases havoc_cells_cases h with h |
+              ⟨⟨c', hreach, hcover⟩, rfl⟩
+            · exact Or.inl (hc c t h)
+            · exact Or.inr ⟨⟨c', ReachTok_subset hv hc hdefs hreach, hcover⟩,
+                rfl⟩
+        | some r =>
+          cases heff : e.effect with
+          | setsSlot b =>
+            cases b <;> simp only [heff, AState.setVal,
+              AState.joinProv] at h ⊢
+            all_goals exact hc c t h
+          | _ =>
+            simp only [heff, AState.setVal, AState.joinProv] at h ⊢
+            first
+              | exact hc c t h
+              | (by_cases hres : e.result = .none <;>
+                  simp only [hres, if_true, if_false] at h ⊢
+                 · exact hc c t h
+                 · exact hc c t h)
+    | root known =>
+      cases known with
+      | true =>
+        simp only [hop, AState.setVal] at h ⊢
+        rcases h with h | ⟨hc', rfl⟩
+        · exact Or.inl (hc c t h)
+        · exact Or.inr ⟨hc', rfl⟩
+      | false =>
+        simp only [hop] at h ⊢
+        exact hc c t h
+    | store a' v =>
+      simp only [hop] at h ⊢
+      unfold storeTokens at h ⊢
+      cases hstrong : strongStore p a' with
+      | none =>
+        simp only [hstrong] at h ⊢
+        rcases h with h | ⟨c', hc', hcover, hvt⟩ | ⟨hunk, hvt⟩
+        · exact Or.inl (hc c t h)
+        · exact Or.inr (Or.inl ⟨c', hv a' _ hc', hcover, hv v t hvt⟩)
+        · refine Or.inr (Or.inr ⟨?_, hv v t hvt⟩)
+          rcases hunk with hunk | hnil
+          · exact Or.inl (hv a' _ hunk)
+          · exact Or.inr (hv a' _ hnil)
+      | some c' =>
+        simp only [hstrong] at h ⊢
+        by_cases hs : c = c' ∧ ∀ u, s.vals a' u ↔ u = .addr c'
+        · rw [if_pos hs] at h
+          by_cases ha : c = c' ∧ ∀ u, a.vals a' u ↔ u = .addr c'
+          · rw [if_pos ha]
+            exact hv v t h
+          · rw [if_neg ha]
+            refine Or.inr (Or.inl ⟨c', ?_, ?_, hv v t h⟩)
+            · exact hv a' _ ((hs.2 _).mpr rfl)
+            · obtain ⟨rfl, -⟩ := hs
+              exact cellCover_self p c
+        · rw [if_neg hs] at h
+          by_cases ha : c = c' ∧ ∀ u, a.vals a' u ↔ u = .addr c'
+          · exfalso
+            apply hs
+            refine ⟨ha.1, fun u => ⟨fun hu => (ha.2 u).mp (hv a' u hu),
+              fun hu => ?_⟩⟩
+            subst hu
+            exact haddr a' c' ((ha.2 _).mpr rfl)
+          · rw [if_neg ha]
+            rcases h with h | ⟨c'', hc'', hcover, hvt⟩ | ⟨hunk, hvt⟩
+            · exact Or.inl (hc c t h)
+            · exact Or.inr (Or.inl ⟨c'', hv a' _ hc'', hcover,
+                hv v t hvt⟩)
+            · refine Or.inr (Or.inr ⟨?_, hv v t hvt⟩)
+              rcases hunk with hunk | hnil
+              · exact Or.inl (hv a' _ hunk)
+              · exact Or.inr (hv a' _ hnil)
+    | _ =>
+      simp only [hop, AState.setCtx, AState.setVal] at h ⊢
+      exact hc c t h
+
+
+theorem joinList_vals_subset {X Y : Point → AState} {pts : List Point}
+    {y : Nat} {t : Token}
+    (hsub : ∀ pt v u, (X pt).vals v u → (Y pt).vals v u)
+    (h : (AState.joinList (pts.map X)).vals y t) :
+    (AState.joinList (pts.map Y)).vals y t := by
+  obtain ⟨s, hs, hst⟩ := joinList_vals_mem h
+  obtain ⟨pt, hpt, rfl⟩ := List.mem_map.mp hs
+  exact AState.le_joinList_of_mem (List.mem_map.mpr ⟨pt, hpt, rfl⟩)
+    |>.1 y t (hsub pt y t hst)
+
+theorem joinList_cells_subset {X Y : Point → AState} {pts : List Point}
+    {c : ACell} {t : Token}
+    (hsub : ∀ pt c' u, (X pt).cells c' u → (Y pt).cells c' u)
+    (h : (AState.joinList (pts.map X)).cells c t) :
+    (AState.joinList (pts.map Y)).cells c t := by
+  obtain ⟨s, hs, hst⟩ := joinList_cells_mem h
+  obtain ⟨pt, hpt, rfl⟩ := List.mem_map.mp hs
+  exact AState.le_joinList_of_mem (List.mem_map.mpr ⟨pt, hpt, rfl⟩)
+    |>.2.1 c t (hsub pt c t hst)
+
+theorem joinList_defs_subset {X Y : Point → AState} {pts : List Point}
+    {y : Nat}
+    (hsub : ∀ pt v, (X pt).defs v → (Y pt).defs v)
+    (h : (AState.joinList (pts.map X)).defs y) :
+    (AState.joinList (pts.map Y)).defs y := by
+  obtain ⟨s, hs, hst⟩ := joinList_defs_mem h
+  obtain ⟨pt, hpt, rfl⟩ := List.mem_map.mp hs
+  exact AState.le_joinList_of_mem (List.mem_map.mpr ⟨pt, hpt, rfl⟩)
+    |>.2.2.2.2 y (hsub pt y hst)
+
+theorem exitsJoin_vals_subset {p : Prog} {X Y : Point → AState}
+    {bs : List Nat} {y : Nat} {t : Token}
+    (hsub : ∀ pt v u, (X pt).vals v u → (Y pt).vals v u)
+    (h : (exitsJoin p X bs).vals y t) :
+    (exitsJoin p Y bs).vals y t := by
+  obtain ⟨b, hb, hbt⟩ := exitsJoin_vals_mem h
+  exact AState.le_joinList_of_mem (List.mem_map.mpr ⟨b, hb, rfl⟩)
+    |>.1 y t (hsub (exitPoint p b) y t hbt)
+
+theorem exitsJoin_cells_subset {p : Prog} {X Y : Point → AState}
+    {bs : List Nat} {c : ACell} {t : Token}
+    (hsub : ∀ pt c' u, (X pt).cells c' u → (Y pt).cells c' u)
+    (h : (exitsJoin p X bs).cells c t) :
+    (exitsJoin p Y bs).cells c t := by
+  obtain ⟨b, hb, hbt⟩ := exitsJoin_cells_mem h
+  exact AState.le_joinList_of_mem (List.mem_map.mpr ⟨b, hb, rfl⟩)
+    |>.2.1 c t (hsub (exitPoint p b) c t hbt)
+
+theorem exitsJoin_defs_subset {p : Prog} {X Y : Point → AState}
+    {bs : List Nat} {y : Nat}
+    (hsub : ∀ pt v, (X pt).defs v → (Y pt).defs v)
+    (h : (exitsJoin p X bs).defs y) :
+    (exitsJoin p Y bs).defs y := by
+  unfold exitsJoin at h ⊢
+  obtain ⟨s, hs, hst⟩ := joinList_defs_mem h
+  obtain ⟨b, hb, rfl⟩ := List.mem_map.mp hs
+  exact AState.le_joinList_of_mem (List.mem_map.mpr ⟨b, hb, rfl⟩)
+    |>.2.2.2.2 y (hsub (exitPoint p b) y hst)
+
+theorem closureEntryState_vals_subset {p : Prog} {X Y : Point → AState}
+    {e y : Nat} {t : Token}
+    (hsub : ∀ pt v u, (X pt).vals v u → (Y pt).vals v u)
+    (h : (closureEntryState p X e).vals y t) :
+    (closureEntryState p Y e).vals y t := by
+  unfold closureEntryState at h ⊢
+  simp only [AState.join] at h ⊢
+  rcases h with (h | h) | h
+  · exact Or.inl (Or.inl (joinList_vals_subset hsub h))
+  · by_cases hempty : (pointsOf p fun op => op == .deferFn e).isEmpty
+    · simp only [hempty, if_true, AState.bot] at h
+    · simp only [hempty, Bool.false_eq_true, if_false, AState.join] at h ⊢
+      rcases h with h | h
+      · exact Or.inl (Or.inr (Or.inl (exitsJoin_vals_subset hsub h)))
+      · exact Or.inl (Or.inr (Or.inr (exitsJoin_vals_subset hsub h)))
+  · by_cases hesc : p.escaping e
+    · simp only [hesc, if_true] at h ⊢
+      exact Or.inr (joinList_vals_subset hsub h)
+    · simp only [hesc, Bool.false_eq_true, if_false, AState.bot] at h
+
+theorem closureEntryState_cells_subset {p : Prog} {X Y : Point → AState}
+    {e : Nat} {c : ACell} {t : Token}
+    (hsub : ∀ pt c' u, (X pt).cells c' u → (Y pt).cells c' u)
+    (h : (closureEntryState p X e).cells c t) :
+    (closureEntryState p Y e).cells c t := by
+  unfold closureEntryState at h ⊢
+  simp only [AState.join] at h ⊢
+  rcases h with (h | h) | h
+  · exact Or.inl (Or.inl (joinList_cells_subset hsub h))
+  · by_cases hempty : (pointsOf p fun op => op == .deferFn e).isEmpty
+    · simp only [hempty, if_true, AState.bot] at h
+    · simp only [hempty, Bool.false_eq_true, if_false, AState.join] at h ⊢
+      rcases h with h | h
+      · exact Or.inl (Or.inr (Or.inl (exitsJoin_cells_subset hsub h)))
+      · exact Or.inl (Or.inr (Or.inr (exitsJoin_cells_subset hsub h)))
+  · by_cases hesc : p.escaping e
+    · simp only [hesc, if_true] at h ⊢
+      exact Or.inr (joinList_cells_subset hsub h)
+    · simp only [hesc, Bool.false_eq_true, if_false, AState.bot] at h
+
+theorem closureEntryState_defs_subset {p : Prog} {X Y : Point → AState}
+    {e y : Nat}
+    (hsub : ∀ pt v, (X pt).defs v → (Y pt).defs v)
+    (h : (closureEntryState p X e).defs y) :
+    (closureEntryState p Y e).defs y := by
+  unfold closureEntryState at h ⊢
+  simp only [AState.join] at h ⊢
+  rcases h with (h | h) | h
+  · exact Or.inl (Or.inl (joinList_defs_subset hsub h))
+  · by_cases hempty : (pointsOf p fun op => op == .deferFn e).isEmpty
+    · simp only [hempty, if_true, AState.bot] at h
+    · simp only [hempty, Bool.false_eq_true, if_false, AState.join] at h ⊢
+      rcases h with h | h
+      · exact Or.inl (Or.inr (Or.inl (exitsJoin_defs_subset hsub h)))
+      · exact Or.inl (Or.inr (Or.inr (exitsJoin_defs_subset hsub h)))
+  · by_cases hesc : p.escaping e
+    · simp only [hesc, if_true] at h ⊢
+      exact Or.inr (joinList_defs_subset hsub h)
+    · simp only [hesc, Bool.false_eq_true, if_false, AState.bot] at h
+
+theorem escapingWrites_vals_subset {p : Prog} {X Y : Point → AState}
+    {y : Nat} {t : Token}
+    (hsub : ∀ pt v u, (X pt).vals v u → (Y pt).vals v u)
+    (h : (escapingWrites p X).vals y t) :
+    (escapingWrites p Y).vals y t := by
+  unfold escapingWrites at h ⊢
+  exact exitsJoin_vals_subset hsub h
+
+theorem escapingWrites_cells_subset {p : Prog} {X Y : Point → AState}
+    {c : ACell} {t : Token}
+    (hsub : ∀ pt c' u, (X pt).cells c' u → (Y pt).cells c' u)
+    (h : (escapingWrites p X).cells c t) :
+    (escapingWrites p Y).cells c t := by
+  unfold escapingWrites at h ⊢
+  exact exitsJoin_cells_subset hsub h
+
+theorem escapingWrites_defs_subset {p : Prog} {X Y : Point → AState}
+    {y : Nat}
+    (hsub : ∀ pt v, (X pt).defs v → (Y pt).defs v)
+    (h : (escapingWrites p X).defs y) :
+    (escapingWrites p Y).defs y := by
+  unfold escapingWrites at h ⊢
+  exact exitsJoin_defs_subset hsub h
+
+theorem enterBlock_vals_subset {p : Prog} {q b y : Nat}
+    {s a : AState} {t : Token}
+    (hv : ∀ v u, s.vals v u → a.vals v u)
+    (h : (enterBlock p q b s).vals y t) :
+    (enterBlock p q b a).vals y t := by
+  unfold enterBlock at h ⊢
+  cases hb : p.blocks[b]? with
+  | none => simp only [hb, AState.bot] at h
+  | some blk =>
+    simp only [hb] at h ⊢
+    by_cases hy : y ∈ blk.phis
+    · simp only [hy, if_true] at h ⊢
+      cases hop : p.ops[y]? with
+      | none => simp only [hop] at h
+      | some op =>
+        cases op with
+        | phi edges =>
+          simp only [hop] at h ⊢
+          cases hedges : edges[blk.preds.idxOf q]? with
+          | none => simp only [hedges] at h
+          | some c =>
+            simp only [hedges] at h ⊢
+            exact hv c t h
+        | _ => simp only [hop] at h
+    · simp only [hy, if_false] at h ⊢
+      exact hv y t h
+
+theorem enterBlock_cells_subset {p : Prog} {q b : Nat}
+    {s a : AState} {c : ACell} {t : Token}
+    (hc : ∀ c' u, s.cells c' u → a.cells c' u)
+    (h : (enterBlock p q b s).cells c t) :
+    (enterBlock p q b a).cells c t := by
+  unfold enterBlock at h ⊢
+  cases hb : p.blocks[b]? with
+  | none => simp only [hb, AState.bot] at h
+  | some blk =>
+    simp only [hb] at h ⊢
+    exact hc c t h
+
+theorem enterBlock_defs_subset {p : Prog} {q b y : Nat}
+    {s a : AState}
+    (hdefs : ∀ v, s.defs v → a.defs v)
+    (h : (enterBlock p q b s).defs y) :
+    (enterBlock p q b a).defs y := by
+  unfold enterBlock at h ⊢
+  cases hb : p.blocks[b]? with
+  | none => simp only [hb, AState.bot] at h
+  | some blk =>
+    simp only [hb] at h ⊢
+    by_cases hy : y ∈ blk.phis
+    · simp only [hy, if_true] at h ⊢
+      cases hop : p.ops[y]? with
+      | none => simp only [hop] at h
+      | some op =>
+        cases op with
+        | phi edges =>
+          simp only [hop] at h ⊢
+          cases hedges : edges[blk.preds.idxOf q]? with
+          | none => simp only [hedges] at h
+          | some c =>
+            simp only [hedges] at h ⊢
+            exact hdefs c h
+        | _ => simp only [hop] at h
+    · simp only [hy, if_false] at h ⊢
+      exact hdefs y h
+
+
+end Abstract
