@@ -2434,6 +2434,449 @@ theorem le_joinList_allPoints {p : Prog} {b i : Nat}
     (List.mem_map.mpr ⟨(b, i), mem_allPoints hb hi, rfl⟩)
 
 
+/-! ## Helpers for preservation -/
+
+theorem SilentExcept.subset {a : AState} {T T' : AVal} {aobj : AObj}
+    (h : SilentExcept a T aobj) (hsub : ∀ t, T' t → T t) :
+    SilentExcept a T' aobj :=
+  fun t ht => h t (hsub t ht)
+
+theorem SilentCapable.subset {a : AState} {T T' : AVal}
+    (h : SilentCapable a T) (hsub : ∀ t, T' t → T t) :
+    SilentCapable a T' :=
+  fun t ht => h t (hsub t ht)
+
+theorem AddressOnly.subset {T T' : AVal} (h : AddressOnly T)
+    (hsub : ∀ t, T' t → T t) : AddressOnly T' :=
+  fun t ht => h t (hsub t ht)
+
+/-- A silent object token in a larger provenance state was silent
+in a smaller nonempty one. -/
+theorem tokenSilent_of_le {a a' : AState} {o : AObj}
+    (hle : ∀ q, a.prov o q → a'.prov o q)
+    (hne : ∃ q, a.prov o q) (h : TokenSilent a' (.obj o)) :
+    TokenSilent a (.obj o) := by
+  rcases h with hmust | hdis
+  · refine Or.inl ⟨?_, fun hq => hmust.2.1 (hle _ hq),
+      fun hq => hmust.2.2.1 (hle _ hq),
+      fun hq => hmust.2.2.2.1 (hle _ hq),
+      fun hq => hmust.2.2.2.2 (hle _ hq)⟩
+    obtain ⟨q, hq⟩ := hne
+    have hq' := hle q hq
+    cases q with
+    | none => exact absurd hq' hmust.2.1
+    | event => exact Or.inl hq
+    | context => exact Or.inr (Or.inl hq)
+    | stored => exact Or.inr (Or.inr hq)
+    | fresh => exact absurd hq' hmust.2.2.1
+    | disabled => exact absurd hq' hmust.2.2.2.1
+    | unknown => exact absurd hq' hmust.2.2.2.2
+  · refine Or.inr ⟨?_, fun hq => hdis.2.1 (hle _ hq),
+      fun hq => hdis.2.2.1 (hle _ hq),
+      fun hq => hdis.2.2.2.1 (hle _ hq),
+      fun hq => hdis.2.2.2.2.1 (hle _ hq),
+      fun hq => hdis.2.2.2.2.2.1 (hle _ hq),
+      fun hq => hdis.2.2.2.2.2.2 (hle _ hq)⟩
+    obtain ⟨q, hq⟩ := hne
+    have hq' := hle q hq
+    cases q with
+    | none => exact absurd hq' hdis.2.1
+    | event => exact absurd hq' hdis.2.2.1
+    | context => exact absurd hq' hdis.2.2.2.1
+    | stored => exact absurd hq' hdis.2.2.2.2.1
+    | fresh => exact absurd hq' hdis.2.2.2.2.2.1
+    | disabled => exact hq
+    | unknown => exact absurd hq' hdis.2.2.2.2.2.2
+
+/-- A holder in a smaller abstract state is a holder in a larger
+one, with at least its tokens. -/
+theorem Holder.mono_state {p : Prog} {R : Nat → AObj → Prop}
+    {s : CState} {a a' : AState} (hle : a.le a') {w : CVal} {T : AVal}
+    (h : Holder p R s a w T) :
+    ∃ T', Holder p R s a' w T' ∧ ∀ t, T t → T' t := by
+  cases h with
+  | env hdefs hok => exact ⟨a'.vals _, .env hdefs hok, fun t ht => hle.1 _ t ht⟩
+  | cell hR hpath hcell hload =>
+    exact ⟨a'.cells _, .cell hR hpath hcell hload,
+      fun t ht => hle.2.1 _ t ht⟩
+  | frame hf hdefs hok =>
+    exact ⟨_, .frame hf hdefs hok, fun t ht => ht⟩
+  | defer hd hdefs hroot =>
+    exact ⟨_, .defer hd hdefs hroot, fun t ht => ht⟩
+  | snap hdefs hm henv hdefs' hroot =>
+    exact ⟨_, .snap hdefs hm henv hdefs' hroot, fun t ht => ht⟩
+
+theorem PathCorr.length_eq {iv : Nat → Nat} {path : List CSel}
+    {path' : List Sel} (h : PathCorr iv path path') :
+    path.length = path'.length := by
+  induction h <;> simp_all
+
+theorem PathCorr.append_fld {iv : Nat → Nat} {path : List CSel}
+    {path' : List Sel} {k : Nat} (h : PathCorr iv path path') :
+    PathCorr iv (path ++ [.f k]) (path' ++ [.fld k]) := by
+  induction h with
+  | nil => exact .fld .nil
+  | fld _ ih => exact .fld ih
+  | elemConst _ ih => exact .elemConst ih
+  | elemOnce _ ih => exact .elemOnce ih
+  | elemMany _ ih => exact .elemMany ih
+
+theorem PathCorr.append_elem {iv : Nat → Nat} {path : List CSel}
+    {path' : List Sel} {ix : Ix} {k : Nat}
+    (h : PathCorr iv path path')
+    (hk : ix = .const k ∨ (∃ j, ix = .once j ∧ k = iv j) ∨ ix = .many) :
+    PathCorr iv (path ++ [.e k]) (path' ++ [.elem ix]) := by
+  induction h with
+  | nil =>
+    rcases hk with rfl | ⟨j, rfl, rfl⟩ | rfl
+    · exact .elemConst .nil
+    · exact .elemOnce .nil
+    · exact .elemMany .nil
+  | fld _ ih => exact .fld ih
+  | elemConst _ ih => exact .elemConst ih
+  | elemOnce _ ih => exact .elemOnce ih
+  | elemMany _ ih => exact .elemMany ih
+
+/-- An exact abstract path names one concrete path. -/
+theorem PathCorr.exact_unique {iv : Nat → Nat} {path path₁ : List CSel}
+    {path' : List Sel} (h : PathCorr iv path path')
+    (h₁ : PathCorr iv path₁ path') (hexact : exactPath path' = true) :
+    path = path₁ := by
+  induction h generalizing path₁ with
+  | nil => cases h₁; rfl
+  | fld h ih =>
+    cases h₁ with
+    | fld h₁ =>
+      have := ih h₁ (by simpa [exactPath] using hexact)
+      simp [this]
+  | elemConst h ih =>
+    cases h₁ with
+    | elemConst h₁ =>
+      have := ih h₁ (by simpa [exactPath] using hexact)
+      simp [this]
+  | elemOnce h ih =>
+    cases h₁ with
+    | elemOnce h₁ =>
+      have := ih h₁ (by simpa [exactPath] using hexact)
+      simp [this]
+  | elemMany h ih =>
+    simp [exactPath] at hexact
+
+/-- The place of an address, and its root's form. -/
+theorem place_root_op {p : Prog} {a r : Nat} {path : List Sel}
+    (h : p.place a = some ⟨r, path⟩) :
+    ∃ known, p.ops[r]? = some (.root known) := by
+  have key : ∀ (f a r : Nat) (path : List Sel),
+      p.placeOf f a = some ⟨r, path⟩ →
+      ∃ known, p.ops[r]? = some (.root known) := by
+    intro f
+    induction f with
+    | zero => intro a r path h; simp [Prog.placeOf] at h
+    | succ f ih =>
+      intro a r path h
+      unfold Prog.placeOf at h
+      cases hop : p.ops[a]? with
+      | none => simp [hop] at h
+      | some op =>
+        cases op with
+        | root known =>
+          simp only [hop, Option.some.injEq] at h
+          obtain ⟨rfl, -⟩ := h
+          exact ⟨known, hop⟩
+        | fieldAddr b k =>
+          simp only [hop, Option.map_eq_some_iff] at h
+          obtain ⟨⟨r', path'⟩, hb, hEq⟩ := h
+          have hr : r' = r := congrArg Place.root hEq
+          rw [← hr]
+          exact ih b r' path' hb
+        | indexAddr b ix =>
+          simp only [hop, Option.map_eq_some_iff] at h
+          obtain ⟨⟨r', path'⟩, hb, hEq⟩ := h
+          have hr : r' = r := congrArg Place.root hEq
+          rw [← hr]
+          exact ih b r' path' hb
+        | _ => simp [hop] at h
+  exact key p.ops.length a r path h
+
+theorem placeOf_mono {p : Prog} : ∀ {f f' a : Nat} {place : Place},
+    f ≤ f' → p.placeOf f a = some place → p.placeOf f' a = some place := by
+  intro f
+  induction f with
+  | zero => intro f' a place _ h; simp [Prog.placeOf] at h
+  | succ f ih =>
+    intro f' a place hle h
+    cases f' with
+    | zero => omega
+    | succ f' =>
+      rw [Prog.placeOf] at h ⊢
+      cases hop : p.ops[a]? with
+      | none => simp [hop] at h
+      | some op =>
+        cases op with
+        | root known => simp only [hop] at h ⊢; exact h
+        | fieldAddr b k =>
+          simp only [hop, Option.map_eq_some_iff] at h ⊢
+          obtain ⟨place', hb, hEq⟩ := h
+          exact ⟨place', ih (by omega) hb, hEq⟩
+        | indexAddr b ix =>
+          simp only [hop, Option.map_eq_some_iff] at h ⊢
+          obtain ⟨place', hb, hEq⟩ := h
+          exact ⟨place', ih (by omega) hb, hEq⟩
+        | _ => simp [hop] at h
+
+/-- What an address evaluation names, where the address names a
+place, as a store or load address of a well-formed program does:
+the place's root holding the instance, and the concrete path. -/
+theorem EvalAddr.place_of_place {p : Prog} {s : CState} {a : Nat}
+    {c : CCell} {r : Nat} {path : List Sel} (h : EvalAddr p s a c)
+    (hplace : p.place a = some ⟨r, path⟩) :
+    ∃ known, p.ops[r]? = some (.root known) ∧ s.defs r ∧
+      s.env r = .addr c.1 [] ∧ PathCorr s.iv c.2 path := by
+  induction h generalizing r path with
+  | root hroot hdefs henv =>
+    rename_i r₀ inst
+    have hr : r₀ = r ∧ path = [] := by
+      unfold Prog.place at hplace
+      cases hlen : p.ops.length with
+      | zero => rw [hlen, Prog.placeOf] at hplace; simp at hplace
+      | succ f =>
+        rw [hlen, Prog.placeOf] at hplace
+        rcases hroot with h | h <;> rw [h] at hplace
+        · cases Option.some.inj hplace
+          exact ⟨rfl, rfl⟩
+        · cases Option.some.inj hplace
+          exact ⟨rfl, rfl⟩
+    obtain ⟨rfl, rfl⟩ := hr
+    rcases hroot with h | h
+    · exact ⟨true, h, hdefs, henv, .nil⟩
+    · exact ⟨false, h, hdefs, henv, .nil⟩
+  | fieldAddr hop _ ih =>
+    rename_i b k inst path₀ heval
+    have hplace' : ∃ path', p.place b = some ⟨r, path'⟩ ∧
+        path = path' ++ [.fld k] := by
+      unfold Prog.place at hplace
+      cases hlen : p.ops.length with
+      | zero => rw [hlen, Prog.placeOf] at hplace; simp at hplace
+      | succ f =>
+        rw [hlen, Prog.placeOf] at hplace
+        simp only [hop, Option.map_eq_some_iff] at hplace
+        obtain ⟨⟨r', path'⟩, hb, hEq⟩ := hplace
+        have hr : r' = r := congrArg Place.root hEq
+        have hpath : path = path' ++ [.fld k] :=
+          (congrArg Place.path hEq).symm
+        refine ⟨path', ?_, hpath⟩
+        unfold Prog.place
+        rw [hlen]
+        exact placeOf_mono (by omega) (hr ▸ hb)
+    obtain ⟨path', hb, rfl⟩ := hplace'
+    obtain ⟨known, hroot, hdefs, henv, hcorr⟩ := ih hb
+    exact ⟨known, hroot, hdefs, henv, hcorr.append_fld⟩
+  | indexConst hop _ ih =>
+    rename_i b k inst path₀ heval
+    have hplace' : ∃ path', p.place b = some ⟨r, path'⟩ ∧
+        path = path' ++ [.elem (.const k)] := by
+      unfold Prog.place at hplace
+      cases hlen : p.ops.length with
+      | zero => rw [hlen, Prog.placeOf] at hplace; simp at hplace
+      | succ f =>
+        rw [hlen, Prog.placeOf] at hplace
+        simp only [hop, Option.map_eq_some_iff] at hplace
+        obtain ⟨⟨r', path'⟩, hb, hEq⟩ := hplace
+        have hr : r' = r := congrArg Place.root hEq
+        have hpath : path = path' ++ [.elem (.const k)] :=
+          (congrArg Place.path hEq).symm
+        refine ⟨path', ?_, hpath⟩
+        unfold Prog.place
+        rw [hlen]
+        exact placeOf_mono (by omega) (hr ▸ hb)
+    obtain ⟨path', hb, rfl⟩ := hplace'
+    obtain ⟨known, hroot, hdefs, henv, hcorr⟩ := ih hb
+    exact ⟨known, hroot, hdefs, henv,
+      hcorr.append_elem (Or.inl rfl)⟩
+  | indexOnce hop _ ih =>
+    rename_i b j inst path₀ heval
+    have hplace' : ∃ path', p.place b = some ⟨r, path'⟩ ∧
+        path = path' ++ [.elem (.once j)] := by
+      unfold Prog.place at hplace
+      cases hlen : p.ops.length with
+      | zero => rw [hlen, Prog.placeOf] at hplace; simp at hplace
+      | succ f =>
+        rw [hlen, Prog.placeOf] at hplace
+        simp only [hop, Option.map_eq_some_iff] at hplace
+        obtain ⟨⟨r', path'⟩, hb, hEq⟩ := hplace
+        have hr : r' = r := congrArg Place.root hEq
+        have hpath : path = path' ++ [.elem (.once j)] :=
+          (congrArg Place.path hEq).symm
+        refine ⟨path', ?_, hpath⟩
+        unfold Prog.place
+        rw [hlen]
+        exact placeOf_mono (by omega) (hr ▸ hb)
+    obtain ⟨path', hb, rfl⟩ := hplace'
+    obtain ⟨known, hroot, hdefs, henv, hcorr⟩ := ih hb
+    exact ⟨known, hroot, hdefs, henv,
+      hcorr.append_elem (Or.inr (Or.inl ⟨j, rfl, rfl⟩))⟩
+  | indexMany hop _ ih =>
+    rename_i b k inst path₀ heval
+    have hplace' : ∃ path', p.place b = some ⟨r, path'⟩ ∧
+        path = path' ++ [.elem .many] := by
+      unfold Prog.place at hplace
+      cases hlen : p.ops.length with
+      | zero => rw [hlen, Prog.placeOf] at hplace; simp at hplace
+      | succ f =>
+        rw [hlen, Prog.placeOf] at hplace
+        simp only [hop, Option.map_eq_some_iff] at hplace
+        obtain ⟨⟨r', path'⟩, hb, hEq⟩ := hplace
+        have hr : r' = r := congrArg Place.root hEq
+        have hpath : path = path' ++ [.elem .many] :=
+          (congrArg Place.path hEq).symm
+        refine ⟨path', ?_, hpath⟩
+        unfold Prog.place
+        rw [hlen]
+        exact placeOf_mono (by omega) (hr ▸ hb)
+    obtain ⟨path', hb, rfl⟩ := hplace'
+    obtain ⟨known, hroot, hdefs, henv, hcorr⟩ := ih hb
+    exact ⟨known, hroot, hdefs, henv,
+      hcorr.append_elem (Or.inr (Or.inr rfl))⟩
+
+theorem mayAlias_symm {p : Prog} {o o' : AObj}
+    (h : mayAlias p o o' = true) : mayAlias p o' o = true := by
+  unfold mayAlias at h ⊢
+  simp only [Bool.and_eq_true, Bool.or_eq_true, bne_iff_ne, beq_iff_eq] at h ⊢
+  refine ⟨⟨fun hEq => h.1.1 hEq.symm, h.1.2.symm⟩, ?_⟩
+  rcases h.2 with h | h
+  · exact Or.inr h
+  · exact Or.inl h
+
+theorem PathCorr.cons_inv {iv : Nat → Nat} {sel : CSel}
+    {path : List CSel} {sel' : Sel} {path' : List Sel}
+    (h : PathCorr iv (sel :: path) (sel' :: path')) :
+    PathCorr iv path path' ∧ Sel.cover sel' sel' ≠ .none := by
+  cases h with
+  | fld h => exact ⟨h, by simp [Sel.cover, Sel.coverWith]⟩
+  | elemConst h =>
+    exact ⟨h, by simp [Sel.cover, Sel.coverWith, Ix.cover]⟩
+  | elemOnce h =>
+    exact ⟨h, by simp [Sel.cover, Sel.coverWith, Ix.cover]⟩
+  | elemMany h =>
+    exact ⟨h, by simp [Sel.cover, Sel.coverWith, Ix.cover]⟩
+
+theorem PathCorr.head_cases {iv : Nat → Nat} {sel : CSel}
+    {path : List CSel} {sel' : Sel} {path' : List Sel}
+    (h : PathCorr iv (sel :: path) (sel' :: path')) :
+    (∃ k, sel = .f k ∧ sel' = .fld k) ∨
+    (∃ k, sel = .e k ∧ sel' = .elem (.const k)) ∨
+    (∃ j, sel = .e (iv j) ∧ sel' = .elem (.once j)) ∨
+    (∃ k, sel = .e k ∧ sel' = .elem .many) := by
+  cases h with
+  | fld _ => exact Or.inl ⟨_, rfl, rfl⟩
+  | elemConst _ => exact Or.inr (Or.inl ⟨_, rfl, rfl⟩)
+  | elemOnce _ => exact Or.inr (Or.inr (Or.inl ⟨_, rfl, rfl⟩))
+  | elemMany _ => exact Or.inr (Or.inr (Or.inr ⟨_, rfl, rfl⟩))
+
+theorem PathCorr.head_cover_ne_none {iv : Nat → Nat} {sel : CSel}
+    {path : List CSel} {sel₁ sel₂ : Sel} {path₁ path₂ : List Sel}
+    (h₁ : PathCorr iv (sel :: path) (sel₁ :: path₁))
+    (h₂ : PathCorr iv (sel :: path) (sel₂ :: path₂)) :
+    Sel.cover sel₁ sel₂ ≠ .none := by
+  rcases h₁.head_cases with
+    ⟨k, hsel, rfl⟩ | ⟨k, hsel, rfl⟩ | ⟨j, hsel, rfl⟩ | ⟨k, hsel, rfl⟩ <;>
+  rcases h₂.head_cases with
+    ⟨k', hsel', rfl⟩ | ⟨k', hsel', rfl⟩ | ⟨j', hsel', rfl⟩ |
+    ⟨k', hsel', rfl⟩
+  · have : k = k' := by
+      have h := hsel.symm.trans hsel'
+      cases h
+      rfl
+    subst this
+    simp [Sel.cover, Sel.coverWith]
+  · rw [hsel] at hsel'; cases hsel'
+  · rw [hsel] at hsel'; cases hsel'
+  · rw [hsel] at hsel'; cases hsel'
+  · rw [hsel] at hsel'; cases hsel'
+  · have : k = k' := by
+      have h := hsel.symm.trans hsel'
+      cases h
+      rfl
+    subst this
+    simp [Sel.cover, Sel.coverWith, Ix.cover]
+  · simp [Sel.cover, Sel.coverWith, Ix.cover]
+  · simp [Sel.cover, Sel.coverWith, Ix.cover]
+  · rw [hsel] at hsel'; cases hsel'
+  · simp [Sel.cover, Sel.coverWith, Ix.cover]
+  · simp only [Sel.cover, Sel.coverWith, Ix.cover]
+    split <;> simp
+  · simp [Sel.cover, Sel.coverWith, Ix.cover]
+  · rw [hsel] at hsel'; cases hsel'
+  · simp [Sel.cover, Sel.coverWith, Ix.cover]
+  · simp [Sel.cover, Sel.coverWith, Ix.cover]
+  · simp [Sel.cover, Sel.coverWith, Ix.cover]
+
+/-- A store to a cell covers a cell of a may-alias object at a
+corresponding path, and its own cell. -/
+theorem cellCover_of_pathCorr {p : Prog} {iv : Nat → Nat}
+    {c q : ACell} {path : List CSel}
+    (hc : PathCorr iv path c.path) (hq : PathCorr iv path q.path)
+    (halias : c.obj = q.obj ∨ mayAlias p c.obj q.obj = true) :
+    cellCover p c q ≠ .none := by
+  have hsel : ∀ ab ∈ List.zip c.path q.path,
+      Sel.cover ab.1 ab.2 ≠ .none := by
+    have key : ∀ {path : List CSel} {path₁ path₂ : List Sel},
+        PathCorr iv path path₁ → PathCorr iv path path₂ →
+        ∀ ab ∈ List.zip path₁ path₂, Sel.cover ab.1 ab.2 ≠ .none := by
+      intro path path₁
+      induction path₁ generalizing path with
+      | nil =>
+        intro path₂ h₁ h₂ ab hab
+        simp at hab
+      | cons sel₁ path₁ ih =>
+        intro path₂ h₁ h₂ ab hab
+        cases path with
+        | nil => cases h₁
+        | cons sel path =>
+          cases path₂ with
+          | nil => cases h₂
+          | cons sel₂ path₂ =>
+            obtain ⟨h₁', -⟩ := h₁.cons_inv
+            obtain ⟨h₂', -⟩ := h₂.cons_inv
+            simp only [List.zip_cons_cons, List.mem_cons] at hab
+            rcases hab with rfl | hab
+            · exact h₁.head_cover_ne_none h₂
+            · exact ih h₁' h₂' ab hab
+    exact key hc hq
+  have hfold : ∀ (l : List (Sel × Sel)) (acc : Cover), acc ≠ .none →
+      (∀ ab ∈ l, Sel.cover ab.1 ab.2 ≠ .none) →
+      l.foldl (fun c ab => c.meet (Sel.coverWith Ix.cover ab.1 ab.2))
+        acc ≠ .none := by
+    intro l
+    induction l with
+    | nil => intro acc hacc _; exact hacc
+    | cons ab l ih =>
+      intro acc hacc hl
+      simp only [List.foldl_cons]
+      apply ih
+      · have hab := hl ab (by simp)
+        cases acc <;> cases hsel' : Sel.cover ab.1 ab.2 <;>
+          simp_all [Cover.meet]
+      · intro ab' hab'
+        exact hl ab' (List.mem_cons_of_mem ab hab')
+  have hcover : Place.cover ⟨0, c.path⟩ ⟨0, q.path⟩ ≠ .none := by
+    unfold Place.cover Place.coverWith
+    have hlen : c.path.length = q.path.length := by
+      rw [← hc.length_eq, ← hq.length_eq]
+    simp only [hlen, Nat.lt_irrefl, or_false, if_false]
+    exact hfold _ _ (by simp) hsel
+  unfold cellCover
+  rcases halias with halias | halias
+  · simp only [halias, if_true]
+    exact hcover
+  · have hne : c.obj ≠ q.obj := by
+      intro hEq
+      unfold mayAlias at halias
+      simp [hEq] at halias
+    simp only [hne, if_false, halias, if_true]
+    simp [hcover]
+
+
 end Abstract
 
 end ZerologLintCtx
