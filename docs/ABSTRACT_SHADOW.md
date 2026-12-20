@@ -702,3 +702,179 @@ several times the current analyzer's. Step 6 therefore
 still does not start. What remains, in order: finish the
 proof; bring the wall time down further; and, at the swap,
 rewrite the limitation list for the rows that then remain.
+
+## Re-review round (2026-12-21)
+
+The re-review asked for four things on the Go side: the
+361 abstract-only corpus sites split into true misses of
+the current analyzer and false positives, performance
+addressed by bounding live state, fixture false positives
+reduced starting from Phi of pointers, and the round cap
+made a failure of the fixture and oracle runs plus a Go
+property test of transfer monotonicity. This section is
+that round; step 6 still does not start.
+
+### Corpus abstract-only sites, classified by hand
+
+Every abstract-only site was read with the origin of the
+Logger it logs through traced to its construction or to
+the caller that passed it. Three verdicts:
+
+- **false**: the Logger already carries context — built
+  from `zerolog.Ctx(ctx)`, from a request logger
+  (`hlog.FromRequest`), from `appctx.GetLogger(ctx)`, or
+  passed from a caller that built it one of those ways.
+  The report is wrong.
+- **true**: the Logger carries no context and a request or
+  job ctx is in scope at the caller, so adding `.Ctx(ctx)`
+  (or threading ctx to the helper) is the intended fix.
+  The current analyzer misses it because the helper has
+  no ctx parameter.
+- **no ctx to carry**: the Logger carries no context, but
+  the only ctx reachable is a startup, lifecycle or
+  scheduler ctx — background loops, IRC state machines,
+  QUIC sessions, constructors, config init. The event
+  technically lacks context, but there is no request
+  context to propagate, so for a user this is noise to
+  suppress, not a fix to make.
+
+| module | abstract only | false | true | no ctx to carry |
+|---|---:|---:|---:|---:|
+| autobrr | 161 | 0 | 3 | 158 |
+| cloudflared | 51 | 0 | 3 | 48 |
+| fleet-server | 64 | 64 | 0 | 0 |
+| reva | 59 | 22 | 14 | 23 |
+| topaz | 26 | 9 | 0 | 17 |
+| total | 361 | 95 | 20 | 246 |
+
+fleet-server is all false: the 44 in ctx functions log
+through `zerolog.Ctx(ctx)` derivations, and the 20 in
+helpers receive that same Logger or an `hlog.FromRequest`
+request logger as a parameter (`compareHashAndToken`,
+`configChangedServer`, `initRuntime`, the OpAMP helpers).
+topaz's 9 false are `Runtime` methods logging through
+`Runtime.Logger`, stored in `New` from
+`zerolog.Ctx(ctx).With()...Logger()`; its other 17 log
+through the plain configured application Logger in the
+edge plugin's scheduler and in constructors. reva's 22
+false are HTTP error helpers (`HandleErrorStatus`,
+`HandleWebdavError`, `logProblems`, …) whose `log`
+argument is `appctx.GetLogger(ctx)` at every caller; its
+14 true are the embedded transfer driver, the gateway
+`proxyTo` and a reconciliation job logging through plain
+field Loggers under a job ctx. autobrr's 3 true are the
+indexer clients' `Do`, where `c.logger(ctx)` falls back
+to the static client Logger when ctx carries none — the
+report is correct on that path; the other 158 are IRC,
+feed-job, list-processor and scheduler Loggers.
+cloudflared's 3 true are the proxy stream and request
+error paths; the other 48 are QUIC/session/supervisor
+and config-init Loggers.
+
+The judgment this forces: of the 361 sites the switch
+would add on the corpus, 20 are true misses of the
+current analyzer and 341 are false or noise. The
+interprocedural reach is real but small; the dominant
+terms are stored provenance the analysis contaminates
+(95) and background Loggers with no ctx to carry (246).
+A default switch on this evidence hurts. What would
+change the balance is reporting scope, not precision
+alone: for example reporting a helper terminator only
+when a ctx actually flows to the call, or treating a
+Logger parameter whose every caller passes a ctx-derived
+Logger as carrying context. Neither is implemented here;
+both are step-6 decisions, not this round's.
+
+### Fixture false positives: 130 to 113
+
+The Phi-of-pointers group was one bug. A place has two
+derivations — `h.p` by field extraction from a loaded
+struct, and `*(&h.p)` by loading a field address — and
+the must-write identity named them differently, so a
+pointer stored through one derivation was invisible to a
+read through the other. Identities are now canonical:
+an address identity ends in `&`, its load drops the `&`.
+A must-write alias now also names the cells of the place
+the stored value was read from, and a may-write to any
+of those cells drops the alias, so a helper that resets
+the source place breaks the alias while a helper that
+writes nothing keeps it. Fixture pins cover both, with
+controls for the identity canonicalization and for the
+alias drop.
+
+A load now records its cell's type, which the
+monotonicity property test below found missing: a path
+join gave an absent cell an unknown-token initial value
+that disagreed with the origin a load materialized, so
+load was not monotone in the state.
+
+Shadow after the round: current 930, abstract 1038
+(was 1061), new-only limitation 17 and unclassified 129,
+old-only limitation 30 and unclassified 8. Good-fixture
+false positives are 113, down from 130. Two bad-fixture
+sites went silent for a concrete reason, not a miss:
+`badFieldPointerResetByCallAfterStoredInField` and
+`badGlobalPointerSetByCallAfterStoredInField` call
+helpers whose bodies are empty, and the summary now
+proves they reset nothing, so the stored pointer keeps
+its context. They are counted here as improvements; the
+nominal bad-fixture miss count rises by those two, and
+the four dead-branch misses from the previous section
+are unchanged. The fixture gate (good false positives
+zero) is still not met at 113.
+
+### Cap failure and monotonicity
+
+A capped fixpoint now fails the fixture and oracle runs:
+with `ZLC_ABSTRACT_REQUIRE_UNCAPPED` set, which the
+abstract fixture tests and the oracle set, a capped
+analysis is an analyzer error instead of the
+report-every-terminator fallback. The corpus runs do not
+set it and still show the cap never fires there. A
+control pins the gate.
+
+Transfer monotonicity is a Go property test (rapid):
+value and state joins are monotone, commutative and
+idempotent, `KeepsProv` is monotone over non-empty
+provenance, `MustHaveContext` does not rise as provenance
+grows, and the weak store, the load and the provenance
+write are monotone in the state and in the stored value.
+The strong update is excluded, as `docs/REDESIGN.md`
+confines the non-monotone part there. The test found the
+load cell-type gap above.
+
+### Live state bound
+
+A Phi reads only its operand values from a predecessor
+edge, so the fixpoint joins those values per predecessor
+position instead of retaining a full state per edge. Live
+state per function is the block entry states plus the
+Phi operand values, and the block states are dead before
+the summary builds the exit state. No transfer rule
+changed: the shadow diff is byte-identical and corpus
+diagnostics are identical on every measured module.
+Paired measurement (`GOMAXPROCS=2 GOMEMLIMIT=4GiB`):
+topaz 48.4s/3928MiB to 49.7s/3861MiB, cloudflared
+46.1s/3036MiB to 39.5s/2963MiB, fleet-server 160.4s
+wall/151.3s cpu/3957MiB to 189.9s wall/130.9s
+cpu/3982MiB. CPU falls where it is measured; wall is
+noisy at the memory limit and peak RSS stays at the
+4GiB cap. The retained entry and summary states across a
+package, not the edge states, set the footprint, so the
+performance gate is still not met. `fixpoint.go` also
+sheds summary construction to `fixpoint_summary.go` in
+the same namespace (1,301 to 1,085 lines, pure move).
+
+### Gate judgment after this round
+
+Met: oracle, round cap (now also enforced as a failure
+in the fixture and oracle runs). Not met: fixture good
+false positives 113, not zero; corpus abstract-only
+sites are 20 true against 341 false or noise, so the
+switch would add mostly noise; wall time and RSS still
+several times and at the cap; the proof, which is the
+Lean side's. Step 6 does not start. In order: finish the
+proof; decide the reporting scope the corpus numbers
+above force; reduce the remaining fixture groups
+(memory, phi, inplace); bring live state down at the
+package level, not the edge level.
