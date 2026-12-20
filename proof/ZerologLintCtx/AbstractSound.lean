@@ -7764,7 +7764,7 @@ theorem Support.abstract {p : Prog} {pt : Point}
     · exact Or.inr (Or.inl ⟨o, ih, rfl⟩)
     · exact Or.inr (Or.inr (Or.inl ⟨ih, rfl⟩))
     · exact Or.inr (Or.inr (Or.inr ⟨ih, rfl⟩))
-  | valDerivedLitParam hop ha _ ih =>
+  | valDerivedLitParam hop ha _hsup ih =>
     apply (closed_abstractStates p _).1
     show derivedVals p (abstractStates p _) _ _
     unfold derivedVals
@@ -8599,5 +8599,490 @@ theorem Support.holderReachTok {p : Prog} {a : AState} {T : AVal}
     exact ih
   | cellEscaping _ _ ih =>
     exact ih
+
+
+/-! ## Persistence of a caller's value through a closure body
+
+A value the caller defines, that no instruction or Phi of the body
+defines and that is not an address naming a place, holds at the
+body's entry every token it holds at a point of the body, and at
+the point after a call of the body: the body's transfers do not
+replace it, an edge into a block of the body carries it from the
+predecessor in the body, and the tokens the flow joins into the
+body — the entry component and the escaping writes — are already
+at the entry. This is what a frame holder's tokens are reachable
+by: the frame's value is defined in the caller, and its tokens at
+the return point are in the entry state, hence in every state the
+body is read in. -/
+
+theorem bodyBlocks_clo {p : Prog} {e b : Nat}
+    (hb : b ∈ bodyBlocks p e) : p.cloOf b = true := by
+  unfold bodyBlocks at hb
+  exact (List.mem_filter.1 hb).2
+
+theorem closureEntries_clo {p : Prog} (hwf : p.wf = true)
+    {e : Nat} (he : e ∈ closureEntries p) : p.cloOf e = true := by
+  unfold closureEntries at he
+  obtain ⟨op, hop, heq⟩ := List.mem_filterMap.1 he
+  have hwfClo : p.wfClo = true := by
+    unfold Prog.wf at hwf
+    simp only [Bool.and_eq_true] at hwf
+    exact hwf.1.2
+  unfold Prog.wfClo at hwfClo
+  simp only [Bool.and_eq_true, List.all_eq_true] at hwfClo
+  have h := hwfClo.1.1.1.1 op hop
+  have key : ∀ e' : Nat, op = .mkClosure e' ∨ op = .callFn e' ∨
+      op = .deferFn e' → e' = e → p.cloOf e = true := by
+    intro e' hop' rfl
+    rcases hop' with rfl | rfl | rfl <;>
+      simp only [] at h <;>
+      (unfold Prog.cloOf
+       cases hb : p.blocks[e']? with
+       | none => simp [hb] at h
+       | some blk =>
+         simp only [hb, Option.any_some, Bool.and_eq_true] at h ⊢
+         exact h.1)
+  cases op with
+  | mkClosure e' =>
+    exact key e' (Or.inl rfl) (by simpa using heq)
+  | callFn e' =>
+    exact key e' (Or.inr (Or.inl rfl)) (by simpa using heq)
+  | deferFn e' =>
+    exact key e' (Or.inr (Or.inr rfl)) (by simpa using heq)
+  | _ => simp at heq
+
+theorem entry_mem_bodyBlocks {p : Prog} (hwf : p.wf = true)
+    {e : Nat} (he : e ∈ closureEntries p) :
+    e ∈ bodyBlocks p e := by
+  unfold bodyBlocks Prog.blocksAfter
+  refine List.mem_filter.2 ⟨?_, closureEntries_clo hwf he⟩
+  exact mem_closeIter_of_mem _ _ (by simp)
+
+/-- An id whose tokens persist through the body of `e`: no
+instruction or Phi of the body defines it, it is not an address
+naming a place, and a func literal's parameter's arguments persist
+too. -/
+inductive BodyQual (p : Prog) (e : Nat) : Nat → Prop where
+  | base {y : Nat}
+      (hnot : ∀ b ∈ bodyBlocks p e,
+        y ∉ instrsOf p b ∧ y ∉ phisOf p b)
+      (hfield : ∀ base k, p.ops[y]? ≠ some (.fieldAddr base k))
+      (hindex : ∀ base ix, p.ops[y]? ≠ some (.indexAddr base ix))
+      (hlit : ∀ args, p.ops[y]? ≠ some (Op.litParam args)) :
+      BodyQual p e y
+  | litParam {y : Nat} {args : List Nat}
+      (hop : p.ops[y]? = some (Op.litParam args))
+      (hargs : ∀ a ∈ args, BodyQual p e a)
+      (hnot : ∀ b ∈ bodyBlocks p e,
+        y ∉ instrsOf p b ∧ y ∉ phisOf p b) :
+      BodyQual p e y
+
+theorem BodyQual.not_body {p : Prog} {e y : Nat}
+    (h : BodyQual p e y) : ∀ b ∈ bodyBlocks p e,
+      y ∉ instrsOf p b ∧ y ∉ phisOf p b := by
+  cases h with
+  | base hnot _ _ _ => exact hnot
+  | litParam _ _ hnot => exact hnot
+
+theorem BodyQual.not_field {p : Prog} {e y : Nat}
+    (h : BodyQual p e y) :
+    ∀ base k, p.ops[y]? ≠ some (.fieldAddr base k) := by
+  cases h with
+  | base _ hfield _ _ => exact hfield
+  | litParam hop _ _ =>
+    intro base k hcon
+    rw [hop] at hcon
+    cases hcon
+
+theorem BodyQual.not_index {p : Prog} {e y : Nat}
+    (h : BodyQual p e y) :
+    ∀ base ix, p.ops[y]? ≠ some (.indexAddr base ix) := by
+  cases h with
+  | base _ _ hindex _ => exact hindex
+  | litParam hop _ _ =>
+    intro base ix hcon
+    rw [hop] at hcon
+    cases hcon
+
+/-- A supported token of a persisting id at a point of the body is
+in the entry state. -/
+theorem Support.body_vals_entry {p : Prog} (hwf : p.wf = true)
+    (hshape : Shape p) {e : Nat} (he : e ∈ closureEntries p)
+    {pt : Point} {s : (Nat × Token) ⊕ (ACell × Token)}
+    (h : Support p pt s) :
+    match s with
+    | .inl (y, t) => pt.1 ∈ bodyBlocks p e → BodyQual p e y →
+        (abstractStates p (e, 0)).vals y t
+    | .inr _ => True := by
+  induction h with
+  | valDerivedRoot hop =>
+    rename_i _pt x known
+    intro _ _
+    apply (closed_abstractStates p _).1
+    show derivedVals p (abstractStates p (e, 0)) x _
+    cases known <;> simp [derivedVals, hop]
+  | valDerivedField hop hsel hsup ih =>
+    rename_i _pt _x _base _k _t0 _t
+    intro _ hqual
+    exact absurd hop (hqual.not_field _ _)
+  | valDerivedIndex hop hsel hsup ih =>
+    rename_i _pt _x _base _ix _t0 _t
+    intro _ hqual
+    exact absurd hop (hqual.not_index _ _)
+  | valDerivedLitParam hop ha hsup ih =>
+    rename_i _pt x a args t
+    intro hpt hqual
+    cases hqual with
+    | base _ _ _ hlit => exact absurd hop (hlit args)
+    | litParam hop' hargs _ =>
+      rw [hop] at hop'
+      cases hop'
+      apply (closed_abstractStates p _).1
+      show derivedVals p (abstractStates p (e, 0)) x t
+      unfold derivedVals
+      simp only [hop]
+      exact ⟨a, ha, ih hpt (hargs a ha)⟩
+  | valSequentialVal hx hres hsup ht ih =>
+    rename_i b i x y _v _t
+    intro hpt hqual
+    have hb : b ∈ bodyBlocks p e := hpt
+    rcases hres with rfl | ⟨param, arg, hop, rfl⟩
+    · exact absurd (List.mem_of_getElem? hx)
+        (hqual.not_body b hb).1
+    · have hclo := bodyBlocks_clo hb
+      exact absurd hop
+        ((hshape.2.2.2.2.2.2.1 b x hclo
+          (List.mem_of_getElem? hx)).1 y arg)
+  | valSequentialCell hx hres hsup ht ih =>
+    rename_i b i x y _c _t
+    intro hpt hqual
+    have hb : b ∈ bodyBlocks p e := hpt
+    rcases hres with rfl | ⟨param, arg, hop, rfl⟩
+    · exact absurd (List.mem_of_getElem? hx)
+        (hqual.not_body b hb).1
+    · have hclo := bodyBlocks_clo hb
+      exact absurd hop
+        ((hshape.2.2.2.2.2.2.1 b x hclo
+          (List.mem_of_getElem? hx)).1 y arg)
+  | valSequentialLeaf hx hres ht hleaf =>
+    rename_i b i x y _t
+    intro hpt hqual
+    have hb : b ∈ bodyBlocks p e := hpt
+    rcases hres with rfl | ⟨param, arg, hop, rfl⟩
+    · exact absurd (List.mem_of_getElem? hx)
+        (hqual.not_body b hb).1
+    · have hclo := bodyBlocks_clo hb
+      exact absurd hop
+        ((hshape.2.2.2.2.2.2.1 b x hclo
+          (List.mem_of_getElem? hx)).1 y arg)
+  | valSequentialSame hx hsup ht ih =>
+    intro hpt hqual
+    exact ih hpt hqual
+  | valCallFnBody hx hop hbb hsup ih =>
+    rename_i b i x e' _bb _y _t
+    intro hpt _
+    have hb : b ∈ bodyBlocks p e := hpt
+    have hclo := bodyBlocks_clo hb
+    have hfunc := hshape.2.2.2.1 b x e' (List.mem_of_getElem? hx)
+      (Or.inr (Or.inl hop))
+    rw [hclo] at hfunc
+    cases hfunc
+  | valEnter hq hrel hphi hsup ih =>
+    rename_i q b y c _t
+    intro hpt hqual
+    have hb : b ∈ bodyBlocks p e := hpt
+    rcases hphi with hphi | rfl
+    · exact absurd hphi (hqual.not_body b hb).2
+    · apply ih _ hqual
+      -- The predecessor is in the same body.
+      have hregion : regionSame p q b := by
+        cases hblk : p.blocks[b]? with
+        | none =>
+          simp only [hblk, Option.map_none, Option.getD_none] at hq
+          cases hq
+        | some blk =>
+          refine hshape.2.2.2.2.2.2.2.2.2.2.2 b blk q hblk ?_
+          simpa only [hblk, Option.map_some, Option.getD_some] using hq
+      rcases hregion with ⟨-, hclo⟩ | ⟨e', he', hqbody, hbbody⟩
+      · rw [bodyBlocks_clo hb] at hclo
+        cases hclo
+      · have hee : e' = e :=
+          hshape.2.2.2.2.2.2.2.2.2.2.1 b e' e he' he hbbody hb
+        subst hee
+        exact hqbody
+  | valClosure he' hcomp hsup ih =>
+    rename_i e' y _pt t
+    intro hpt _
+    have hee : e = e' :=
+      hshape.2.2.2.2.2.2.2.2.2.2.1 e' e e' he he' hpt
+        (entry_mem_bodyBlocks hwf he')
+    subst hee
+    exact (closureEntry_le_abstractStates
+      (List.contains_iff_mem.2 he)).1 y t
+      (closureEntryState_vals_of_component hcomp hsup.abstract)
+  | valEscaping hbb hsup ih =>
+    rename_i _pt bb y t
+    intro _ _
+    have hexits : (exitsJoin p (abstractStates p)
+        (((closureEntries p).filter (p.escaping ·)).flatMap
+          (bodyBlocks p))).vals y t := by
+      unfold exitsJoin
+      exact (AState.le_joinList_of_mem
+        (List.mem_map.mpr ⟨bb, hbb, rfl⟩)).1 y t hsup.abstract
+    exact (escapingWrites_le_abstractStates p (e, 0)).1 y t hexits
+  | cellInitial _ => trivial
+  | cellSequentialCell _ _ _ _ => trivial
+  | cellSequentialVal _ _ _ _ => trivial
+  | cellSequentialLeaf _ _ _ => trivial
+  | cellCallFnBody _ _ _ _ _ => trivial
+  | cellEnter _ _ _ => trivial
+  | cellClosure _ _ _ _ => trivial
+  | cellEscaping _ _ _ => trivial
+
+theorem BodyQual.body_vals_entry {p : Prog} (hwf : p.wf = true)
+    (hshape : Shape p) {e : Nat} (he : e ∈ closureEntries p)
+    {b i y : Nat} {t : Token} (hb : b ∈ bodyBlocks p e)
+    (hqual : BodyQual p e y)
+    (h : (abstractStates p (b, i)).vals y t) :
+    (abstractStates p (e, 0)).vals y t :=
+  (ValSupport.of_abstract hwf h).body_vals_entry hwf hshape he hb
+    hqual
+
+theorem mem_pointsOf_callFn {p : Prog} {b i x e : Nat}
+    (hx : (instrsOf p b)[i]? = some x)
+    (hop : p.ops[x]? = some (.callFn e)) :
+    (b, i) ∈ pointsOf p (fun op => op == .callFn e) := by
+  unfold pointsOf
+  refine List.mem_filter.2 ⟨?_, ?_⟩
+  · refine mem_allPoints ?_ ?_
+    · unfold instrsOf at hx
+      cases hb : p.blocks[b]? with
+      | none => simp [hb] at hx
+      | some blk => exact (List.getElem?_eq_some_iff.1 hb).1
+    · obtain ⟨hi, -⟩ := List.getElem?_eq_some_iff.1 hx
+      omega
+  · simp [hx, hop]
+
+/-- The transfer of a call keeps the call point's tokens of an id,
+which the body's entry joins. -/
+theorem call_transfer_vals_entry {p : Prog} {e b i x y : Nat}
+    {t : Token} (he : e ∈ closureEntries p)
+    (hx : (instrsOf p b)[i]? = some x)
+    (hop : p.ops[x]? = some (.callFn e))
+    (ht : (transfer p (abstractStates p (b, i)) x).vals y t) :
+    (abstractStates p (e, 0)).vals y t := by
+  have hcall : (abstractStates p (b, i)).vals y t := by
+    unfold transfer at ht
+    simp only [hop] at ht
+    exact ht
+  exact (closureEntry_le_abstractStates
+    (List.contains_iff_mem.2 he)).1 y t
+    ((AState.le_trans
+      (AState.le_joinList_of_mem
+        (List.mem_map.mpr ⟨(b, i), mem_pointsOf_callFn hx hop, rfl⟩))
+      (called_le_closureEntryState p (abstractStates p) e)).1
+      y t hcall)
+
+/-- A supported token of a persisting id at the point after a call
+of the body is in the entry state: the transfer of the call keeps
+the call point's tokens, which the entry joins, and the body's
+exits carry the entry's. -/
+theorem Support.return_vals_entry {p : Prog} (hwf : p.wf = true)
+    (hshape : Shape p) {e : Nat} (he : e ∈ closureEntries p)
+    {pt : Point} {s : (Nat × Token) ⊕ (ACell × Token)}
+    (hsup : Support p pt s) :
+    ∀ {b i x y : Nat} {t : Token}, pt = (b, i + 1) →
+      s = .inl (y, t) → BodyQual p e y →
+      (∀ args a, p.ops[y]? = some (Op.litParam args) →
+        a ∈ args → ∀ (b i x : Nat) (t : Token),
+          (instrsOf p b)[i]? = some x →
+          p.ops[x]? = some (.callFn e) →
+          (abstractStates p (b, i + 1)).vals a t →
+          (abstractStates p (e, 0)).vals a t) →
+      (instrsOf p b)[i]? = some x →
+      p.ops[x]? = some (.callFn e) →
+      (abstractStates p (e, 0)).vals y t := by
+  induction hsup with
+  | valDerivedRoot hop =>
+    rename_i _pt x known
+    intro b i x' y t _ hs hqual _ _ _
+    cases hs
+    apply (closed_abstractStates p _).1
+    show derivedVals p (abstractStates p (e, 0)) x _
+    cases known <;> simp [derivedVals, hop]
+  | valDerivedField hop hsel hsup ih =>
+    rename_i _pt x _base _k _t0 _t
+    intro b i x' y t _ hs hqual _ _ _
+    cases hs
+    exact absurd hop (hqual.not_field _ _)
+  | valDerivedIndex hop hsel hsup ih =>
+    rename_i _pt x _base _ix _t0 _t
+    intro b i x' y t _ hs hqual _ _ _
+    cases hs
+    exact absurd hop (hqual.not_index _ _)
+  | valDerivedLitParam hop ha hsup' ih =>
+    rename_i _pt x a args t
+    intro b i x' y t' hpt hs hqual hlit hx hopcall
+    subst hpt
+    cases hs
+    have harg : (abstractStates p (e, 0)).vals a t :=
+      hlit args a hop ha b i x' t hx hopcall
+        (ValSupport.abstract hsup')
+    apply (closed_abstractStates p _).1
+    show derivedVals p (abstractStates p (e, 0)) x t
+    unfold derivedVals
+    simp only [hop]
+    exact ⟨a, ha, harg⟩
+  | valSequentialVal hx' hres hsup ht ih =>
+    rename_i b' i' x' y' _v t
+    intro b i x y t' hpt hs _ _ hx hop
+    cases hs
+    injection hpt with hb hi
+    subst hb
+    have hii : i' = i := by omega
+    subst hii
+    have hxx : x' = x := by
+      rw [hx] at hx'
+      cases hx'
+      rfl
+    subst hxx
+    exact call_transfer_vals_entry he hx hop ht
+  | valSequentialCell hx' hres hsup ht ih =>
+    rename_i b' i' x' y' _c t
+    intro b i x y t' hpt hs _ _ hx hop
+    cases hs
+    injection hpt with hb hi
+    subst hb
+    have hii : i' = i := by omega
+    subst hii
+    have hxx : x' = x := by
+      rw [hx] at hx'
+      cases hx'
+      rfl
+    subst hxx
+    exact call_transfer_vals_entry he hx hop ht
+  | valSequentialLeaf hx' hres ht hleaf =>
+    rename_i b' i' x' y' t
+    intro b i x y t' hpt hs _ _ hx hop
+    cases hs
+    injection hpt with hb hi
+    subst hb
+    have hii : i' = i := by omega
+    subst hii
+    have hxx : x' = x := by
+      rw [hx] at hx'
+      cases hx'
+      rfl
+    subst hxx
+    exact call_transfer_vals_entry he hx hop ht
+  | valSequentialSame hx' hsup ht ih =>
+    rename_i b' i' x' y' t
+    intro b i x y t' hpt hs _ _ hx hop
+    cases hs
+    injection hpt with hb hi
+    subst hb
+    have hii : i' = i := by omega
+    subst hii
+    have hxx : x' = x := by
+      rw [hx] at hx'
+      cases hx'
+      rfl
+    subst hxx
+    exact call_transfer_vals_entry he hx hop ht
+  | valCallFnBody hx' hop' hbb hsup' ih =>
+    rename_i b' i' x' e' bb y' t
+    intro b i x y t' hpt hs hqual _ hx hop
+    cases hs
+    injection hpt with hb hi
+    subst hb
+    have hii : i' = i := by omega
+    subst hii
+    have hxx : x' = x := by
+      rw [hx] at hx'
+      cases hx'
+      rfl
+    subst hxx
+    rw [hop] at hop'
+    cases hop'
+    exact hsup'.body_vals_entry hwf hshape he hbb hqual
+  | valEnter hq hrel _hphi hsup ih =>
+    rename_i _q b' _y _c _t
+    intro b i x y t hpt _ _ _ _ _
+    injection hpt with _ hi
+    omega
+  | valClosure he hcomp hsup ih =>
+    rename_i _e' _y _pt _t
+    intro b i x y t hpt _ _ _ _ _
+    injection hpt with _ hi
+    omega
+  | valEscaping hbb hsup' ih =>
+    rename_i _pt bb y' t
+    intro b i x y t' _ hs _ _ _ _
+    cases hs
+    have hexits : (exitsJoin p (abstractStates p)
+        (((closureEntries p).filter (p.escaping ·)).flatMap
+          (bodyBlocks p))).vals y' t := by
+      unfold exitsJoin
+      exact (AState.le_joinList_of_mem
+        (List.mem_map.mpr ⟨bb, hbb, rfl⟩)).1 y' t hsup'.abstract
+    exact (escapingWrites_le_abstractStates p (e, 0)).1 y' t hexits
+  | cellInitial hobj =>
+    rename_i _c
+    intro b i x y t _ hs _ _ _ _
+    cases hs
+  | cellSequentialCell hx hsup ht ih =>
+    rename_i _b _i _x _c _c0 _t
+    intro b i x y t _ hs _ _ _ _
+    cases hs
+  | cellSequentialVal hx hsup ht ih =>
+    rename_i _b _i _x _v _c _t
+    intro b i x y t _ hs _ _ _ _
+    cases hs
+  | cellSequentialLeaf hx ht hleaf =>
+    rename_i _b _i _x _c _t
+    intro b i x y t _ hs _ _ _ _
+    cases hs
+  | cellCallFnBody hx hop hbb hsup ih =>
+    rename_i _b _i _x _e _bb _c _t
+    intro b i x y t _ hs _ _ _ _
+    cases hs
+  | cellEnter hq hsup ih =>
+    rename_i _q _b _c _t
+    intro b i x y t _ hs _ _ _ _
+    cases hs
+  | cellClosure he hcomp hsup ih =>
+    rename_i _e _c _pt _t
+    intro b i x y t _ hs _ _ _ _
+    cases hs
+  | cellEscaping hbb hsup ih =>
+    rename_i _pt _bb _c _t
+    intro b i x y t _ hs _ _ _ _
+    cases hs
+
+theorem BodyQual.return_vals_entry {p : Prog} (hwf : p.wf = true)
+    (hshape : Shape p) {e y : Nat} (he : e ∈ closureEntries p)
+    (hqual : BodyQual p e y) :
+    ∀ (b i x : Nat) (t : Token),
+      (instrsOf p b)[i]? = some x →
+      p.ops[x]? = some (.callFn e) →
+      (abstractStates p (b, i + 1)).vals y t →
+      (abstractStates p (e, 0)).vals y t := by
+  induction hqual with
+  | base hnot hfield hindex hlit =>
+    intro b i x t hx hop h
+    refine (ValSupport.of_abstract hwf h).return_vals_entry hwf
+      hshape he rfl rfl (BodyQual.base hnot hfield hindex hlit) ?_
+      hx hop
+    intro args a hop' _ _ _ _ _ _ _ _
+    exact absurd hop' (hlit args)
+  | litParam hop' hargs hnot ih =>
+    intro b i x t hx hop h
+    refine (ValSupport.of_abstract hwf h).return_vals_entry hwf
+      hshape he rfl rfl (BodyQual.litParam hop' hargs hnot) ?_
+      hx hop
+    intro args a hop'' ha b' i' x' t' hx' hop''' h'
+    rw [hop'] at hop''
+    cases hop''
+    exact ih a ha b' i' x' t' hx' hop''' h'
 
 end Abstract
