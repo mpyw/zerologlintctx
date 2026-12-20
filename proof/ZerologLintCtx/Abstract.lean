@@ -12,9 +12,12 @@ redesign, with the step 4 refinement the shadow measurement asked for:
 an unknown object per unknown origin — a parameter, in `Prog` — instead
 of one unknown object per type, a store to its cell strong on itself and
 weak on every cell it may alias, and a store to a known allocation site
-weak on the unknown objects of its type. There is no proof yet. The Go
-prototype is written against these definitions; a transfer rule that is
-not here does not go into the prototype.
+weak on the unknown objects of its type. The proof is in
+`AbstractSound.lean`, lemma by lemma; preservation of its invariant
+by each concrete step, and with it the soundness statement as a
+theorem, is the remaining part. The Go prototype is written against
+these definitions; a transfer rule that is not here does not go into
+the prototype.
 
 What is here, in order:
 
@@ -51,14 +54,15 @@ What is here, in order:
   `InPlaceGhost.lean` — which event each value is, and the state of each
   event — is the heap here, for every instruction form, not an overlay
   on the in-place fragment.
-* The soundness statement (`Soundness`), as a `Prop` definition. It is
-  not a theorem and nothing here proves it: the proof is step 5 of the
-  migration, after the prototype has measured the domain. Stating it as
+* The soundness statement (`Soundness`), as a `Prop` definition, with
+  the exporter's shape (`Shape`) and the receiver type discipline
+  (`ReceiverTyped`) as hypotheses. It is not a theorem yet: the proof
+  is step 5 of the migration, in `AbstractSound.lean`. Stating it as
   a definition keeps `proof/verify.sh` as it is — every file imported
   and built, no escape hatch, every theorem on the standard axioms —
-  where an unproved theorem would fail it. When the proof lands, the
-  statement becomes a theorem of the same shape, or the shape changes
-  with the reason recorded here.
+  where an unproved theorem would fail it. When the preservation
+  proof lands, the statement becomes a theorem of the same shape, or
+  the shape changes with the reason recorded here.
 
 The hypotheses the statement rests on are named where they are used.
 Some are in the concrete semantics by construction, and are hypotheses
@@ -74,7 +78,16 @@ logs or writes is outside the model. The program shape is `Prog.wf`, as
 in #404, which refuses a struct stored whole and a closure made in a
 closure, among the rest of `Prog.wfClo`; the concrete semantics allows
 the nested closure, and the abstract flow over-approximates it, but the
-statement is only made for `Prog.wf` programs.
+statement is only made for `Prog.wf` programs of the shape `Shape`
+records and with receivers of the type `ReceiverTyped` records. A
+closure is entered only where its own `mkClosure` holds it, and its
+snapshot holds only the roots its body captures, each the address of
+the captured variable: a closure an unseen call fabricates, or a
+captured event read by value from a snapshot, would log without the
+context in a state the flow calls silent, so the exporter must keep
+a closure called, deferred or run only where it sees the
+`MakeClosure` itself and a captured variable read by a load through
+its root, as `Shape` and `CStep` record.
 
 The per-origin unknown objects rest on hypotheses of their own, about
 the correspondence between a run and the abstract objects, which the
@@ -505,7 +518,14 @@ inductive ReachTok (s : AState) : Token → Prop where
 the address of its own unknown object, one per parameter, whose cells
 hold the unknown token, what the caller left, and whose provenance is
 `unknown`. A global is an unknown origin of its own, the same way.
-Everything else is bottom until a path makes it. The unknown token in
+Everything else is bottom until a path makes it, but a site
+object's provenance is `none` from the entry: the object a call
+makes, a variable and a closure are plain until a write the
+analysis sees gives them context, and a weak in-place write
+through an alias joins its source into that `none`, never into
+an empty provenance, which the source alone would make
+must-context for an object the call did not run on. The unknown
+token in
 every cell of an unknown object is what a load reads before any store,
 and what the first strong store through that parameter replaces in its
 own cell while the may-alias cells keep it, joined with what was
@@ -513,7 +533,9 @@ stored. -/
 def initialState : AState :=
   { AState.bot with
     cells := fun c t => c.obj.isUnknown = true ∧ t = .unknown,
-    prov := fun o q => o.isUnknown = true ∧ q = .unknown }
+    prov := fun o q =>
+      (o.isUnknown = true ∧ q = .unknown) ∨
+      (o.isUnknown = false ∧ q = .none) }
 
 /-! ## Addresses, places and strong updates
 
@@ -1210,6 +1232,103 @@ def closureEntries (p : Prog) : List Nat :=
     | .deferFn e => some e
     | _ => none
 
+/-- The Phis of a block, or none for a block there is not. -/
+def phisOf (p : Prog) (b : Nat) : List Nat :=
+  ((p.blocks[b]?).map (·.phis)).getD []
+
+/-- The ids an instruction reads. A func literal's parameter is not
+read by its call: the call passes its argument for it. -/
+def operandsOf (p : Prog) (x : Nat) : List Nat :=
+  match p.ops[x]? with
+  | some (.call _ (some r) _) => [r]
+  | some (.phi edges) => edges
+  | some (.litCall _ arg) => [arg]
+  | some (.fieldAddr b _) => [b]
+  | some (.indexAddr b _) => [b]
+  | some (.store a v) => [a, v]
+  | some (.load a) => [a]
+  | _ => []
+
+/-- An id whose value is derived, not defined by an instruction of a
+region: a root, a func literal's parameter, or an address naming a
+place. -/
+def isDerivedOp (p : Prog) (y : Nat) : Prop :=
+  match p.ops[y]? with
+  | some (.root _) => True
+  | some (Op.litParam _) => True
+  | some (.fieldAddr _ _) => True
+  | some (.indexAddr _ _) => True
+  | _ => False
+
+/-- Two blocks are in one region: both in the function, or both in the
+body of one closure the program makes, calls or defers. -/
+def regionSame (p : Prog) (b b' : Nat) : Prop :=
+  (p.cloOf b = false ∧ p.cloOf b' = false) ∨
+    ∃ e ∈ closureEntries p, b ∈ bodyBlocks p e ∧ b' ∈ bodyBlocks p e
+
+/-- An operand of a block may be read there: it is derived, or it is
+defined by an instruction or a Phi of the block's region. A closure
+body therefore reads a captured variable only through its root, by a
+load, as go/ssa gives it the variable's address; it does not read a
+value the function defined, whose snapshot the entry join of the
+calls does not carry. -/
+def operandOK (p : Prog) (b y : Nat) : Prop :=
+  isDerivedOp p y ∨
+    ∃ b', regionSame p b b' ∧ (y ∈ instrsOf p b' ∨ y ∈ phisOf p b')
+
+/-- The SSA shape the exporter gives and the proof rests on, beyond
+`Prog.wf`: every operand is read in the region that defines it or is
+derived (`operandOK`); an id is defined in one region; a closure is
+made, called and deferred in the function, not in a body; every
+closure block is in the body of a closure the program makes, calls
+or defers; and a func literal's parameter is passed values of the
+function. The Go side must keep each of these: they are what
+`lean_export_test.go` gives today — a closure called or deferred
+only where its `MakeClosure` is the callee, a captured variable read
+by a load through its root, no func literal called in a closure
+body, and no nested closure — and a shape
+that breaks one is refused there or needs its own entry equations.
+An instruction and a Phi each stand at one point, as go/ssa gives
+each instruction once: a strong update at a site listed twice could
+replace the provenance of an instance the first listing made and a
+holder still holds, with no cycle back to the first listing for
+`strongObject` to see. An edge stays in its region, and a block is
+in one closure body: two bodies sharing a block would let a value
+one body made be read in the other under the first body's tokens. -/
+def Shape (p : Prog) : Prop :=
+  (∀ b x, x ∈ instrsOf p b → ∀ y ∈ operandsOf p x, operandOK p b y) ∧
+  (∀ b x, x ∈ phisOf p b → ∀ y ∈ operandsOf p x, operandOK p b y) ∧
+  (∀ b b' x, (x ∈ instrsOf p b ∨ x ∈ phisOf p b) →
+    (x ∈ instrsOf p b' ∨ x ∈ phisOf p b') → regionSame p b b') ∧
+  (∀ b x e, x ∈ instrsOf p b →
+    (p.ops[x]? = some (.mkClosure e) ∨ p.ops[x]? = some (.callFn e) ∨
+      p.ops[x]? = some (.deferFn e)) → p.cloOf b = false) ∧
+  (∀ b, p.cloOf b = true → ∃ e ∈ closureEntries p, b ∈ bodyBlocks p e) ∧
+  (∀ (param : Nat) (args : List Nat), p.ops[param]? = some (Op.litParam args) →
+    ∀ a ∈ args, operandOK p 0 a) ∧
+  (∀ b x, p.cloOf b = true → x ∈ instrsOf p b →
+    (∀ param arg, p.ops[x]? ≠ some (.litCall param arg)) ∧
+    ∀ y ∈ operandsOf p x, ∀ args, p.ops[y]? ≠ some (Op.litParam args)) ∧
+  (∀ b (i : Nat) b' (i' : Nat) x, (instrsOf p b)[i]? = some x →
+    (instrsOf p b')[i']? = some x → b = b' ∧ i = i') ∧
+  (∀ b b' x, x ∈ phisOf p b → x ∈ phisOf p b' → b = b') ∧
+  (∀ b blk t, p.blocks[b]? = some blk → t ∈ blk.succs →
+    regionSame p b t) ∧
+  (∀ b e e', e ∈ closureEntries p → e' ∈ closureEntries p →
+    b ∈ bodyBlocks p e → b ∈ bodyBlocks p e' → e = e')
+
+/-- The root `r` is captured by the closure whose body starts at
+`e`: its body loads or stores through an address of `r`. Those roots
+are the closure's free variables, as go/ssa gives them; nothing else
+of the environment where it is made is in its snapshot. -/
+def capturedBy (p : Prog) (e r : Nat) : Bool :=
+  (bodyBlocks p e).any fun b =>
+    (instrsOf p b).any fun x =>
+      match p.ops[x]? with
+      | some (.load a) => (p.place a).any (·.root == r)
+      | some (.store a _) => (p.place a).any (·.root == r)
+      | _ => false
+
 /-- The points at which an instruction of the given form stands. -/
 def pointsOf (p : Prog) (f : Op → Bool) : List Point :=
   (allPoints p).filter fun pt =>
@@ -1523,8 +1642,12 @@ drops the slot, a `Ctx` call that returns a copy sets it, a value
 built with no context has none, a value from the global Logger has
 whatever the global Logger has, and the Logger stored in a context has
 `stored`, or nothing when the context is fresh. `Event.CreateDict` on
-a nil event is nil. `Logger.UpdateContext` leaves the Logger in a
-state the program does not name. A call that touches no context gives
+a nil event is nil. `Logger.UpdateContext` changes the Logger's
+fields but not its context, so its source and disabled state stay:
+an arbitrary source there would let a receiver the analysis cannot
+name — an unrelated call's result, say — strip the context from an
+event another holder still holds silently, which no zerolog call
+does. A call that touches no context gives
 any value of its result type, and no value when it has none. -/
 inductive CallEffect (s : CState) (e : Entry) (fresh : Bool) (rv : CVal) :
     (Nat → Option CProv) → Option CVal → Prop where
@@ -1554,7 +1677,7 @@ inductive CallEffect (s : CState) (e : Entry) (fresh : Bool) (rv : CVal) :
       CallEffect s e fresh rv s.heap (some .nil)
   | updatesInPlaceObj {o : Nat} {pr pr' : CProv} :
       e.effect = .updatesInPlace → rv = .obj o → s.heap o = some pr →
-      pr'.disabled = pr.disabled →
+      pr'.disabled = pr.disabled → pr'.src = pr.src →
       CallEffect s e fresh rv
         (fun o' => if o' = o then some pr' else s.heap o') none
   | copiesObj {o o' : Nat} {pr : CProv} : e.effect = .copiesSlot →
@@ -1605,10 +1728,20 @@ a block goes to a successor with its Phis, returns from a closure body
 to the frame, or, at a return of the function, runs the latest
 deferred body and comes back to the same place for the next. A closure
 that escapes may run at any point after it is made, and comes back to
-the same point. Which closure a `callFn` or `deferFn` runs is one that
-was made with that entry: `Prog` names the entry, not the `mkClosure`,
-so a body made in a loop may be any iteration's, which is more runs
-than Go gives and the sound direction for the statement. -/
+the same point. Which closure a `callFn`, a `deferFn` or an escaping
+run enters is one a `mkClosure` of that entry made, held by that
+`mkClosure`'s own id: the exporter gives a call or a `defer` only
+where the `MakeClosure` is the callee, and refuses a call through a
+variable, so a closure value an unseen call, a load or a parameter
+fabricates — whose captured environment no transfer joined — is
+never entered where its body is checked. Without the condition the
+statement is false on that shape, as `proof/INVARIANTS.md` records.
+A body made in a loop may still be any iteration's snapshot that
+the `mkClosure` id last held, which is more runs than Go gives and
+the sound direction for the statement. The snapshot holds only the
+roots the body captures (`capturedBy`), as go/ssa gives a closure
+the addresses of its free variables and nothing else of the
+environment where it is made. -/
 inductive CStep (p : Prog) : CState → CState → Prop where
   | unknown {s : CState} {x : Nat} {v : CVal}
       {heap' : Nat → Option CProv} {cells' : CCell → Option CVal} :
@@ -1676,12 +1809,17 @@ inductive CStep (p : Prog) : CState → CState → Prop where
       CStep p s
         ({ s with
            idx := s.idx + 1,
-           env := fun y => if y = x then .closure e s.env s.defs else s.env y,
+           env := fun y => if y = x then
+             .closure e
+               (fun v => if capturedBy p e v then s.env v else .nil)
+               (fun v => capturedBy p e v = true ∧ s.defs v)
+             else s.env y,
            defs := fun y => s.defs y ∨ y = x })
   | callFn {s : CState} {x e m : Nat} {env : Nat → CVal}
       {defs : Nat → Prop} :
       (instrsOf p s.blk)[s.idx]? = some x →
       p.ops[x]? = some (.callFn e) → s.defs m →
+      p.ops[m]? = some (.mkClosure e) →
       s.env m = .closure e env defs →
       CStep p s
         ({ s with
@@ -1691,6 +1829,7 @@ inductive CStep (p : Prog) : CState → CState → Prop where
       {defs : Nat → Prop} :
       (instrsOf p s.blk)[s.idx]? = some x →
       p.ops[x]? = some (.deferFn e) → s.defs m →
+      p.ops[m]? = some (.mkClosure e) →
       s.env m = .closure e env defs →
       CStep p s
         ({ s with
@@ -1741,7 +1880,8 @@ inductive CStep (p : Prog) : CState → CState → Prop where
            frames := [⟨s.blk, s.idx, s.prev, s.env, s.defs⟩], defers := rest })
   | escRun {s : CState} {m e : Nat} {env : Nat → CVal}
       {defs : Nat → Prop} :
-      s.defs m → s.env m = .closure e env defs → p.escaping e = true →
+      s.defs m → p.ops[m]? = some (.mkClosure e) →
+      s.env m = .closure e env defs → p.escaping e = true →
       CStep p s
         ({ s with
            blk := e, idx := 0, prev := s.blk, env, defs,
@@ -1801,11 +1941,32 @@ relation between a run state and an abstract state, preserved by each
 transfer, by the join, and by the fixpoint — is step 5 of the
 migration, and until it lands nothing may use this as a fact. -/
 
+/-- The receiver type discipline: a terminator's or direct log
+call's receiver, where a run reaches it defined, is nil or an
+object, never a closure, an address or a context. The Go side must
+keep it: the receiver's SSA type is `*Event` or `Logger`, so a value
+of that type is nil or an object, and the fabrication in `CStep` —
+an `unknown` value, an unrelated call's result, a load of what the
+caller left — is read as typed by the id or cell it fills. Without
+it a closure stored and loaded back could be a silent receiver
+whose object the flow calls must-context, and log nothing fine. -/
+def ReceiverTyped (p : Prog) : Prop :=
+  ∀ s, CReach p s → ∀ x ei r fresh e,
+    (instrsOf p s.blk)[s.idx]? = some x →
+    p.ops[x]? = some (.call ei (some r) fresh) →
+    catalog[ei]? = some e →
+    (e.effect = .writes ∨ e.effect = .logsDirectly) →
+    s.defs r →
+    s.env r = .nil ∨ ∃ o, s.env r = .obj o
+
 /-- **Soundness of the abstract domain, stated.** A silent terminator
 or direct log call logs an event that is nil, disabled, or carries the
-context, on every run that reaches it with a defined receiver. -/
+context, on every run that reaches it with a defined receiver, in a
+program of the exporter's shape (`Shape`) whose receivers keep the
+type discipline (`ReceiverTyped`). -/
 def Soundness : Prop :=
-  ∀ (p : Prog), p.wf = true → ∀ s, CReach p s →
+  ∀ (p : Prog), p.wf = true → Shape p → ReceiverTyped p →
+    ∀ s, CReach p s →
     ∀ x ei r fresh e,
       (instrsOf p s.blk)[s.idx]? = some x →
       p.ops[x]? = some (.call ei (some r) fresh) →
