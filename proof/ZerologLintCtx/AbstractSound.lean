@@ -2316,6 +2316,13 @@ structure Inv (p : Prog) (s : CState) where
       w' = .addr inst' path' → T (.addr c) → T' (.addr c) →
       ValToken p R s.iv w (.addr c) →
       ValToken p R s.iv w' (.addr c) → inst = inst'
+  /-- A cell a strong store may replace has one instance: its
+  object is an unknown object, one instance by `unknownUnique`,
+  or a root variable's site, allocated once where the strong
+  condition holds.  This is what `uniqueAddrHolder` is read from,
+  and what an allocation step must keep. -/
+  strongStoreUnique : ∀ addrId c, strongStore p addrId = some c →
+    ∀ inst inst', R inst c.obj → R inst' c.obj → inst = inst'
   /-- A holder silent but for a strong object that is not silent
   yet either logs fine already — a holder that gained the object's
   token by a flow join, holding another instance the analysis
@@ -3393,6 +3400,7 @@ def Inv.initial {p : Prog} {s : CState} (hwf : p.wf = true)
       allocExec := ?_
       latestRel := fun _ _ h => by simp at h
       uniqueAddrHolder := ?_
+      strongStoreUnique := ?_
       exceptionLatest := ?_
       chainLatest := ?_
       provAll := ?_
@@ -3599,6 +3607,15 @@ def Inv.initial {p : Prog} {s : CState} (hwf : p.wf = true)
       have hop := hdefs _ hdefsm
       rw [hop] at hm
       cases hm
+  · intro _ c _ inst inst' hR hR'
+    obtain ⟨r, -, henv, hEq⟩ := hR
+    obtain ⟨r', -, henv', hEq'⟩ := hR'
+    have hrr : r = r' := by
+      rw [hEq] at hEq'
+      injection hEq' with h1 _
+    subst hrr
+    rw [henv] at henv'
+    injection henv' with h
   · intro w T hholder except hsilent _ _ o hw _ _
     cases hholder with
     | env hdefsv _ =>
@@ -5805,14 +5822,6 @@ theorem Inv.transport {p : Prog} {s s' : CState} (h : Inv p s)
       ∃ pt, ghost'.exec pt ∧ (instrsOf p pt.1)[pt.2]? = some x)
     (hlatestRel : ∀ x inst, ghost'.latest x = some inst →
       h.R inst (.site x))
-    (huniqueAddrHolder : ∀ addrId c, strongStore p addrId = some c →
-      ∀ w T w' T', Holder p h.R s' a' w T →
-        Holder p h.R s' a' w' T' →
-        AddressOnly T → AddressOnly T' →
-        ∀ inst path inst' path', w = .addr inst path →
-        w' = .addr inst' path' → T (.addr c) → T' (.addr c) →
-        ValToken p h.R s'.iv w (.addr c) →
-        ValToken p h.R s'.iv w' (.addr c) → inst = inst')
     (hchainLatest : ∀ r x, chainOrigin p p.ops.length r = some x →
       strongObject p x = true →
       s'.defs r → ∀ o, s'.env r = .obj o → ghost'.latest x = some o)
@@ -5931,7 +5940,13 @@ theorem Inv.transport {p : Prog} {s s' : CState} (h : Inv p s)
             execBefore := hexecBefore
             allocExec := hallocExec
             latestRel := hlatestRel
-            uniqueAddrHolder := huniqueAddrHolder
+            uniqueAddrHolder := fun addrId c hstrong w T w' T'
+              _ _ _ _ inst _ inst' _ hw hw' _ _ hval hval' => by
+              subst hw
+              subst hw'
+              exact h.strongStoreUnique addrId c hstrong inst inst'
+                hval.1 hval'.1
+            strongStoreUnique := h.strongStoreUnique
             exceptionLatest := ?_
             chainLatest := hchainLatest
             provAll := hprovAll
