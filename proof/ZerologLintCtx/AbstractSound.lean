@@ -7540,19 +7540,30 @@ inductive Support (p : Prog) :
       Support p pt (.inl (x, t))
   | valSequentialVal {b i x y v : Nat} {t : Token}
       (hx : (instrsOf p b)[i]? = some x)
+      (hres : y = x ∨ ∃ param arg,
+        p.ops[x]? = some (.litCall param arg) ∧ y = param)
       (h : Support p (b, i) (.inl (v, t)))
       (ht : (transfer p (abstractStates p (b, i)) x).vals y t) :
       Support p (b, i + 1) (.inl (y, t))
   | valSequentialCell {b i x y : Nat} {c : ACell} {t : Token}
       (hx : (instrsOf p b)[i]? = some x)
+      (hres : y = x ∨ ∃ param arg,
+        p.ops[x]? = some (.litCall param arg) ∧ y = param)
       (h : Support p (b, i) (.inr (c, t)))
       (ht : (transfer p (abstractStates p (b, i)) x).vals y t) :
       Support p (b, i + 1) (.inl (y, t))
   | valSequentialLeaf {b i x y : Nat} {t : Token}
       (hx : (instrsOf p b)[i]? = some x)
+      (hres : y = x ∨ ∃ param arg,
+        p.ops[x]? = some (.litCall param arg) ∧ y = param)
       (ht : (transfer p (abstractStates p (b, i)) x).vals y t)
       (hleaf : t = .unknown ∨ t = .nil ∨ t = .obj (.site x) ∨
         t = .addr ⟨.site x, []⟩) :
+      Support p (b, i + 1) (.inl (y, t))
+  | valSequentialSame {b i x y : Nat} {t : Token}
+      (hx : (instrsOf p b)[i]? = some x)
+      (h : Support p (b, i) (.inl (y, t)))
+      (ht : (transfer p (abstractStates p (b, i)) x).vals y t) :
       Support p (b, i + 1) (.inl (y, t))
   | valCallFnBody {b i x e bb y : Nat} {t : Token}
       (hx : (instrsOf p b)[i]? = some x)
@@ -7564,6 +7575,7 @@ inductive Support (p : Prog) :
       (hq : q ∈ ((p.blocks[b]?).map (·.preds)).getD [])
       (hrel : ∀ s : AState, s.vals c t →
         (enterBlock p q b s).vals y t)
+      (hphi : y ∈ phisOf p b ∨ c = y)
       (h : Support p (exitPoint p q) (.inl (c, t))) :
       Support p (b, 0) (.inl (y, t))
   | valClosure {e y : Nat} {pt : Point} {t : Token}
@@ -7758,11 +7770,13 @@ theorem Support.abstract {p : Prog} {pt : Point}
     unfold derivedVals
     simp only [hop]
     exact ⟨_, ha, ih⟩
-  | valSequentialVal hx _ ht _ =>
+  | valSequentialVal hx _ _ ht _ =>
     exact sequential_vals_le_abstractStates hx ht
-  | valSequentialCell hx _ ht _ =>
+  | valSequentialCell hx _ _ ht _ =>
     exact sequential_vals_le_abstractStates hx ht
-  | valSequentialLeaf hx ht _ =>
+  | valSequentialLeaf hx _ ht _ =>
+    exact sequential_vals_le_abstractStates hx ht
+  | valSequentialSame hx _ ht _ =>
     exact sequential_vals_le_abstractStates hx ht
   | valCallFnBody hx hop hbb _ ih =>
     have ih' : (abstractStates p _).vals _ _ := ih
@@ -7770,7 +7784,7 @@ theorem Support.abstract {p : Prog} {pt : Point}
       ((List.mem_map (f := fun b => abstractStates p (exitPoint p b))).2 ⟨_, hbb, rfl⟩)).1 _ _ ih'
     exact AState.le_trans (AState.le_join_right _ _)
       (callFn_le_abstractStates hx hop) |>.1 _ _ hexits
-  | valEnter hq hrel _ ih =>
+  | valEnter hq hrel _ _ ih =>
     exact (enterBlock_le_abstractStates_of_pred hq).1 _ _
       (hrel _ ih)
   | valClosure he hcomp _ ih =>
@@ -7991,7 +8005,8 @@ theorem enterBlock_vals_support {p : Prog} {q b y : Nat} {t : Token}
     (h : (enterBlock p q b
       (supportState p (exitPoint p q))).vals y t) :
     ∃ c, ValSupport p (exitPoint p q) c t ∧
-      ∀ s : AState, s.vals c t → (enterBlock p q b s).vals y t := by
+      (∀ s : AState, s.vals c t → (enterBlock p q b s).vals y t) ∧
+      (y ∈ phisOf p b ∨ c = y) := by
   cases hb : p.blocks[b]? with
   | none =>
     simp only [hb, Option.map_none, Option.getD_none] at hq
@@ -8010,17 +8025,20 @@ theorem enterBlock_vals_support {p : Prog} {q b y : Nat} {t : Token}
             unfold enterBlock at h
             simp only [hb, hy, if_true, hop, hedge] at h
           | some c =>
-            refine ⟨c, ?_, ?_⟩
+            refine ⟨c, ?_, ?_, Or.inl ?_⟩
             · unfold enterBlock at h
               simpa only [supportState, hb, hy, if_true, hop, hedge] using h
             · intro s hs
               unfold enterBlock
               simp only [hb, hy, if_true, hop, hedge]
               exact hs
+            · unfold phisOf
+              rw [hb]
+              exact hy
         | _ =>
           unfold enterBlock at h
           simp only [hb, hy, if_true, hop] at h
-    · refine ⟨y, ?_, ?_⟩
+    · refine ⟨y, ?_, ?_, Or.inr rfl⟩
       · unfold enterBlock at h
         simpa only [supportState, hb, hy, if_false] using h
       · intro s hs
@@ -8080,20 +8098,30 @@ theorem supportState_preFix {p : Prog} (hwf : p.wf = true) :
           (a := abstractStates p (b, i))
           (fun v u hsup => hsup.abstract)
           (fun c u hsup => hsup.abstract) h
-      rcases transfer_vals_token_origin h with
-        ⟨v, hv⟩ | ⟨c, hc⟩ | rfl | rfl | rfl | rfl
-      · exact Support.valSequentialVal hx hv ht
-      · exact Support.valSequentialCell hx hc ht
-      · exact Support.valSequentialLeaf hx ht (Or.inl rfl)
-      · exact Support.valSequentialLeaf hx ht
-          (Or.inr (Or.inl rfl))
-      · exact Support.valSequentialLeaf hx ht
-          (Or.inr (Or.inr (Or.inl rfl)))
-      · exact Support.valSequentialLeaf hx ht
-          (Or.inr (Or.inr (Or.inr rfl)))
+      by_cases hres : y = x ∨ ∃ param arg,
+          p.ops[x]? = some (.litCall param arg) ∧ y = param
+      · rcases transfer_vals_token_origin h with
+          ⟨v, hv⟩ | ⟨c, hc⟩ | rfl | rfl | rfl | rfl
+        · exact Support.valSequentialVal hx hres hv ht
+        · exact Support.valSequentialCell hx hres hc ht
+        · exact Support.valSequentialLeaf hx hres ht (Or.inl rfl)
+        · exact Support.valSequentialLeaf hx hres ht
+            (Or.inr (Or.inl rfl))
+        · exact Support.valSequentialLeaf hx hres ht
+            (Or.inr (Or.inr (Or.inl rfl)))
+        · exact Support.valSequentialLeaf hx hres ht
+            (Or.inr (Or.inr (Or.inr rfl)))
+      · refine Support.valSequentialSame hx ?_ ht
+        have hne := transfer_vals_ne (p := p)
+          (s := supportState p (b, i)) (x := x) (y := y)
+          (fun hyx => hres (Or.inl hyx))
+          (fun param arg hop hyparam =>
+            hres (Or.inr ⟨param, arg, hop, hyparam⟩))
+        rw [hne] at h
+        exact h
     · exact Support.valCallFnBody hx hop hbb h
-    · obtain ⟨c, hc, hrel⟩ := enterBlock_vals_support hq h
-      exact Support.valEnter hq hrel hc
+    · obtain ⟨c, hc, hrel, hphi⟩ := enterBlock_vals_support hq h
+      exact Support.valEnter hq hrel hphi hc
     · obtain ⟨pt', hpt', hcomp⟩ :=
         closureEntryState_vals_cases h
       exact Support.valClosure (List.contains_iff_mem.1 hclo)
@@ -8525,11 +8553,11 @@ theorem Support.holderReachTok {p : Prog} {a : AState} {T : AVal}
       exact selTokens_mono (fun u hu => hu.symm ▸ hvals) _ _ hsel
   | valDerivedLitParam _ _ _ ih =>
     exact ih
-  | valSequentialVal _ _ _ ih =>
+  | valSequentialVal _ _ _ _ ih =>
     exact ih
-  | valSequentialCell _ _ _ ih =>
+  | valSequentialCell _ _ _ _ ih =>
     exact ih
-  | valSequentialLeaf _ _ hleaf =>
+  | valSequentialLeaf _ _ _ hleaf =>
     intro ht
     subst ht
     rcases hleaf with rfl | rfl | hsite' | hsite'
@@ -8539,9 +8567,11 @@ theorem Support.holderReachTok {p : Prog} {a : AState} {T : AVal}
       exact Or.inl (ReachTok.val hdefs hvals)
     · obtain ⟨hdefs, hvals⟩ := hsite _ (Or.inr hsite')
       exact Or.inl (ReachTok.val hdefs hvals)
+  | valSequentialSame _ _ _ ih =>
+    exact ih
   | valCallFnBody _ _ _ _ ih =>
     exact ih
-  | valEnter _ _ _ ih =>
+  | valEnter _ _ _ _ ih =>
     exact ih
   | valClosure _ _ _ ih =>
     exact ih
