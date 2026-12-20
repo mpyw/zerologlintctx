@@ -234,10 +234,15 @@ current analyzer reproduces them.
 | module | current | abstract | current wall / peak RSS | abstract wall / peak RSS |
 |---|---:|---:|---|---|
 | topaz | 78 | 74 | 14.9s / 2.33GB | 290s / 3.09GB |
-| autobrr | 589 | pending | 19.4s / 3.02GB | pending |
-| cloudflared | pending | pending | pending | pending |
-| fleet-server | pending | pending | pending | pending |
-| reva | pending | pending | pending | pending |
+| autobrr | 589 | did not finish | 18.4s / 3.03GB | killed with the measurement run |
+| cloudflared | 90 | did not finish | 10.2s / 1.73GB | timeout at 1200s |
+| fleet-server | 179 | did not finish | 22.0s / 2.91GB | timeout at 1200s |
+| reva | 913 | did not finish | 28.1s / 3.15GB | OOM-killed at 414s / 6.08GB |
+
+Only topaz finishes under `-abstract`. The other four modules
+are the performance gate of step 5: every package is analyzed
+with every function seeded unknown, and the entry-state joins
+that follow are what the bounds above only partly contain.
 
 The oracle was run at `ZLC_ORACLE_PROGRAMS=50` (11 shapes x 50
 programs; the reduced run fails its floors by construction, so
