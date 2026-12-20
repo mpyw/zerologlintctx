@@ -199,7 +199,7 @@ func (c *Checker) CheckFunction(fn *ssa.Function, ctxName string, report func(po
 			// fixpoint: its state is below it, so a silent
 			// verdict there can be a miss. Report every
 			// terminator instead, erring toward reporting.
-			if !f.report && (!c.engine.capped && !c.engine.Capped) || f.pos == token.NoPos || c.reported[f.pos] {
+			if !f.report && !c.engine.fixpointCapped() || f.pos == token.NoPos || c.reported[f.pos] {
 				continue
 			}
 			if callee == fn && !checkCtxInScopeAt(scope, ctxName, f.pos) {

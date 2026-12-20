@@ -519,7 +519,7 @@ control "Discard returns its receiver" internal/zerologapi/zerologapi.go \
     go test -tags leanmodel -count=1 -run TestLibraryModelAgreesWithLean ./internal/zerologapi
 
 control "the capped fixpoint fallback is dropped" internal/abstract/check.go \
-    's/!f\.report && !c\.engine\.capped/!f.report/' \
+    's/!f\.report && !c\.engine\.fixpointCapped\(\)/!f.report/' \
     go test -count=1 -run TestAbstractCappedFallback .
 
 control "an unknown value cannot be nil in the abstract domain" internal/abstract/transfer_block.go \

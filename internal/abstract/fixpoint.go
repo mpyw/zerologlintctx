@@ -64,6 +64,8 @@ type fixpointEngine struct {
 	entryWeakIDs map[*ssa.Function]map[int64]bool
 	// capped is whether the round cap fired; check.go then
 	// reports every terminator.
+	//
+	//declscope:private
 	capped bool
 
 	//declscope:private
@@ -108,13 +110,21 @@ type fixpointEngine struct {
 	bindingAmbiguous  map[*ssa.FreeVar]bool
 }
 
+// fixpointCapped reports whether a cap fired: the round cap or
+// the object cap.
+//
+//declscope:shared // the engine the other stages run on
+func (e *fixpointEngine) fixpointCapped() bool {
+	return e.capped || e.Capped
+}
+
 // fixpointStats is the size of the analysis, for the debug log:
 // functions analyzed, objects made, summary rounds, and whether
 // a cap fired.
 //
 //declscope:shared // the engine the other stages run on
 func (e *fixpointEngine) fixpointStats() (funcs, objects, rounds int, capped bool) {
-	return len(e.funcList), len(e.Objects), e.rounds, e.capped || e.Capped
+	return len(e.funcList), len(e.Objects), e.rounds, e.fixpointCapped()
 }
 
 //declscope:shared // the engine the other stages run on
