@@ -196,12 +196,27 @@ context only when the argument must be fresh.
 
 The join of two states is pointwise union: of the tokens each value
 and cell may hold, and of the provenances of each object. The domain
-is finite — finitely many sites, cells, tokens and provenances — and
-every transfer function is monotone under weak updates, so the least
-fixpoint is reached by iterating to stability. **No widening is
-needed**, and no guard decides when to stop. A loop is not a special
-case: the state at the header is the join of the entry edge and the
-back edge, iterated.
+is finite, and the code enforces each part of that: objects are
+sites, parameters, globals and unknown origins of the package,
+capped past a bound to the generic unknown object of their type
+(step 4); a value's field nesting follows the type of the value,
+and a recursive type is reached only through a pointer, slice, map
+or channel, whose value is a token, not a nested field value, so
+the nesting depth is bounded by the type structure of the package;
+the functions analyzed are the package's functions and the func
+literals and wrappers in them, a finite set the fixpoint discovers
+but does not create; the weak writes are capped per type and path
+and per state, collapsing into summary writers and keys (step 4);
+and a value naming more than a cap of objects collapses to the
+unknown token. Every transfer function is monotone under weak
+updates, so the least fixpoint is reached by iterating to
+stability. **No widening is needed.** The round cap in the code is
+a guard against a broken finiteness argument, not part of the
+semantics: if it fires, the state is below the fixpoint, so every
+terminator of the package is reported rather than judged silent,
+and the fixture, oracle and corpus runs of the gate must show it
+never fires. A loop is not a special case: the state at the header
+is the join of the entry edge and the back edge, iterated.
 
 Strong updates are the one non-monotone part. They are confined to
 cells that have not escaped and are written only in their function,
@@ -625,9 +640,13 @@ decisions above does not go into the prototype.
   are capped: past the cap they collapse into one summary writer
   whose writes every load joins, including the writer's own
   object, which can report where a store through one parameter
-  overwrites its own earlier store. The cap is a precision bound,
-  not a cutoff in the verdict, and the corpus measurement reads
-  whether it is reached.
+  overwrites its own earlier store. The weak keys a state keeps
+  are capped the same way: past the cap a weak write collapses
+  into the summary key of its type, whose writes every load of
+  that type joins, and a wide composite weak value collapses to
+  `unknown`. The caps are precision bounds, not cutoffs in the
+  verdict, and the corpus measurement reads whether they are
+  reached.
 - **Strong updates.** A store replaces its own cell, and an
   in-place `Ctx` or `Discard` replaces its object's provenance,
   only where the target is one exact cell or object: the address
@@ -686,19 +705,42 @@ decisions above does not go into the prototype.
   statement yet.
 - **State bounds.** The corpus run of step 3 did not finish
   topaz: it was killed for memory. The state is therefore kept
-  to what is live: at a block entry, cells of objects not
-  reachable from the live values, the deferred calls, the
-  escaped closures, globals, and the cells the function has
-  written are dropped, as entry states are filtered above; a
-  function is re-analyzed only when its entry state grew or a
-  summary it applies changed; and token sets are kept as sorted
-  slices shared between state copies, not a map per value. These
-  change no verdict: a dropped cell is one no later load in the
-  function can name, and a summary's exit keeps every cell the
-  function may write. The one bound that can change a verdict is
-  the weak-writer cap above. If a corpus module still does not
-  finish, the next bound is stated here before it is taken, as a
-  coarser cell for that function, not a silent cutoff.
+  to what is live, and the bounds that can change a verdict are
+  stated here as precision bounds, not silent cutoffs. At a
+  block entry, when a state holds more than a threshold of
+  cells, cells of objects not reachable within a bounded depth
+  from the live values, the deferred calls, the escaped
+  closures, globals, and the cells the function has written are
+  dropped; a deeper cell materializes as its initial unknown
+  value at its next load and joins the weak writes. An entry
+  state copies only the shallow reachable graph of a call —
+  base and first-field cells, globals, and zerolog cells — and
+  only in the first rounds and below a cell cap; the weak
+  writes copied into an entry are those of the reachable and
+  zerolog types, and past the first rounds only the zerolog
+  types. A function is re-analyzed only when its entry state
+  grew, a summary it applied changed, or an escaped literal
+  appeared. Token sets are sorted slices shared between state
+  copies; a value naming more than a cap of objects collapses
+  to the unknown token, keeping `nil`. The weak layer is shared
+  between state copies until a write copies it, and its writers
+  and keys are capped as above, zerolog types keeping more
+  writers apart because a summary writer joining context
+  provenance into every alias is a miss, not a false positive.
+  Past an object cap a new unknown origin is the generic
+  unknown object of its type. The havoc of an unseen call joins
+  `unknown` into the cells the state already holds and the base
+  cell of each reachable object, without materializing every
+  field cell of every reachable object — a field cell no store
+  or load has materialized still holds its initial unknown
+  value at its first load, and materializing them all is what
+  made entry states grow without bound on topaz. The summary
+  rounds are capped: a package whose summaries still change at
+  the cap is judged on the state reached, which the corpus
+  measurement records. These bounds can report where the
+  unbounded state would not, and the weak-writer and entry
+  bounds can also silence a report whose context provenance
+  they join into an alias; the shadow measurement reads both.
 
 ## Migration
 

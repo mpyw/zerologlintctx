@@ -518,6 +518,10 @@ control "Discard returns its receiver" internal/zerologapi/zerologapi.go \
     's/\t\{TypeEvent, "Discard"\}: \{Kind: KindNil, Recv: TypeEvent, Result: TypeEvent\},\n//' \
     go test -tags leanmodel -count=1 -run TestLibraryModelAgreesWithLean ./internal/zerologapi
 
+control "the capped fixpoint fallback is dropped" internal/abstract/check.go \
+    's/!f\.report && !c\.engine\.capped/!f.report/' \
+    go test -count=1 -run TestAbstractCappedFallback .
+
 # The verify.sh controls build the proofs with their bug. Leave zlcmodel
 # built from the real files.
 control "a proof skips the kernel's check" proof/ZerologLintCtx/Verdict.lean \

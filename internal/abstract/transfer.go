@@ -27,6 +27,7 @@ func (ctx *fixpointContext) transferBlock(in *domainState, edges map[[2]int]*dom
 			delete(st.vals, v)
 		}
 	}
+	ctx.transferPruneCells(st)
 	// Phis take the join of their edges.
 	for _, instr := range b.Instrs {
 		phi, isPhi := instr.(*ssa.Phi)
@@ -156,6 +157,43 @@ func transferConstBool(ctx *fixpointContext, st *domainState, cond ssa.Value) (b
 		}
 	}
 	return false, false
+}
+
+// transferPruneCells drops the cells of objects nothing live in
+// st reaches: the live values, the deferred calls registered in
+// st, the bindings of escaped literals, and globals are the
+// roots, and a cell this function has written is kept for its
+// summary exit. An entry state joined from a caller can hold the
+// whole graph reachable from an argument; the function reads
+// only what its live values reach.
+func (ctx *fixpointContext) transferPruneCells(st *domainState) {
+	if len(st.cells) <= 128 {
+		return
+	}
+	roots := make([]domainValue, 0, len(st.vals))
+	for _, val := range st.vals {
+		roots = append(roots, val)
+	}
+	for _, action := range st.deferred {
+		for _, plan := range action.plans {
+			roots = append(roots, plan.args...)
+			roots = append(roots, plan.bindings...)
+			if plan.hasRecv {
+				roots = append(roots, plan.recv, plan.recvAddr)
+			}
+		}
+	}
+	for obj := range ctx.e.escaped {
+		roots = append(roots, ctx.transferBindingsOf(st, obj)...)
+	}
+	reachable := ctx.e.transferReachableObjects(st, roots, false, nil, 4)
+	written := ctx.e.writtenCells[ctx.fn]
+	for cell := range st.cells {
+		if reachable[cell.obj] || written[cell] || ctx.e.objects[cell.obj].global {
+			continue
+		}
+		delete(st.cells, cell)
+	}
 }
 
 // transferReturn applies the deferred calls registered in st, in
@@ -292,6 +330,7 @@ func (ctx *fixpointContext) transferValue(st *domainState, v ssa.Value) domainVa
 				cur.joinInto(ctx.e, st, true)
 			} else {
 				ctx.e.closureCreations[obj] = st.clone()
+				ctx.e.escapedVersion++
 			}
 		}
 		return domainTokenValue(obj)
@@ -346,6 +385,9 @@ func (ctx *fixpointContext) transferUnknownOfValue(v ssa.Value) domainValue {
 // instruction, a deferred call applied at a return with no site,
 // gives the generic unknown object of the type.
 func (ctx *fixpointContext) transferUnknownResult(instr ssa.Instruction, typ types.Type) domainValue {
+	if typ == nil {
+		return domainValue{}
+	}
 	if instr == nil {
 		instr = ctx.deferredInstr
 	}
@@ -433,6 +475,9 @@ func (ctx *fixpointContext) transferSetResult(st *domainState, instr ssa.Instruc
 
 // transferLoopSite reports whether instr is in a loop of its function.
 func (ctx *fixpointContext) transferLoopSite(instr ssa.Instruction) bool {
+	if ctx.info == nil || ctx.block == nil {
+		return true
+	}
 	return ctx.info.loopBlock[ctx.block.Index]
 }
 
@@ -470,6 +515,7 @@ func (ctx *fixpointContext) transferInstruction(st *domainState, instr ssa.Instr
 			cur.joinInto(e, st, true)
 		} else {
 			e.closureCreations[obj] = st.clone()
+			e.escapedVersion++
 		}
 		ctx.transferSetResult(st, instr, domainTokenValue(obj))
 	case *ssa.MakeInterface, *ssa.ChangeInterface, *ssa.ChangeType,
@@ -953,18 +999,22 @@ func (ctx *fixpointContext) transferLoadCell(st *domainState, cell domainCell, t
 	// The weak writes of the may-alias writers: every writer but
 	// this cell's object, a known-site writer counting only when
 	// this object is of unknown class.
-	key := domainWeakKey{typeKey: e.objects[cell.obj].typeKey, path: cell.path}
-	for writer, written := range st.weakCells[key] {
-		if writer == cell.obj {
-			continue
+	for _, key := range []domainWeakKey{
+		{typeKey: e.objects[cell.obj].typeKey, path: cell.path},
+		{typeKey: e.objects[cell.obj].typeKey, path: domainWeakSummaryPath},
+	} {
+		for writer, written := range st.weakCells[key] {
+			if writer == cell.obj {
+				continue
+			}
+			if writer != domainWeakSummaryWriter && !e.objects[writer].domainMayAliasClass() &&
+				!e.objects[cell.obj].domainMayAliasClass() {
+				continue
+			}
+			joined := val
+			joined.joinInto(written)
+			val = joined
 		}
-		if writer != domainWeakSummaryWriter && !e.objects[writer].domainMayAliasClass() &&
-			!e.objects[cell.obj].domainMayAliasClass() {
-			continue
-		}
-		joined := val
-		joined.joinInto(written)
-		val = joined
 	}
 	return val
 }
@@ -1051,8 +1101,6 @@ func transferAddrType(v ssa.Value) types.Type {
 // or no other live reference may hold another instance of it. A
 // global is never replaced. The excluded values are the reference
 // the write goes through, and values derived from it the same way.
-//
-//declscope:shared // summary.go use it across the abstract interpretation
 func (ctx *fixpointContext) transferExactCell(st *domainState, cell domainCell, exclude ...ssa.Value) bool {
 	return ctx.transferExactObject(st, cell.obj, exclude...) && !cell.isSummary()
 }
@@ -1060,9 +1108,16 @@ func (ctx *fixpointContext) transferExactCell(st *domainState, cell domainCell, 
 // transferExactObject reports whether obj is one instance a write
 // through the excluded values may replace the state of, as
 // transferExactCell says of a cell.
+func (ctx *fixpointContext) transferExactObject(st *domainState, obj int, exclude ...ssa.Value) bool {
+	return ctx.transferExactObjectReachable(st, obj, nil, exclude...)
+}
+
+// transferExactObjectReachable is transferExactObject with the
+// other-live-reference reachable set computed once by the caller,
+// for a summary application asking about many objects at once.
 //
 //declscope:shared // summary.go use it across the abstract interpretation
-func (ctx *fixpointContext) transferExactObject(st *domainState, obj int, exclude ...ssa.Value) bool {
+func (ctx *fixpointContext) transferExactObjectReachable(st *domainState, obj int, reachable map[int]bool, exclude ...ssa.Value) bool {
 	e := ctx.e
 	object := e.objects[obj]
 	if object.global || st.concurrent[obj] {
@@ -1073,6 +1128,9 @@ func (ctx *fixpointContext) transferExactObject(st *domainState, obj int, exclud
 	}
 	if !object.unknown && !object.loop && object.siteFn == ctx.fn {
 		return true
+	}
+	if reachable != nil {
+		return !reachable[obj]
 	}
 	return !ctx.transferOtherLiveReference(st, obj, exclude...)
 }
@@ -1275,23 +1333,25 @@ func (ctx *fixpointContext) transferElemAddr(st *domainState, x domainValue, xTy
 // the callee cannot name, and the weak writes cover its aliases.
 //
 //declscope:shared // summary.go use it across the abstract interpretation
-func (e *fixpointEngine) transferReachableObjects(st *domainState, roots []domainValue, unknownRoots bool, excludedCells map[domainCell]bool) map[int]bool {
+func (e *fixpointEngine) transferReachableObjects(st *domainState, roots []domainValue, unknownRoots bool, excludedCells map[domainCell]bool, maxDepth int) map[int]bool {
 	seen := make(map[int]bool)
+	depth := make(map[int]int)
 	var queue []int
-	var add func(val domainValue)
-	add = func(val domainValue) {
+	var add func(val domainValue, d int)
+	add = func(val domainValue, d int) {
 		for _, t := range val.tokens {
 			if t >= 0 && !seen[t] {
 				seen[t] = true
+				depth[t] = d
 				queue = append(queue, t)
 			}
 		}
 		for _, f := range val.fields {
-			add(*f)
+			add(*f, d)
 		}
 	}
 	for _, root := range roots {
-		add(root)
+		add(root, 0)
 	}
 	for cell, val := range st.cells {
 		if excludedCells[cell] {
@@ -1302,7 +1362,7 @@ func (e *fixpointEngine) transferReachableObjects(st *domainState, roots []domai
 				seen[cell.obj] = true
 				queue = append(queue, cell.obj)
 			}
-			add(val)
+			add(val, 1)
 		}
 	}
 	cellsByObj := make(map[int][]domainCell)
@@ -1316,11 +1376,15 @@ func (e *fixpointEngine) transferReachableObjects(st *domainState, roots []domai
 			base := e.objects[obj].addrBase
 			if !seen[base] {
 				seen[base] = true
+				depth[base] = depth[obj]
 				queue = append(queue, base)
 			}
 		}
+		if maxDepth > 0 && depth[obj] >= maxDepth {
+			continue
+		}
 		for _, cell := range cellsByObj[obj] {
-			add(st.cells[cell])
+			add(st.cells[cell], depth[obj]+1)
 		}
 	}
 	return seen
@@ -1382,6 +1446,15 @@ func (e *fixpointEngine) transferIdentityAncestors(v ssa.Value) map[ssa.Value]bo
 // instance of it may be kept from an earlier iteration or call,
 // and a strong update would erase it.
 func (ctx *fixpointContext) transferOtherLiveReference(st *domainState, obj int, exclude ...ssa.Value) bool {
+	return ctx.transferOtherLiveReachable(st, exclude...)[obj]
+}
+
+// transferOtherLiveReachable is the set of objects reachable from
+// a live value other than the excluded values, as
+// transferOtherLiveReference says.
+//
+//declscope:shared // summary.go use it across the abstract interpretation
+func (ctx *fixpointContext) transferOtherLiveReachable(st *domainState, exclude ...ssa.Value) map[int]bool {
 	excluded := make(map[ssa.Value]bool)
 	for _, v := range exclude {
 		if v != nil {
@@ -1443,7 +1516,7 @@ func (ctx *fixpointContext) transferOtherLiveReference(st *domainState, obj int,
 			}
 		}
 	}
-	return ctx.e.transferReachableObjects(st, roots, true, excludedCells)[obj]
+	return ctx.e.transferReachableObjects(st, roots, true, excludedCells, 0)
 }
 
 // transferEscapeFuncs seeds every func literal in val with an unknown
@@ -1459,11 +1532,14 @@ func (ctx *fixpointContext) transferEscapeFuncs(st *domainState, val domainValue
 		if fn == nil {
 			continue
 		}
-		e.escaped[t] = true
+		if !e.escaped[t] {
+			e.escaped[t] = true
+			e.escapedVersion++
+		}
 		e.recordCallEdge(ctx.fn, fn)
 		bindings := ctx.transferBindingsOf(st, t)
 		// The objects it captured may be written concurrently.
-		for obj := range e.transferReachableObjects(st, bindings, false, nil) {
+		for obj := range e.transferReachableObjects(st, bindings, false, nil, 0) {
 			st.concurrent[obj] = true
 		}
 		args := make([]domainValue, len(fn.Params))
@@ -1499,6 +1575,9 @@ func (ctx *fixpointContext) transferBindingsOf(st *domainState, obj int) []domai
 // call that may run at any point does: even a must-write only
 // joins, since st may be read before it runs.
 func (ctx *fixpointContext) transferApplyInterference(st *domainState, fn *ssa.Function) {
+	if ctx.appliedSummaries != nil {
+		ctx.appliedSummaries[fn] = true
+	}
 	e := ctx.e
 	sum := e.summaries[fn]
 	if sum == nil || sum.exit == nil || sum.exit.bottom {
@@ -1974,6 +2053,8 @@ func (ctx *fixpointContext) transferCall(st *domainState, instr ssa.Instruction,
 	}
 	st.cells, st.prov, st.concurrent, st.deferred = joined.cells, joined.prov, joined.concurrent, joined.deferred
 	st.weakCells, st.weakProv = joined.weakCells, joined.weakProv
+	st.weakID, st.weakShared = joined.weakID, true
+	joined.weakShared = true
 	return result
 }
 
@@ -1988,6 +2069,7 @@ func (ctx *fixpointContext) transferApplyPlan(st *domainState, instr ssa.Instruc
 			for obj := range e.closureCreations {
 				if e.objects[obj].fn == plan.fn {
 					e.escaped[obj] = true
+					e.escapedVersion++
 					made = true
 				}
 			}
@@ -1998,10 +2080,12 @@ func (ctx *fixpointContext) transferApplyPlan(st *domainState, instr ssa.Instruc
 				// return state joins its entry.
 				obj := e.funcObj(plan.fn)
 				e.escaped[obj] = true
+				e.escapedVersion++
 				if cur, ok := e.closureCreations[obj]; ok {
 					cur.joinInto(e, st, true)
 				} else {
 					e.closureCreations[obj] = st.clone()
+					e.escapedVersion++
 				}
 			}
 		}
@@ -2009,7 +2093,7 @@ func (ctx *fixpointContext) transferApplyPlan(st *domainState, instr ssa.Instruc
 			e.dirty = true
 		}
 		if mode == transferModeGo {
-			for obj := range e.transferReachableObjects(st, append(summaryCloneValues(plan.args), plan.bindings...), false, nil) {
+			for obj := range e.transferReachableObjects(st, append(summaryCloneValues(plan.args), plan.bindings...), false, nil, 0) {
 				st.concurrent[obj] = true
 			}
 			ctx.transferApplyInterference(st, plan.fn)
@@ -2042,7 +2126,7 @@ func (ctx *fixpointContext) transferApplyPlan(st *domainState, instr ssa.Instruc
 	default: // transferCallUnseen
 		ctx.transferHavoc(st, plan)
 		if mode == transferModeGo {
-			for obj := range e.transferReachableObjects(st, plan.args, false, nil) {
+			for obj := range e.transferReachableObjects(st, plan.args, false, nil, 0) {
 				st.concurrent[obj] = true
 			}
 		}
@@ -2080,9 +2164,15 @@ func (ctx *fixpointContext) transferApplyDeferredAction(st *domainState, d *defe
 	}
 }
 
-// havoc is what an unseen call does to what it can reach: the
+// transferHavoc is what an unseen call does to what it can reach: the
 // objects and cells passed to it, and through them transitively,
-// join unknown, and a func literal passed to it escapes.
+// join unknown, and a func literal passed to it escapes. Only the
+// cells the state already holds join unknown, plus the base cell
+// of each reachable object: a field cell no store or load has
+// materialized still holds its initial unknown value when it is
+// first read, and materializing every field of every reachable
+// object is what made entry states grow without bound on the
+// corpus.
 func (ctx *fixpointContext) transferHavoc(st *domainState, plan transferCallPlan) {
 	e := ctx.e
 	roots := summaryCloneValues(plan.args)
@@ -2092,14 +2182,15 @@ func (ctx *fixpointContext) transferHavoc(st *domainState, plan transferCallPlan
 	for _, root := range roots {
 		ctx.transferEscapeFuncs(st, root)
 	}
-	reachable := e.transferReachableObjects(st, roots, false, nil)
-	// A func literal in a cell it can reach escapes too, as the
-	// address of a func variable passed to it does.
-	for obj := range reachable {
-		for _, cell := range e.transferCellsOf(obj) {
-			if val, ok := st.cells[cell]; ok {
-				ctx.transferEscapeFuncs(st, val)
-			}
+	reachable := e.transferReachableObjects(st, roots, false, nil, 0)
+	cellsByObj := make(map[int][]domainCell)
+	for cell, val := range st.cells {
+		if reachable[cell.obj] {
+			cellsByObj[cell.obj] = append(cellsByObj[cell.obj], cell)
+			// A func literal in a cell it can reach escapes
+			// too, as the address of a func variable passed
+			// to it does.
+			ctx.transferEscapeFuncs(st, val)
 		}
 	}
 	for obj := range reachable {
@@ -2108,14 +2199,26 @@ func (ctx *fixpointContext) transferHavoc(st *domainState, plan transferCallPlan
 			ctx.transferWriteProv(st, obj, domainProvUnknown, false)
 		}
 		st.concurrent[obj] = true
+		cells := cellsByObj[obj]
+		base := e.transferCellOfAddr(obj)
+		hasBase := false
+		for _, cell := range cells {
+			if cell == base {
+				hasBase = true
+				break
+			}
+		}
+		if !hasBase {
+			cells = append(cells, base)
+		}
 		// The cells it may write join unknown.
-		for _, cell := range e.transferCellsOf(obj) {
+		for _, cell := range cells {
 			typ := e.cellTypes[cell]
 			if typ == nil {
-				typ = types.Typ[types.UnsafePointer]
+				typ = transferHavocCellType(o)
 			}
 			unknown := e.domainUnknownValue(typ)
-			joined := ctx.transferLoadCell(st, cell, typ)
+			joined := st.cells[cell].clone()
 			joined.joinInto(unknown)
 			st.cells[cell] = joined
 			key := domainWeakKey{typeKey: e.objects[cell.obj].typeKey, path: cell.path}
@@ -2125,44 +2228,23 @@ func (ctx *fixpointContext) transferHavoc(st *domainState, plan transferCallPlan
 	}
 }
 
-// transferCellsOf is the cells of an domainObject an unseen call may write: what
-// it points to, its element cell, and its field cells.
-func (e *fixpointEngine) transferCellsOf(obj int) []domainCell {
-	o := e.objects[obj]
-	var cells []domainCell
-	seen := make(map[domainCell]bool)
-	add := func(cell domainCell, typ types.Type) {
-		if !seen[cell] {
-			seen[cell] = true
-			cells = append(cells, cell)
-			if e.cellTypes[cell] == nil && typ != nil {
-				e.cellTypes[cell] = typ
-			}
-		}
+// transferHavocCellType is the type of the base cell of an object
+// whose cell type no store or load has recorded.
+func transferHavocCellType(o domainObject) types.Type {
+	if o.typ == nil {
+		return types.Typ[types.UnsafePointer]
 	}
-	base := e.transferCellOfAddr(obj)
-	add(base, nil)
 	switch u := o.typ.Underlying().(type) {
 	case *types.Pointer:
-		add(domainCell{obj: base.obj, path: base.path}, u.Elem())
-		if domainIsComposite(u.Elem()) {
-			for i, ft := range domainFieldTypes(u.Elem()) {
-				add(domainCell{obj: base.obj, path: domainFieldPath(base.path, strconv.Itoa(i))}, ft)
-			}
-		}
+		return u.Elem()
 	case *types.Slice:
-		add(domainCell{obj: obj, path: "*"}, u.Elem())
+		return u.Elem()
 	case *types.Map:
-		add(domainCell{obj: obj, path: "*"}, u.Elem())
+		return u.Elem()
 	case *types.Chan:
-		add(domainCell{obj: obj, path: "*"}, u.Elem())
+		return u.Elem()
 	}
-	for cell := range e.cellTypes {
-		if cell.obj == obj {
-			add(cell, e.cellTypes[cell])
-		}
-	}
-	return cells
+	return o.typ
 }
 
 // transferPool transfers sync.Pool Get and Put: the pool is a cell,

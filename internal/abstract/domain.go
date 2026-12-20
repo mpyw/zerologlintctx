@@ -12,6 +12,7 @@ import (
 	"go/types"
 	"strconv"
 	"strings"
+	"sync/atomic"
 
 	"golang.org/x/tools/go/ssa"
 
@@ -166,6 +167,17 @@ func (v domainValue) hasToken(t int) bool {
 //declscope:shared // transfer.go use it across the abstract interpretation
 func (v *domainValue) addToken(t int) {
 	if v.hasToken(t) {
+		return
+	}
+	if t >= 0 && len(v.tokens) >= 64 && !v.hasToken(domainTokenUnknown) {
+		// A value naming more objects than the cap collapses
+		// to the unknown token, keeping nil: the state bound
+		// of docs/REDESIGN.md.
+		tokens := []int{domainTokenUnknown}
+		if v.hasToken(domainTokenNil) {
+			tokens = []int{domainTokenNil, domainTokenUnknown}
+		}
+		v.tokens = tokens
 		return
 	}
 	tokens := make([]int, 0, len(v.tokens)+1)
@@ -405,7 +417,29 @@ const domainWeakSummaryWriter = -3
 
 // domainWeakWriterCap is how many writers of one weak key, or of
 // one type's weak provenance writes, are kept apart.
-const domainWeakWriterCap = 16
+const domainWeakWriterCap = 4
+
+// domainWeakKeyCap is how many weak keys one state keeps apart.
+// Past it, a weak write collapses into the summary key of its
+// type, whose writes every load of that type joins: a precision
+// bound like domainWeakWriterCap, stated in the step-4 decisions
+// of docs/REDESIGN.md. Without it the weak layer of a package
+// with many struct types grows past memory on the corpus.
+const domainWeakKeyCap = 128
+
+// domainWeakZerologType reports whether a weak key's type is a
+// zerolog type, whose writers are kept apart past the cap: a
+// summary writer joining context provenance into every alias is
+// a miss, not a false positive.
+func domainWeakZerologType(typeKey string) bool {
+	return strings.Contains(typeKey, "github.com/rs/zerolog.")
+}
+
+// domainWeakSummaryPath is the path of the summary weak key of a
+// type.
+//
+//declscope:shared // transfer.go reads it across the abstract interpretation
+const domainWeakSummaryPath = "*weak*"
 
 // domainState is the abstract state at a program point.
 //
@@ -422,6 +456,40 @@ type domainState struct {
 	// weakProv is the weak provenance writes, by object type and
 	// writer.
 	weakProv map[string]map[int]domainProv
+	// weakID identifies the weak layer, shared between clones
+	// until a write copies it (weakShared).
+	weakID     int64
+	weakShared bool
+}
+
+// domainWeakNextID is the next weak layer identity.
+var domainWeakNextID atomic.Int64
+
+// domainWeakCopy copies the weak layer of s for writing, when it
+// is shared with a clone.
+func (s *domainState) domainWeakCopy() {
+	if !s.weakShared {
+		return
+	}
+	weakCells := make(map[domainWeakKey]map[int]domainValue, len(s.weakCells))
+	for key, writers := range s.weakCells {
+		copied := make(map[int]domainValue, len(writers))
+		for writer, val := range writers {
+			copied[writer] = val
+		}
+		weakCells[key] = copied
+	}
+	weakProv := make(map[string]map[int]domainProv, len(s.weakProv))
+	for typeKey, writers := range s.weakProv {
+		copied := make(map[int]domainProv, len(writers))
+		for writer, prov := range writers {
+			copied[writer] = prov
+		}
+		weakProv[typeKey] = copied
+	}
+	s.weakCells, s.weakProv = weakCells, weakProv
+	s.weakShared = false
+	s.weakID = domainWeakNextID.Add(1)
 }
 
 // domainWeakCellWrite weak-writes val into the cells key names, by
@@ -429,25 +497,41 @@ type domainState struct {
 //
 //declscope:shared // summary.go, transfer.go use it across the abstract interpretation
 func (s *domainState) domainWeakCellWrite(key domainWeakKey, writer int, val domainValue) bool {
-	if s.weakCells == nil {
-		s.weakCells = make(map[domainWeakKey]map[int]domainValue)
+	if len(val.fields) > 8 {
+		// A wide composite weak value collapses to unknown:
+		// joining its fields into every alias load is the
+		// other half of the weak layer's growth.
+		val = domainTokenValue(domainTokenUnknown)
+	}
+	if _, ok := s.weakCells[key]; !ok && len(s.weakCells) >= domainWeakKeyCap {
+		key = domainWeakKey{typeKey: key.typeKey, path: domainWeakSummaryPath}
 	}
 	writers := s.weakCells[key]
-	if writers == nil {
-		writers = make(map[int]domainValue)
-		s.weakCells[key] = writers
+	writerCap := domainWeakWriterCap
+	if domainWeakZerologType(key.typeKey) {
+		writerCap = 64
 	}
 	if _, ok := writers[writer]; !ok && writer != domainWeakSummaryWriter &&
-		len(writers) >= domainWeakWriterCap {
+		len(writers) >= writerCap {
 		writer = domainWeakSummaryWriter
 	}
 	if cur, ok := writers[writer]; ok {
 		joined := cur
-		if joined.joinInto(val) {
-			writers[writer] = joined
-			return true
+		if !joined.joinInto(val) {
+			return false
 		}
-		return false
+		s.domainWeakCopy()
+		s.weakCells[key][writer] = joined
+		return true
+	}
+	s.domainWeakCopy()
+	if s.weakCells == nil {
+		s.weakCells = make(map[domainWeakKey]map[int]domainValue)
+	}
+	writers = s.weakCells[key]
+	if writers == nil {
+		writers = make(map[int]domainValue)
+		s.weakCells[key] = writers
 	}
 	writers[writer] = val
 	return true
@@ -462,23 +546,31 @@ func (s *domainState) domainWeakProvWrite(typeKey string, writer int, prov domai
 	if prov == 0 {
 		return false
 	}
+	writers := s.weakProv[typeKey]
+	writerCap := domainWeakWriterCap
+	if domainWeakZerologType(typeKey) {
+		writerCap = 64
+	}
+	if _, ok := writers[writer]; !ok && writer != domainWeakSummaryWriter &&
+		len(writers) >= writerCap {
+		writer = domainWeakSummaryWriter
+	}
+	if writers[writer]|prov == writers[writer] && writers != nil {
+		if _, ok := writers[writer]; ok {
+			return false
+		}
+	}
+	s.domainWeakCopy()
 	if s.weakProv == nil {
 		s.weakProv = make(map[string]map[int]domainProv)
 	}
-	writers := s.weakProv[typeKey]
+	writers = s.weakProv[typeKey]
 	if writers == nil {
 		writers = make(map[int]domainProv)
 		s.weakProv[typeKey] = writers
 	}
-	if _, ok := writers[writer]; !ok && writer != domainWeakSummaryWriter &&
-		len(writers) >= domainWeakWriterCap {
-		writer = domainWeakSummaryWriter
-	}
-	if writers[writer]|prov != writers[writer] {
-		writers[writer] |= prov
-		return true
-	}
-	return false
+	writers[writer] |= prov
+	return true
 }
 
 // domainBottomState is the state no run reaches.
@@ -500,6 +592,7 @@ func domainNewState() *domainState {
 		deferred:   make(map[ssa.Instruction]*deferredSummaryAction),
 		weakCells:  make(map[domainWeakKey]map[int]domainValue),
 		weakProv:   make(map[string]map[int]domainProv),
+		weakID:     domainWeakNextID.Add(1),
 	}
 }
 
@@ -527,20 +620,10 @@ func (s *domainState) clone() *domainState {
 	for instr, d := range s.deferred {
 		out.deferred[instr] = d.clone()
 	}
-	for key, writers := range s.weakCells {
-		copied := make(map[int]domainValue, len(writers))
-		for writer, val := range writers {
-			copied[writer] = val
-		}
-		out.weakCells[key] = copied
-	}
-	for typeKey, writers := range s.weakProv {
-		copied := make(map[int]domainProv, len(writers))
-		for writer, prov := range writers {
-			copied[writer] = prov
-		}
-		out.weakProv[typeKey] = copied
-	}
+	out.weakCells, out.weakProv = s.weakCells, s.weakProv
+	out.weakID = s.weakID
+	out.weakShared = true
+	s.weakShared = true
 	return out
 }
 
@@ -638,6 +721,9 @@ func (s *domainState) joinInto(e *fixpointEngine, o *domainState, pathJoin bool)
 			s.deferred[instr] = d.clone()
 			changed = true
 		}
+	}
+	if s.weakID != 0 && s.weakID == o.weakID {
+		return changed
 	}
 	for key, writers := range o.weakCells {
 		for writer, val := range writers {
@@ -797,7 +883,16 @@ func domainFieldTypes(t types.Type) []types.Type {
 //
 //declscope:shared // summary.go, transfer.go use it across the abstract interpretation
 func (e *fixpointEngine) domainUnknownValue(t types.Type) domainValue {
-	return e.domainUnknownOriginValue(t, "", false, nil)
+	if t == nil {
+		return domainTokenValue(domainTokenUnknown)
+	}
+	key := domainTypeString(t)
+	if v, ok := e.unknownValues[key]; ok {
+		return v
+	}
+	v := e.domainUnknownOriginValue(t, "", false, nil)
+	e.unknownValues[key] = v
+	return v
 }
 
 // domainUnknownOriginValue is a value of type t from the unknown

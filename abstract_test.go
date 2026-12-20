@@ -33,6 +33,16 @@ func withAbstract(t *testing.T, f func()) {
 // TestAbstractIssues runs the abstract interpretation of #454 on
 // the shapes of the open issues it is for (#431, #438, #441, #442,
 // #446, #447, #448, #453), under testdata/src/zerologabstract.
+// TestAbstractCappedFallback lowers the round cap to one: the
+// fixpoint cannot converge, so every terminator is reported
+// rather than judged silent on a state below the fixpoint.
+func TestAbstractCappedFallback(t *testing.T) {
+	t.Setenv("ZLC_ABSTRACT_MAX_ROUNDS", "1")
+	withAbstract(t, func() {
+		analysistest.Run(t, analysistest.TestData(), zerologlintctx.Analyzer, "zerologabstract/capped")
+	})
+}
+
 func TestAbstractIssues(t *testing.T) {
 	withAbstract(t, func() {
 		analysistest.Run(t, analysistest.TestData(), zerologlintctx.Analyzer, "zerologabstract/issues")

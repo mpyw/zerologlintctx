@@ -5,6 +5,8 @@ import (
 	"fmt"
 	"go/token"
 	"go/types"
+	"os"
+	"strconv"
 	"strings"
 
 	"golang.org/x/tools/go/analysis/passes/buildssa"
@@ -42,7 +44,13 @@ type Checker struct {
 
 // NewChecker creates a checker for one package.
 func NewChecker() *Checker {
-	return &Checker{engine: newFixpointEngine(), reported: make(map[token.Pos]bool)}
+	c := &Checker{engine: newFixpointEngine(), reported: make(map[token.Pos]bool)}
+	// ZLC_ABSTRACT_MAX_ROUNDS lowers the round cap, for the
+	// capped fallback test and its control.
+	if n, err := strconv.Atoi(os.Getenv("ZLC_ABSTRACT_MAX_ROUNDS")); err == nil && n > 0 {
+		c.engine.maxRoundsCap = n
+	}
+	return c
 }
 
 // Analyze runs the analysis over the package of info.
@@ -87,7 +95,11 @@ func (c *Checker) CheckFunction(fn *ssa.Function, ctxName string, report func(po
 			findings[instr] = f
 		}
 		for _, f := range findings {
-			if !f.report || f.pos == token.NoPos || c.reported[f.pos] {
+			// A capped fixpoint has not reached the least
+			// fixpoint: its state is below it, so a silent
+			// verdict there can be a miss. Report every
+			// terminator instead, erring toward reporting.
+			if !f.report && !c.engine.capped || f.pos == token.NoPos || c.reported[f.pos] {
 				continue
 			}
 			if callee == fn && !checkCtxInScopeAt(scope, ctxName, f.pos) {

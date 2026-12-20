@@ -28,6 +28,24 @@ type fixpointEngine struct {
 	deferredJudged   map[ssa.Instruction]bool
 	extraFindings    map[*ssa.Function]map[ssa.Instruction]checkFinding
 	dirty            bool // an entry state grew during this round
+	// escapedVersion counts escaped-literal and creation
+	// changes, for deciding what to re-analyze.
+	escapedVersion int
+	// writtenCells is every cell a function has written, kept
+	// through cell pruning so its summary exit still holds them.
+	writtenCells map[*ssa.Function]map[domainCell]bool
+	// rounds is the current summary round; entryWeakIDs the weak
+	// layers already joined into each entry state; unknownValues
+	// caches the generic unknown value by type.
+	rounds int
+	// maxRoundsCap overrides the round cap in tests; zero is the
+	// default.
+	maxRoundsCap  int
+	entryWeakIDs  map[*ssa.Function]map[int64]bool
+	unknownValues map[string]domainValue
+	// capped is whether the round cap fired; check.go then
+	// reports every terminator.
+	capped bool
 
 	//declscope:private
 	objByKey map[string]int
@@ -37,10 +55,27 @@ type fixpointEngine struct {
 	funcList []*ssa.Function
 	//declscope:private
 	infos map[*ssa.Function]*fixpointFuncInfo
+	// analyzedEntries is the entry state each function was last
+	// analyzed with; a function whose entry is unchanged and
+	// that no changed summary reaches is not re-analyzed.
+	//
 	//declscope:private
-	rounds int
+	analyzedEntries map[*ssa.Function]*domainState
+	//
 	//declscope:private
-	capped bool
+	summaryDirty bool
+	// summaryVersions counts summary changes per function, and
+	// analyzedSummaryVersions the versions a function applied at
+	// its last analysis.
+	//
+	//declscope:private
+	summaryVersions map[*ssa.Function]int
+	//
+	//declscope:private
+	analyzedSummaryVersions map[*ssa.Function]map[*ssa.Function]int
+	//
+	//declscope:private
+	analyzedEscapedVersion map[*ssa.Function]int
 	// identityAncestors caches transferIdentityAncestors by value.
 	identityAncestors map[ssa.Value]map[ssa.Value]bool
 }
@@ -48,19 +83,26 @@ type fixpointEngine struct {
 //declscope:shared // check.go use it across the abstract interpretation
 func newFixpointEngine() *fixpointEngine {
 	return &fixpointEngine{
-		objByKey:         make(map[string]int),
-		cellTypes:        make(map[domainCell]types.Type),
-		funcs:            make(map[*ssa.Function]bool),
-		entries:          make(map[*ssa.Function]*domainState),
-		summaries:        make(map[*ssa.Function]*functionSummary),
-		findings:         make(map[*ssa.Function]map[ssa.Instruction]checkFinding),
-		infos:            make(map[*ssa.Function]*fixpointFuncInfo),
-		callEdges:        make(map[*ssa.Function]map[*ssa.Function]bool),
-		closureCreations: make(map[int]*domainState),
-		escaped:          make(map[int]bool),
-		deferredSeen:     make(map[ssa.Instruction]*summaryDeferredSeen),
-		deferredJudged:   make(map[ssa.Instruction]bool),
-		extraFindings:    make(map[*ssa.Function]map[ssa.Instruction]checkFinding),
+		objByKey:                make(map[string]int),
+		cellTypes:               make(map[domainCell]types.Type),
+		funcs:                   make(map[*ssa.Function]bool),
+		entries:                 make(map[*ssa.Function]*domainState),
+		summaries:               make(map[*ssa.Function]*functionSummary),
+		findings:                make(map[*ssa.Function]map[ssa.Instruction]checkFinding),
+		infos:                   make(map[*ssa.Function]*fixpointFuncInfo),
+		callEdges:               make(map[*ssa.Function]map[*ssa.Function]bool),
+		closureCreations:        make(map[int]*domainState),
+		escaped:                 make(map[int]bool),
+		deferredSeen:            make(map[ssa.Instruction]*summaryDeferredSeen),
+		deferredJudged:          make(map[ssa.Instruction]bool),
+		extraFindings:           make(map[*ssa.Function]map[ssa.Instruction]checkFinding),
+		analyzedEntries:         make(map[*ssa.Function]*domainState),
+		summaryVersions:         make(map[*ssa.Function]int),
+		analyzedSummaryVersions: make(map[*ssa.Function]map[*ssa.Function]int),
+		analyzedEscapedVersion:  make(map[*ssa.Function]int),
+		entryWeakIDs:            make(map[*ssa.Function]map[int64]bool),
+		unknownValues:           make(map[string]domainValue),
+		writtenCells:            make(map[*ssa.Function]map[domainCell]bool),
 	}
 }
 
@@ -77,14 +119,44 @@ func (e *fixpointEngine) analyze(info *buildssa.SSA) {
 			e.ensureFunc(init)
 		}
 	}
-	const maxRounds = 100
+	maxRounds := 100
+	if e.maxRoundsCap > 0 {
+		maxRounds = e.maxRoundsCap
+	}
 	for {
 		for e.rounds = 0; e.rounds < maxRounds; e.rounds++ {
 			e.dirty = false
+			e.summaryDirty = false
 			// funcList grows as closures and wrappers are found.
 			for i := 0; i < len(e.funcList); i++ {
-				if e.analyzeFunction(e.funcList[i]) {
+				fn := e.funcList[i]
+				if last, ok := e.analyzedEntries[fn]; ok &&
+					e.analyzedEscapedVersion[fn] == e.escapedVersion {
+					entry := e.entries[fn]
+					if entry == nil || entry.bottom || len(fn.Blocks) == 0 {
+						continue
+					}
+					stale := false
+					for callee, version := range e.analyzedSummaryVersions[fn] {
+						if e.summaryVersions[callee] != version {
+							stale = true
+							break
+						}
+					}
+					if !stale {
+						probe := last.clone()
+						if !probe.joinInto(e, entry, false) {
+							continue
+						}
+					}
+				}
+				if e.analyzeFunction(fn) {
 					e.dirty = true
+					e.summaryDirty = true
+					e.summaryVersions[fn]++
+				}
+				if entry := e.entries[fn]; entry != nil && !entry.bottom {
+					e.analyzedEntries[fn] = entry.clone()
 				}
 			}
 			if !e.dirty {
@@ -242,6 +314,12 @@ func (e *fixpointEngine) originObj(origin string, typ types.Type, single bool, f
 			kind: domainObjectUnknown, typ: typ, loop: true, unknown: true,
 			defaultProv: domainProvUnknown,
 		})
+	}
+	if _, ok := e.objByKey["origin:"+origin+":"+domainTypeString(typ)]; !ok && len(e.objects) >= 4000 {
+		// Past the object cap a new origin is the generic
+		// unknown object of its type: the state bound of
+		// docs/REDESIGN.md.
+		return e.originObj("", typ, false, nil)
 	}
 	return e.newObj("origin:"+origin+":"+domainTypeString(typ), domainObject{
 		kind: domainObjectUnknown, typ: typ, siteFn: fn, unknown: true, single: single,
@@ -499,6 +577,8 @@ type fixpointContext struct {
 	block    *ssa.BasicBlock
 	writes   *fixpointWriteSet // writes of the block being transferred
 	findings map[ssa.Instruction]checkFinding
+	// appliedSummaries is the summaries this analysis applied.
+	appliedSummaries map[*ssa.Function]bool
 
 	returnStates []*domainState
 	ret          domainValue
@@ -530,8 +610,17 @@ func (e *fixpointEngine) analyzeFunction(fn *ssa.Function) bool {
 	}
 	ctx := &fixpointContext{
 		e: e, fn: fn, info: e.infoOf(fn),
-		findings: make(map[ssa.Instruction]checkFinding),
+		findings:         make(map[ssa.Instruction]checkFinding),
+		appliedSummaries: make(map[*ssa.Function]bool),
 	}
+	defer func() {
+		versions := make(map[*ssa.Function]int, len(ctx.appliedSummaries))
+		for callee := range ctx.appliedSummaries {
+			versions[callee] = e.summaryVersions[callee]
+		}
+		e.analyzedSummaryVersions[fn] = versions
+		e.analyzedEscapedVersion[fn] = e.escapedVersion
+	}()
 	ins := make([]*domainState, len(fn.Blocks))
 	outs := make([]*domainState, len(fn.Blocks))
 	edges := make(map[[2]int]*domainState)
@@ -615,6 +704,10 @@ func (ctx *fixpointContext) summarize(ins []*domainState, blockWrites []*fixpoin
 	for _, w := range blockWrites {
 		for c := range w.cells {
 			sum.mayCells[c] = true
+			if ctx.e.writtenCells[ctx.fn] == nil {
+				ctx.e.writtenCells[ctx.fn] = make(map[domainCell]bool)
+			}
+			ctx.e.writtenCells[ctx.fn][c] = true
 		}
 		for obj := range w.prov {
 			sum.mayProv[obj] = true
@@ -723,6 +816,9 @@ func (ctx *fixpointContext) summarize(ins []*domainState, blockWrites []*fixpoin
 		}
 		filtered.weakCells = exit.weakCells
 		filtered.weakProv = exit.weakProv
+		filtered.weakID = exit.weakID
+		filtered.weakShared = true
+		exit.weakShared = true
 		exit = filtered
 	}
 	sum.exit = exit

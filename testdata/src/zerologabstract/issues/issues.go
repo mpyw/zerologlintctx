@@ -281,3 +281,28 @@ func issue453NoLoop(ctx context.Context, l zerolog.Logger, p, q *issue453Box) {
 	q.e = l.Info()
 	p.e.Msg("453 no loop") // want `zerolog call chain missing .Ctx\(ctx\)`
 }
+
+// ===== Step 4: one unknown object per origin, may-alias weak writes =====
+
+// A store through a pointer parameter, read back through the same
+// pointer, is silent: the store is strong on its own cell.
+func step4SamePointer(ctx context.Context, p *zerolog.Logger) {
+	*p = p.With().Ctx(ctx).Logger()
+	p.Info().Msg("same pointer") // OK
+}
+
+// The same store through another pointer that may alias it is a
+// weak write into the cell read here, so this reports.
+func step4OtherPointer(ctx context.Context, p, q *zerolog.Logger, log zerolog.Logger) {
+	*p = p.With().Ctx(ctx).Logger()
+	*q = log
+	p.Info().Msg("other pointer") // want `zerolog call chain missing .Ctx\(ctx\)`
+}
+
+// A fresh Ctx in place through one pointer parameter weak-writes
+// the provenance of the may-alias event through the other.
+func step4FreshCtxOtherPointer(ctx context.Context, p, q **zerolog.Event) {
+	(*p).Ctx(ctx)
+	(*q).Ctx(context.Background())
+	(*p).Msg("fresh through other") // want `zerolog call chain missing .Ctx\(ctx\)`
+}
