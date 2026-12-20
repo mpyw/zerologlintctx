@@ -35,6 +35,7 @@ import ZerologLintCtx
 #print axioms ZerologLintCtx.Abstract.Alpha2.mono_cells
 #print axioms ZerologLintCtx.Abstract.EvalAddr.place_of_place
 #print axioms ZerologLintCtx.Abstract.Holder.mono_state
+#print axioms ZerologLintCtx.Abstract.LoggedFineObj.update
 #print axioms ZerologLintCtx.Abstract.PathCorr.append_elem
 #print axioms ZerologLintCtx.Abstract.PathCorr.append_fld
 #print axioms ZerologLintCtx.Abstract.PathCorr.cons_inv
@@ -42,9 +43,18 @@ import ZerologLintCtx
 #print axioms ZerologLintCtx.Abstract.PathCorr.head_cases
 #print axioms ZerologLintCtx.Abstract.PathCorr.head_cover_ne_none
 #print axioms ZerologLintCtx.Abstract.PathCorr.length_eq
+#print axioms ZerologLintCtx.Abstract.ReachTok.mono
 #print axioms ZerologLintCtx.Abstract.ReachTok_mono
+#print axioms ZerologLintCtx.Abstract.SilentCapable.of_le
 #print axioms ZerologLintCtx.Abstract.SilentCapable.subset
+#print axioms ZerologLintCtx.Abstract.SilentExcept.of_le
 #print axioms ZerologLintCtx.Abstract.SilentExcept.subset
+#print axioms ZerologLintCtx.Abstract.Sources.meets_inter_stored
+#print axioms ZerologLintCtx.Abstract.Sources.meets_union_left
+#print axioms ZerologLintCtx.Abstract.ValToken.addr_inv
+#print axioms ZerologLintCtx.Abstract.ValToken.closure_inv
+#print axioms ZerologLintCtx.Abstract.ValToken.obj_inv
+#print axioms ZerologLintCtx.Abstract.ValToken.unknown_token
 #print axioms ZerologLintCtx.Abstract.abstractStates_le_preFix
 #print axioms ZerologLintCtx.Abstract.bodyExits_le_flow
 #print axioms ZerologLintCtx.Abstract.callFn_le_abstractStates
@@ -62,6 +72,7 @@ import ZerologLintCtx
 #print axioms ZerologLintCtx.Abstract.concProvs_nonempty
 #print axioms ZerologLintCtx.Abstract.deferred_le_closureEntryState
 #print axioms ZerologLintCtx.Abstract.derivedProvs_mono
+#print axioms ZerologLintCtx.Abstract.derivedProvs_nonempty
 #print axioms ZerologLintCtx.Abstract.derivedState_mono
 #print axioms ZerologLintCtx.Abstract.derived_le_flow
 #print axioms ZerologLintCtx.Abstract.dropProvs_mono

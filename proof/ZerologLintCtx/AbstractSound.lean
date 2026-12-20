@@ -3587,6 +3587,181 @@ def Inv.initial {p : Prog} {s : CState} (hwf : p.wf = true)
       rw [hop] at hm
       cases hm
 
+/-! ## Transport lemmas for preservation -/
+
+theorem ReachTok.mono {a a' : AState} (hle : a.le a') {t : Token}
+    (h : ReachTok a t) : ReachTok a' t := by
+  induction h with
+  | val hdefs hvals =>
+    exact .val (hle.2.2.2.2 _ hdefs) (hle.1 _ _ hvals)
+  | cell _ hcells ih =>
+    exact .cell ih (hle.2.1 _ _ hcells)
+
+theorem SilentExcept.of_le {a a' : AState} {T T' : AVal} {aobj : AObj}
+    (hle : a.le a') (hsub : ∀ t, T t → T' t)
+    (hprov : ∀ o, T (.obj o) → ∃ q, a.prov o q)
+    (h : SilentExcept a' T' aobj) : SilentExcept a T aobj := by
+  intro t ht
+  rcases h t (hsub t ht) with rfl | hsil
+  · exact Or.inl rfl
+  · refine Or.inr ?_
+    cases t with
+    | obj o =>
+      exact tokenSilent_of_le (fun q hq => hle.2.2.1 o q hq)
+        (hprov o ht) hsil
+    | nil => exact hsil
+    | unknown => cases hsil
+    | addr c => cases hsil
+
+theorem SilentCapable.of_le {a a' : AState} {T T' : AVal}
+    (hle : a.le a') (hsub : ∀ t, T t → T' t)
+    (hprov : ∀ o, T (.obj o) → ∃ q, a.prov o q)
+    (h : SilentCapable a' T') : SilentCapable a T := by
+  intro t ht
+  have hsil := h t (hsub t ht)
+  cases t with
+  | obj o =>
+    exact tokenSilent_of_le (fun q hq => hle.2.2.1 o q hq)
+      (hprov o ht) hsil
+  | nil => exact hsil
+  | unknown => cases hsil
+  | addr c => cases hsil
+
+theorem ValToken.obj_inv {p : Prog} {R : Nat → AObj → Prop}
+    {iv : Nat → Nat} {o : Nat} {aobj : AObj}
+    (h : ValToken p R iv (.obj o) (.obj aobj)) : R o aobj := h
+
+theorem ValToken.addr_inv {p : Prog} {R : Nat → AObj → Prop}
+    {iv : Nat → Nat} {inst : Nat} {path : List CSel} {c : ACell}
+    (h : ValToken p R iv (.addr inst path) (.addr c)) :
+    R inst c.obj ∧ PathCorr iv path c.path := h
+
+theorem ValToken.closure_inv {p : Prog} {R : Nat → AObj → Prop}
+    {iv : Nat → Nat} {e x : Nat} {env : Nat → CVal}
+    {defs : Nat → Prop}
+    (h : ValToken p R iv (.closure e env defs) (.obj (.site x))) :
+    p.ops[x]? = some (.mkClosure e) := h
+
+theorem ValToken.unknown_token {p : Prog} {R : Nat → AObj → Prop}
+    {iv : Nat → Nat} (w : CVal) : ValToken p R iv w .unknown := by
+  cases w <;> trivial
+
+/-- A heap update at one identity keeps another identity's
+logged-fine state, and keeps its own where the new state is
+disabled or carries a source, or the old one was disabled. -/
+theorem LoggedFineObj.update {s : CState} {o o' : Nat} {pr' : CProv}
+    (h : LoggedFineObj s o)
+    (hnew : o' = o → pr'.disabled = true ∨
+      Sources.meets Sources.all pr'.src = true ∨
+      (∃ pr, s.heap o = some pr ∧ pr.disabled = true ∧
+        pr'.disabled = pr.disabled)) :
+    LoggedFineObj
+      ({ s with heap := fun o'' => if o'' = o' then some pr'
+        else s.heap o'' }) o := by
+  obtain ⟨pr, hheap, hfine⟩ := h
+  by_cases ho : o = o'
+  · subst ho
+    refine ⟨pr', by simp, ?_⟩
+    rcases hnew rfl with hdis | hsrc | ⟨pr₀, hheap₀, hdis, hdis'⟩
+    · exact Or.inl hdis
+    · exact Or.inr hsrc
+    · exact Or.inl (by rw [hdis', hdis])
+  · refine ⟨pr, by simp only [ho, if_false]; exact hheap, hfine⟩
+
+theorem Sources.meets_union_left {a b : Sources}
+    (h : Sources.meets Sources.all a = true) :
+    Sources.meets Sources.all (Sources.union a b) = true := by
+  rcases a with ⟨a₁, a₂, a₃⟩
+  rcases b with ⟨b₁, b₂, b₃⟩
+  cases a₁ <;> cases a₂ <;> cases a₃ <;>
+    cases b₁ <;> cases b₂ <;> cases b₃ <;>
+    simp_all [Sources.meets, Sources.inter, Sources.union,
+      Sources.all, Sources.empty]
+
+theorem Sources.meets_inter_stored {a : Sources}
+    (h : Sources.meets Sources.all (Sources.inter a Entry.Policy.stored)
+      = true) :
+    Sources.meets Sources.all a = true := by
+  rcases a with ⟨a₁, a₂, a₃⟩
+  cases a₁ <;> cases a₂ <;> cases a₃ <;>
+    simp_all [Sources.meets, Sources.inter, Sources.all,
+      Sources.empty, Entry.Policy.stored]
+
+/-- The provenance sets a derived object may have are nonempty
+where the receiver's is, for the effects that make an object from
+a receiver. -/
+theorem derivedProvs_nonempty {e : Entry} {ctx : CtxVal} {ps : ProvSet}
+    (hmakes : makesObject e = true)
+    (hctx : ctx .other ∨ ctx .fresh)
+    (hne : (∃ q, ps q) ∨ e.effect = .emptySlot ∨
+      e.effect = .fromGlobal ∨ e.effect = .returnsStored) :
+    ∃ q, derivedProvs e ctx ps q ∨
+      (e.effect = .returnsStored ∧ ¬ ctx .other ∧ ¬ ctx .fresh) := by
+  unfold derivedProvs
+  cases heff : e.effect with
+  | copiesSlot =>
+    rcases hne with hne | h | h | h
+    · exact ⟨hne.choose, Or.inl hne.choose_spec⟩
+    · rw [heff] at h; cases h
+    · rw [heff] at h; cases h
+    · rw [heff] at h; cases h
+  | dropsSlot =>
+    rcases hne with ⟨q, hq⟩ | h | h | h
+    · unfold dropProvs
+      cases q with
+      | stored => exact ⟨.stored, Or.inl (Or.inl ⟨rfl, Or.inl hq⟩)⟩
+      | unknown => exact ⟨.stored, Or.inl (Or.inl ⟨rfl, Or.inr hq⟩)⟩
+      | none =>
+        exact ⟨.none, Or.inl (Or.inr (Or.inl ⟨rfl, Or.inl hq⟩))⟩
+      | event =>
+        exact ⟨.none, Or.inl (Or.inr (Or.inl
+          ⟨rfl, Or.inr (Or.inl hq)⟩))⟩
+      | context =>
+        exact ⟨.none, Or.inl (Or.inr (Or.inl
+          ⟨rfl, Or.inr (Or.inr (Or.inl hq))⟩))⟩
+      | fresh =>
+        exact ⟨.none, Or.inl (Or.inr (Or.inl
+          ⟨rfl, Or.inr (Or.inr (Or.inr (Or.inl hq)))⟩))⟩
+      | disabled =>
+        exact ⟨.disabled, Or.inl (Or.inr (Or.inr ⟨rfl, hq⟩))⟩
+    · rw [heff] at h; cases h
+    · rw [heff] at h; cases h
+    · rw [heff] at h; cases h
+  | setsSlot b =>
+    cases b with
+    | true =>
+      unfold makesObject at hmakes
+      rw [heff] at hmakes
+      cases hmakes
+    | false =>
+      rcases hne with ⟨q, hq⟩ | h | h | h
+      · unfold setCtxProvs
+        by_cases hother : ctx .other
+        · exact ⟨provOfSource e.recv,
+            Or.inl ⟨⟨q, hq⟩, Or.inl ⟨rfl, hother⟩⟩⟩
+        · by_cases hfresh : ctx .fresh
+          · exact ⟨.fresh,
+              Or.inl ⟨⟨q, hq⟩, Or.inr (Or.inl ⟨rfl, hfresh⟩)⟩⟩
+          · rcases hctx with h | h
+            · exact absurd h hother
+            · exact absurd h hfresh
+      · rw [heff] at h; cases h
+      · rw [heff] at h; cases h
+      · rw [heff] at h; cases h
+  | emptySlot => exact ⟨.none, Or.inl rfl⟩
+  | fromGlobal => exact ⟨.unknown, Or.inl rfl⟩
+  | returnsStored =>
+    by_cases hother : ctx .other
+    · exact ⟨.stored, Or.inl (Or.inl ⟨rfl, hother⟩)⟩
+    · by_cases hfresh : ctx .fresh
+      · exact ⟨.fresh, Or.inl (Or.inr ⟨rfl, hfresh⟩)⟩
+      · exact ⟨.stored, Or.inr ⟨rfl, hother, hfresh⟩⟩
+  | _ =>
+    unfold makesObject at hmakes
+    rw [heff] at hmakes
+    cases hmakes
+
+
 end Abstract
 
 end ZerologLintCtx
