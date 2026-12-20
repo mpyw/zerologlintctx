@@ -1,7 +1,7 @@
 // Types of the domain: relevance, composites, unknown and zero values.
 //
 //declscope:namespace domain
-package abstract
+package domain
 
 import (
 	"fmt"
@@ -13,23 +13,21 @@ import (
 	"github.com/mpyw/zerologlintctx/internal/zerologapi"
 )
 
-// domainRelevantType reports whether a value of type t may carry
+// RelevantType reports whether a value of type t may carry
 // what the verdict reads: a zerolog value, a context, a func value
 // whose summary writes, an interface that may hold any of those,
 // or a composite or container that may hold a relevant value.
 // The state holds no token, cell, weak write or provenance for an
 // irrelevant type (the relevance slicing of docs/REDESIGN.md,
 // step 5); a basic value is kept only as a constant.
-//
-//declscope:shared // the abstract domain, read by every other stage
-func (e *fixpointEngine) domainRelevantType(t types.Type) bool {
+func (e *Table) RelevantType(t types.Type) bool {
 	if t == nil {
 		return false
 	}
 	if v, ok := e.relevantTypes[t]; ok {
 		return v
 	}
-	v, tainted := e.domainRelevantTypeIn(t, make(map[types.Type]bool))
+	v, tainted := e.relevantTypeIn(t, make(map[types.Type]bool))
 	if !tainted {
 		if e.relevantTypes == nil {
 			e.relevantTypes = make(map[types.Type]bool)
@@ -39,12 +37,12 @@ func (e *fixpointEngine) domainRelevantType(t types.Type) bool {
 	return v
 }
 
-// domainRelevantTypeIn is domainRelevantType under the types
+// relevantTypeIn is RelevantType under the types
 // already being decided in active: a cycle through a recursive
 // type contributes nothing by itself, and a result that depended
 // on that is tainted and not cached, since the ancestor may yet
 // turn out relevant through another field.
-func (e *fixpointEngine) domainRelevantTypeIn(t types.Type, active map[types.Type]bool) (bool, bool) {
+func (e *Table) relevantTypeIn(t types.Type, active map[types.Type]bool) (bool, bool) {
 	if zerologapi.TypeOf(t) != zerologapi.TypeNone || zerologapi.IsContextType(t) {
 		return true, false
 	}
@@ -59,7 +57,7 @@ func (e *fixpointEngine) domainRelevantTypeIn(t types.Type, active map[types.Typ
 	anyOf := func(ts []types.Type) (bool, bool) {
 		tainted := false
 		for _, ft := range ts {
-			v, tt := e.domainRelevantTypeIn(ft, active)
+			v, tt := e.relevantTypeIn(ft, active)
 			tainted = tainted || tt
 			if v {
 				return true, tainted
@@ -71,15 +69,15 @@ func (e *fixpointEngine) domainRelevantTypeIn(t types.Type, active map[types.Typ
 	case *types.Basic:
 		return u.Kind() == types.UnsafePointer, false
 	case *types.Pointer:
-		return e.domainRelevantTypeIn(u.Elem(), active)
+		return e.relevantTypeIn(u.Elem(), active)
 	case *types.Slice:
-		return e.domainRelevantTypeIn(u.Elem(), active)
+		return e.relevantTypeIn(u.Elem(), active)
 	case *types.Map:
-		return e.domainRelevantTypeIn(u.Elem(), active)
+		return e.relevantTypeIn(u.Elem(), active)
 	case *types.Chan:
-		return e.domainRelevantTypeIn(u.Elem(), active)
+		return e.relevantTypeIn(u.Elem(), active)
 	case *types.Array:
-		return e.domainRelevantTypeIn(u.Elem(), active)
+		return e.relevantTypeIn(u.Elem(), active)
 	case *types.Interface, *types.Signature:
 		// An interface may hold a zerolog value or a func
 		// literal; a func value's summary may write what it
@@ -101,11 +99,9 @@ func (e *fixpointEngine) domainRelevantTypeIn(t types.Type, active map[types.Typ
 	return false, false
 }
 
-// domainBasicType reports whether t is a basic type whose value
+// BasicType reports whether t is a basic type whose value
 // the state keeps as a constant, for branch and index folding.
-//
-//declscope:shared // the abstract domain, read by every other stage
-func domainBasicType(t types.Type) bool {
+func BasicType(t types.Type) bool {
 	if t == nil {
 		return false
 	}
@@ -113,19 +109,15 @@ func domainBasicType(t types.Type) bool {
 	return ok && basic.Kind() != types.UnsafePointer
 }
 
-// domainKeepType reports whether the state holds a value of type
+// KeepType reports whether the state holds a value of type
 // t at all: a relevant type, or a basic type as a constant.
-//
-//declscope:shared // the abstract domain, read by every other stage
-func (e *fixpointEngine) domainKeepType(t types.Type) bool {
-	return domainBasicType(t) || e.domainRelevantType(t)
+func (e *Table) KeepType(t types.Type) bool {
+	return BasicType(t) || e.RelevantType(t)
 }
 
-// domainTypeString names a type with package paths, for unknown
+// typeString names a type with package paths, for unknown
 // objects, cached by type in the engine.
-//
-//declscope:shared // the abstract domain, read by every other stage
-func (e *fixpointEngine) domainTypeString(t types.Type) string {
+func (e *Table) typeString(t types.Type) string {
 	if s, ok := e.typeStrings[t]; ok {
 		return s
 	}
@@ -137,11 +129,9 @@ func (e *fixpointEngine) domainTypeString(t types.Type) string {
 	return s
 }
 
-// domainIsComposite reports whether a value of type t is held by its
+// IsComposite reports whether a value of type t is held by its
 // fields: a struct or array that is not a zerolog type, or a tuple.
-//
-//declscope:shared // the abstract domain, read by every other stage
-func domainIsComposite(t types.Type) bool {
+func IsComposite(t types.Type) bool {
 	if zerologapi.TypeOf(t) != zerologapi.TypeNone {
 		return false
 	}
@@ -157,10 +147,8 @@ func domainIsComposite(t types.Type) bool {
 	return false
 }
 
-// domainFieldTypes returns the types of the fields of a composite type.
-//
-//declscope:shared // the abstract domain, read by every other stage
-func domainFieldTypes(t types.Type) []types.Type {
+// FieldTypes returns the types of the fields of a composite type.
+func FieldTypes(t types.Type) []types.Type {
 	switch u := t.Underlying().(type) {
 	case *types.Struct:
 		out := make([]types.Type, u.NumFields())
@@ -184,149 +172,139 @@ func domainFieldTypes(t types.Type) []types.Type {
 	return nil
 }
 
-// domainUnknownValue is a value of type t the analysis cannot see,
+// UnknownValue is a value of type t the analysis cannot see,
 // with no origin it can name: the generic unknown object of its
 // type, summarizing many instances.
-//
-//declscope:shared // the abstract domain, read by every other stage
-func (e *fixpointEngine) domainUnknownValue(t types.Type) domainValue {
+func (e *Table) UnknownValue(t types.Type) Value {
 	if t == nil {
-		return domainTokenValue(domainTokenUnknown)
+		return TokenValue(TokenUnknown)
 	}
 	if v, ok := e.unknownValues[t]; ok {
 		return v
 	}
-	v := e.domainUnknownOriginValue(t, "", false, nil)
+	v := e.UnknownOriginValue(t, "", false, nil)
 	if e.unknownValues == nil {
-		e.unknownValues = make(map[types.Type]domainValue)
+		e.unknownValues = make(map[types.Type]Value)
 	}
 	e.unknownValues[t] = v
 	return v
 }
 
-// domainUnknownOriginValue is a value of type t from the unknown
+// UnknownOriginValue is a value of type t from the unknown
 // origin origin names, in the function fn: one unknown object of
 // that origin and type. single says the origin is one concrete
 // instance for the whole run, as a parameter is. An empty origin
 // is the generic unknown object of the type. The fields of a
 // composite value are origins under it, field by field.
-//
-//declscope:shared // the abstract domain, read by every other stage
-func (e *fixpointEngine) domainUnknownOriginValue(t types.Type, origin string, single bool, fn *ssa.Function) domainValue {
-	return e.domainUnknownOriginDepth(t, origin, single, fn, 0)
+func (e *Table) UnknownOriginValue(t types.Type, origin string, single bool, fn *ssa.Function) Value {
+	return e.unknownOriginDepth(t, origin, single, fn, 0)
 }
 
-// domainUnknownOriginDepth is domainUnknownOriginValue for an
+// unknownOriginDepth is UnknownOriginValue for an
 // origin depth materialized cells from its root.
-func (e *fixpointEngine) domainUnknownOriginDepth(t types.Type, origin string, single bool, fn *ssa.Function, depth int) domainValue {
+func (e *Table) unknownOriginDepth(t types.Type, origin string, single bool, fn *ssa.Function, depth int) Value {
 	if t == nil {
-		return domainTokenValue(domainTokenUnknown)
+		return TokenValue(TokenUnknown)
 	}
-	if domainIsComposite(t) {
-		v := domainValue{fields: make(map[int]*domainValue)}
-		for i, ft := range domainFieldTypes(t) {
-			if !e.domainKeepType(ft) {
+	if IsComposite(t) {
+		v := Value{Fields: make(map[int]*Value)}
+		for i, ft := range FieldTypes(t) {
+			if !e.KeepType(ft) {
 				continue
 			}
 			fieldOrigin := ""
 			if origin != "" {
 				fieldOrigin = origin + "/" + strconv.Itoa(i)
 			}
-			f := e.domainUnknownOriginDepth(ft, fieldOrigin, single, fn, depth)
-			v.fields[i] = &f
+			f := e.unknownOriginDepth(ft, fieldOrigin, single, fn, depth)
+			v.Fields[i] = &f
 		}
 		return v
 	}
-	if !e.domainRelevantType(t) {
-		return domainValue{}
+	if !e.RelevantType(t) {
+		return Value{}
 	}
 	switch t.Underlying().(type) {
 	case *types.Pointer, *types.Interface, *types.Slice, *types.Map, *types.Chan:
-		v := domainObjectValue(e.originObj(origin, t, single, fn, depth))
+		v := ObjectValue(e.OriginObj(origin, t, single, fn, depth))
 		if zerologapi.IsContextType(t) {
-			v.fresh = domainOtherOnly
+			v.Fresh = OtherOnly
 		}
 		return v
 	case *types.Signature:
-		return domainTokenValue(domainTokenUnknown)
+		return TokenValue(TokenUnknown)
 	}
 	if zerologapi.TypeOf(t) != zerologapi.TypeNone {
-		return domainObjectValue(e.originObj(origin, t, single, fn, depth))
+		return ObjectValue(e.OriginObj(origin, t, single, fn, depth))
 	}
-	return domainValue{}
+	return Value{}
 }
 
-// domainMaterializedValue is the unknown value a load of cell
+// MaterializedValue is the unknown value a load of cell
 // first materializes, for an unknown or global object: the origin
 // of that cell, one deeper than its object. Past the depth bound,
 // and for the generic unknown object, it is the generic unknown
 // object of the type, so a recursive type does not make a new
 // origin per load in a loop.
-//
-//declscope:shared // the abstract domain, read by every other stage
-func (e *fixpointEngine) domainMaterializedValue(t types.Type, cell domainCell) domainValue {
-	obj := e.objects[cell.obj]
+func (e *Table) MaterializedValue(t types.Type, cell Cell) Value {
+	obj := e.Objects[cell.Obj]
 	if obj.depth >= 2 || obj.generic {
-		return e.domainUnknownValue(t)
+		return e.UnknownValue(t)
 	}
-	return e.domainUnknownOriginDepth(t,
-		fmt.Sprintf("cell:%d:%s", cell.obj, cell.path), false, nil, obj.depth+1)
+	return e.unknownOriginDepth(t,
+		fmt.Sprintf("cell:%d:%s", cell.Obj, cell.Path), false, nil, obj.depth+1)
 }
 
-// domainZeroValue is the zero value of type t. A zerolog value in it holds
-// the domainObject site (the cell it sits in, or its address), whose
+// ZeroValue is the zero value of type t. A zerolog value in it holds
+// the Object site (the cell it sits in, or its address), whose
 // provenance is none; site is -1 when there is none, and the value
 // is then unknown.
-//
-//declscope:shared // the abstract domain, read by every other stage
-func (e *fixpointEngine) domainZeroValue(t types.Type, site int) domainValue {
+func (e *Table) ZeroValue(t types.Type, site int) Value {
 	if t == nil {
-		return domainValue{}
+		return Value{}
 	}
 	if zerologapi.TypeOf(t) != zerologapi.TypeNone {
 		// A *Logger or *Event zero is nil; a Logger or Context zero
 		// is a value with no context.
 		if _, isPtr := types.Unalias(t).Underlying().(*types.Pointer); isPtr {
-			return domainTokenValue(domainTokenNil)
+			return TokenValue(TokenNil)
 		}
 		if site < 0 {
-			return e.domainUnknownValue(t)
+			return e.UnknownValue(t)
 		}
-		return domainObjectValue(site)
+		return ObjectValue(site)
 	}
-	if domainIsComposite(t) {
-		v := domainValue{fields: make(map[int]*domainValue)}
-		for i, ft := range domainFieldTypes(t) {
-			if !e.domainKeepType(ft) {
+	if IsComposite(t) {
+		v := Value{Fields: make(map[int]*Value)}
+		for i, ft := range FieldTypes(t) {
+			if !e.KeepType(ft) {
 				continue
 			}
 			fsite := -1
 			if site >= 0 {
-				fsite = e.addrObj(site, strconv.Itoa(i), ft)
+				fsite = e.AddrObj(site, strconv.Itoa(i), ft)
 			}
-			f := e.domainZeroValue(ft, fsite)
-			v.fields[i] = &f
+			f := e.ZeroValue(ft, fsite)
+			v.Fields[i] = &f
 		}
 		return v
 	}
-	if !e.domainRelevantType(t) {
-		return domainValue{}
+	if !e.RelevantType(t) {
+		return Value{}
 	}
 	switch t.Underlying().(type) {
 	case *types.Pointer, *types.Interface, *types.Signature,
 		*types.Slice, *types.Map, *types.Chan:
-		v := domainTokenValue(domainTokenNil)
+		v := TokenValue(TokenNil)
 		if zerologapi.IsContextType(t) {
-			v.fresh = domainOtherOnly
+			v.Fresh = OtherOnly
 		}
 		return v
 	}
-	return domainValue{}
+	return Value{}
 }
 
-// domainSiteKey names an instruction as an allocation site.
-//
-//declscope:shared // the abstract domain, read by every other stage
-func domainSiteKey(instr ssa.Instruction) string {
+// SiteKey names an instruction as an allocation site.
+func SiteKey(instr ssa.Instruction) string {
 	return fmt.Sprintf("site:%p", instr)
 }

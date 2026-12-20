@@ -13,13 +13,14 @@ import (
 
 	"golang.org/x/tools/go/ssa"
 
+	"github.com/mpyw/zerologlintctx/internal/abstract/domain"
 	"github.com/mpyw/zerologlintctx/internal/zerologapi"
 )
 
 // transferMakeClosure transfers making a func literal value: its
 // bindings are stored in its cells, and its creation state is kept
 // for a literal that is never called.
-func (ctx *fixpointContext) transferMakeClosure(st *domainState, instr *ssa.MakeClosure) {
+func (ctx *fixpointContext) transferMakeClosure(st *domain.State, instr *ssa.MakeClosure) {
 	e := ctx.e
 	fn := instr.Fn.(*ssa.Function)
 	e.recordCallEdge(ctx.fn, fn)
@@ -28,18 +29,18 @@ func (ctx *fixpointContext) transferMakeClosure(st *domainState, instr *ssa.Make
 		if i < len(fn.FreeVars) {
 			ctx.transferRecordBindingIdentity(fn.FreeVars[i], binding)
 		}
-		cell := domainCell{obj: obj, path: "bind" + strconv.Itoa(i)}
-		e.cellTypes[cell] = binding.Type()
+		cell := domain.Cell{Obj: obj, Path: "bind" + strconv.Itoa(i)}
+		e.CellTypes[cell] = binding.Type()
 		val := ctx.transferValue(st, binding)
 		ctx.transferStoreCell(st, cell, val, binding.Type(), true, false)
 	}
 	creation := ctx.transferCreationState(st, obj)
 	if cur, ok := e.closureCreations[obj]; ok {
-		cur.joinInto(e, creation, true)
+		cur.JoinInto(&e.Table, creation, true)
 	} else {
 		e.closureCreations[obj] = creation
 	}
-	ctx.transferSetResult(st, instr, domainObjectValue(obj))
+	ctx.transferSetResult(st, instr, domain.ObjectValue(obj))
 }
 
 // transferRecordBindingIdentity records that free captures the
@@ -77,13 +78,13 @@ func (ctx *fixpointContext) transferRecordBindingIdentity(free *ssa.FreeVar, bin
 // transferEscapeFuncs seeds every func literal in val with an unknown
 // entry, in the state st, and joins its writes into st as
 // interference: it may run at any later point.
-func (ctx *fixpointContext) transferEscapeFuncs(st *domainState, val domainValue) {
+func (ctx *fixpointContext) transferEscapeFuncs(st *domain.State, val domain.Value) {
 	e := ctx.e
-	for _, t := range val.points.tokens {
-		if t < 0 || e.objects[t].kind != domainObjectFunc {
+	for _, t := range val.Points.Tokens {
+		if t < 0 || e.Objects[t].Kind != domain.ObjectFunc {
 			continue
 		}
-		fn := e.objects[t].fn
+		fn := e.Objects[t].Fn
 		if fn == nil {
 			continue
 		}
@@ -92,32 +93,32 @@ func (ctx *fixpointContext) transferEscapeFuncs(st *domainState, val domainValue
 		bindings := ctx.transferBindingsOf(st, int(t))
 		// The objects it captured may be written concurrently.
 		for obj := range e.transferReachableObjects(st, bindings, false, false, nil, 0) {
-			st.concurrent[obj] = true
+			st.Concurrent[obj] = true
 		}
-		args := make([]domainValue, len(fn.Params))
+		args := make([]domain.Value, len(fn.Params))
 		for i, param := range fn.Params {
-			args[i] = e.domainUnknownOriginValue(param.Type(), fmt.Sprintf("param:%p", param), true, fn)
+			args[i] = e.UnknownOriginValue(param.Type(), fmt.Sprintf("param:%p", param), true, fn)
 		}
 		if e.summaryJoinEntry(fn, st, args, bindings) {
 			e.dirty = true
 		}
 		ctx.transferApplyInterference(st, fn)
 	}
-	for _, f := range val.fields {
+	for _, f := range val.Fields {
 		ctx.transferEscapeFuncs(st, *f)
 	}
 }
 
 // transferBindingsOf is the closure bindings held in the cells of a func
-// domainObject.
-func (ctx *fixpointContext) transferBindingsOf(st *domainState, obj int) []domainValue {
-	fn := ctx.e.objects[obj].fn
+// domain.Object.
+func (ctx *fixpointContext) transferBindingsOf(st *domain.State, obj int) []domain.Value {
+	fn := ctx.e.Objects[obj].Fn
 	if fn == nil {
 		return nil
 	}
-	bindings := make([]domainValue, len(fn.FreeVars))
+	bindings := make([]domain.Value, len(fn.FreeVars))
 	for i, free := range fn.FreeVars {
-		cell := domainCell{obj: obj, path: "bind" + strconv.Itoa(i)}
+		cell := domain.Cell{Obj: obj, Path: "bind" + strconv.Itoa(i)}
 		bindings[i] = ctx.transferLoadCell(st, cell, free.Type())
 	}
 	return bindings
@@ -126,66 +127,66 @@ func (ctx *fixpointContext) transferBindingsOf(st *domainState, obj int) []domai
 // transferApplyInterference joins the writes of fn's functionSummary into st, as a
 // call that may run at any point does: even a must-write only
 // joins, since st may be read before it runs.
-func (ctx *fixpointContext) transferApplyInterference(st *domainState, fn *ssa.Function) {
+func (ctx *fixpointContext) transferApplyInterference(st *domain.State, fn *ssa.Function) {
 	if ctx.appliedSummaries != nil {
 		ctx.appliedSummaries[fn] = true
 	}
 	e := ctx.e
 	sum := e.summaries[fn]
-	if sum == nil || sum.exit == nil || sum.exit.bottom {
+	if sum == nil || sum.exit == nil || sum.exit.Bottom {
 		return
 	}
 	for cell := range sum.mayCells {
-		if val, ok := sum.exit.cells[cell]; ok {
+		if val, ok := sum.exit.Cells[cell]; ok {
 			e.summaryJoinCell(st, cell, val)
 			ctx.writes.cells[cell] = true
 			if e.writtenCells[ctx.fn] == nil {
-				e.writtenCells[ctx.fn] = make(map[domainCell]bool)
+				e.writtenCells[ctx.fn] = make(map[domain.Cell]bool)
 			}
 			e.writtenCells[ctx.fn][cell] = true
 		}
 	}
 	for obj := range sum.mayProv {
-		st.prov[obj] = e.domainOwnProvOf(st, obj) | e.domainOwnProvOf(sum.exit, obj)
+		st.Prov[obj] = e.OwnProvOf(st, obj) | e.OwnProvOf(sum.exit, obj)
 		ctx.writes.prov[obj] = true
 	}
 	// The weak writes of the summary join by writer, as a write
 	// of the caller would: an alias of what it wrote reads them.
-	for key, writers := range sum.exit.weakCells {
+	for key, writers := range sum.exit.WeakCells {
 		for writer, val := range writers {
-			st.domainWeakCellWrite(key, writer, val)
+			st.WeakCellWrite(key, writer, val)
 			ctx.writes.recordWeakCell(key, writer)
 		}
 	}
-	for typeKey, writers := range sum.exit.weakProv {
+	for typeKey, writers := range sum.exit.WeakProv {
 		for writer, prov := range writers {
-			st.domainWeakProvWrite(typeKey, writer, prov)
+			st.WeakProvWrite(typeKey, writer, prov)
 			ctx.writes.recordWeakProv(typeKey, writer)
 		}
 	}
-	for obj := range sum.exit.concurrent {
-		st.concurrent[obj] = true
+	for obj := range sum.exit.Concurrent {
+		st.Concurrent[obj] = true
 	}
 	// What it may write may be written again at any later point,
 	// so it may not guard a must-write fact from here on: a
 	// goroutine that stores to a global is the shape, and the
 	// global is not reached from the call's arguments.
 	for cell := range sum.mayCells {
-		st.concurrent[cell.obj] = true
+		st.Concurrent[cell.Obj] = true
 	}
 	for obj := range sum.mayProv {
-		st.concurrent[obj] = true
+		st.Concurrent[obj] = true
 	}
-	var cells []domainCell
+	var cells []domain.Cell
 	for cell := range sum.mayCells {
 		cells = append(cells, cell)
 	}
-	e.domainDropMustCells(st, cells, "")
+	e.DropMustCells(st, cells, "")
 	var objs []int
 	for obj := range sum.mayProv {
 		objs = append(objs, obj)
 	}
-	e.domainDropMustProv(st, objs, "")
+	e.DropMustProv(st, objs, "")
 }
 
 // transferCallKind is what a resolved call does.
@@ -222,7 +223,7 @@ type transferCallPlan struct {
 	fn *ssa.Function // transferCallKnown
 	//
 	//declscope:private
-	bindings []domainValue
+	bindings []domain.Value
 	//
 	//declscope:private
 	api zerologapi.Method // transferCallZerolog
@@ -231,13 +232,13 @@ type transferCallPlan struct {
 	tf *types.Func
 	//
 	//declscope:private
-	recv domainValue
+	recv domain.Value
 	//
 	//declscope:private
 	recvVal ssa.Value
 	//
 	//declscope:private
-	recvAddr domainValue
+	recvAddr domain.Value
 	//
 	//declscope:private
 	recvAddrVal ssa.Value
@@ -249,7 +250,7 @@ type transferCallPlan struct {
 	hasRecv bool
 	//
 	//declscope:private
-	args []domainValue
+	args []domain.Value
 	//
 	//declscope:private
 	builtin string
@@ -263,8 +264,8 @@ func (p transferCallPlan) clone() transferCallPlan {
 	out := p
 	out.bindings = summaryCloneValues(p.bindings)
 	out.args = summaryCloneValues(p.args)
-	out.recv = p.recv.clone()
-	out.recvAddr = p.recvAddr.clone()
+	out.recv = p.recv.Clone()
+	out.recvAddr = p.recvAddr.Clone()
 	return out
 }
 
@@ -274,12 +275,12 @@ func (p transferCallPlan) clone() transferCallPlan {
 //declscope:shared // the transfer, used by summary, fixpoint and check
 func (p *transferCallPlan) joinInto(o transferCallPlan) bool {
 	changed := false
-	joinValues := func(dst, src []domainValue) {
+	joinValues := func(dst, src []domain.Value) {
 		for i := range dst {
 			if i < len(src) {
-				joined := dst[i].clone()
-				joined.joinInto(src[i])
-				if !joined.equal(dst[i]) {
+				joined := dst[i].Clone()
+				joined.JoinInto(src[i])
+				if !joined.Equal(dst[i]) {
 					dst[i] = joined
 					changed = true
 				}
@@ -290,19 +291,19 @@ func (p *transferCallPlan) joinInto(o transferCallPlan) bool {
 	joinValues(p.bindings, o.bindings)
 	if o.hasRecv {
 		if !p.hasRecv {
-			p.recv, p.hasRecv = o.recv.clone(), true
-			p.recvAddr, p.recvAddrVal, p.recvType = o.recvAddr.clone(), o.recvAddrVal, o.recvType
+			p.recv, p.hasRecv = o.recv.Clone(), true
+			p.recvAddr, p.recvAddrVal, p.recvType = o.recvAddr.Clone(), o.recvAddrVal, o.recvType
 			changed = true
 		} else {
-			joined := p.recv.clone()
-			joined.joinInto(o.recv)
-			if !joined.equal(p.recv) {
+			joined := p.recv.Clone()
+			joined.JoinInto(o.recv)
+			if !joined.Equal(p.recv) {
 				p.recv = joined
 				changed = true
 			}
-			joined = p.recvAddr.clone()
-			joined.joinInto(o.recvAddr)
-			if !joined.equal(p.recvAddr) {
+			joined = p.recvAddr.Clone()
+			joined.JoinInto(o.recvAddr)
+			if !joined.Equal(p.recvAddr) {
 				p.recvAddr = joined
 				changed = true
 			}
@@ -314,7 +315,7 @@ func (p *transferCallPlan) joinInto(o transferCallPlan) bool {
 // transferRecvAddrOf is the address recvVal was loaded from, when
 // it was: a deferred or goroutine call is judged on what the
 // address holds then, not on the value loaded at registration.
-func (ctx *fixpointContext) transferRecvAddrOf(st *domainState, plan *transferCallPlan) {
+func (ctx *fixpointContext) transferRecvAddrOf(st *domain.State, plan *transferCallPlan) {
 	load, isLoad := plan.recvVal.(*ssa.UnOp)
 	if !isLoad || load.Op != token.MUL {
 		return
@@ -339,9 +340,9 @@ func transferDeclaredSynthetic(fn *ssa.Function) bool {
 
 // transferResolveCall resolves a call to one or more plans: a call through
 // a value that may hold several func literals is one plan each.
-func (ctx *fixpointContext) transferResolveCall(st *domainState, cc *ssa.CallCommon) []transferCallPlan {
+func (ctx *fixpointContext) transferResolveCall(st *domain.State, cc *ssa.CallCommon) []transferCallPlan {
 	e := ctx.e
-	args := make([]domainValue, len(cc.Args))
+	args := make([]domain.Value, len(cc.Args))
 	for i, arg := range cc.Args {
 		args[i] = ctx.transferValue(st, arg)
 	}
@@ -351,12 +352,12 @@ func (ctx *fixpointContext) transferResolveCall(st *domainState, cc *ssa.CallCom
 		// An invoke on a value that may hold an event is checked
 		// as the terminator it names; on a Logger, as direct
 		// logging. Anything else is unseen.
-		for _, t := range recv.points.tokens {
+		for _, t := range recv.Points.Tokens {
 			if t < 0 {
 				continue
 			}
-			obj := e.objects[t]
-			if (obj.kind == domainObjectEvent || zerologapi.TypeOf(obj.typ) == zerologapi.TypeEvent) &&
+			obj := e.Objects[t]
+			if (obj.Kind == domain.ObjectEvent || zerologapi.TypeOf(obj.Typ) == zerologapi.TypeEvent) &&
 				cc.Method.Signature().Results().Len() == 0 {
 				return []transferCallPlan{{
 					kind: transferCallZerolog, tf: cc.Method, recv: recv, recvVal: cc.Value,
@@ -364,7 +365,7 @@ func (ctx *fixpointContext) transferResolveCall(st *domainState, cc *ssa.CallCom
 					api: zerologapi.Method{Kind: zerologapi.KindTerminator, Recv: zerologapi.TypeEvent},
 				}}
 			}
-			if (obj.kind == domainObjectLogger || zerologapi.TypeOf(obj.typ) == zerologapi.TypeLogger) &&
+			if (obj.Kind == domain.ObjectLogger || zerologapi.TypeOf(obj.Typ) == zerologapi.TypeLogger) &&
 				cc.Method.Signature().Results().Len() == 0 {
 				return []transferCallPlan{{
 					kind: transferCallZerolog, tf: cc.Method, recv: recv, recvVal: cc.Value,
@@ -392,7 +393,7 @@ func (ctx *fixpointContext) transferResolveCall(st *domainState, cc *ssa.CallCom
 		// A func literal called where it is made, or a wrapper
 		// (a bound method, a method expression, a promoted
 		// method) called directly.
-		var bindings []domainValue
+		var bindings []domain.Value
 		if mc, isClosure := cc.Value.(*ssa.MakeClosure); isClosure {
 			// The bindings are what the closure object holds:
 			// the values at its creation, which may no longer be
@@ -417,14 +418,14 @@ func (ctx *fixpointContext) transferResolveCall(st *domainState, cc *ssa.CallCom
 	// A call through a value.
 	callee := ctx.transferValue(st, cc.Value)
 	var plans []transferCallPlan
-	unseen := len(callee.points.tokens) == 0
-	for _, t := range callee.points.tokens {
+	unseen := len(callee.Points.Tokens) == 0
+	for _, t := range callee.Points.Tokens {
 		switch {
-		case t == domainTokenNil:
-		case t == domainTokenUnknown:
+		case t == domain.TokenNil:
+		case t == domain.TokenUnknown:
 			unseen = true
-		case e.objects[t].kind == domainObjectFunc:
-			fn := e.objects[t].fn
+		case e.Objects[t].Kind == domain.ObjectFunc:
+			fn := e.Objects[t].Fn
 			bindings := ctx.transferBindingsOf(st, int(t))
 			if plan, ok := ctx.transferWrapperPlan(st, cc, fn, bindings, args, result); ok {
 				plans = append(plans, plan)
@@ -464,7 +465,7 @@ func (ctx *fixpointContext) transferKnownCallee(fn *ssa.Function) bool {
 // transferDeclaredPlan resolves a call of a declared function or method.
 // ok is false when it is a function of the package, to be taken by
 // functionSummary, or a wrapper of one.
-func (ctx *fixpointContext) transferDeclaredPlan(st *domainState, cc *ssa.CallCommon, fn *ssa.Function, tf *types.Func, args []domainValue, result types.Type) (transferCallPlan, bool) {
+func (ctx *fixpointContext) transferDeclaredPlan(st *domain.State, cc *ssa.CallCommon, fn *ssa.Function, tf *types.Func, args []domain.Value, result types.Type) (transferCallPlan, bool) {
 	e := ctx.e
 	api := zerologapi.Classify(tf)
 	if api.Kind != zerologapi.KindOther || transferIsZerologFunc(tf) {
@@ -531,7 +532,7 @@ func transferIsSyncPool(t types.Type) bool {
 // a zerolog method, as that method. ok is false for a func literal
 // and for a wrapper of a function of the package, which are taken
 // by functionSummary.
-func (ctx *fixpointContext) transferWrapperPlan(st *domainState, cc *ssa.CallCommon, fn *ssa.Function, bindings, args []domainValue, result types.Type) (transferCallPlan, bool) {
+func (ctx *fixpointContext) transferWrapperPlan(st *domain.State, cc *ssa.CallCommon, fn *ssa.Function, bindings, args []domain.Value, result types.Type) (transferCallPlan, bool) {
 	if fn == nil || transferDeclaredSynthetic(fn) {
 		return transferCallPlan{}, false
 	}
@@ -590,7 +591,7 @@ func (ctx *fixpointContext) transferWrapperPlan(st *domainState, cc *ssa.CallCom
 
 // transferResolveEmbedded is the receiver a method runs on, seen through
 // the embedded fields that promote it to the type of recvVal.
-func (ctx *fixpointContext) transferResolveEmbedded(st *domainState, recvVal ssa.Value, recv domainValue, tf *types.Func, api zerologapi.Method) domainValue {
+func (ctx *fixpointContext) transferResolveEmbedded(st *domain.State, recvVal ssa.Value, recv domain.Value, tf *types.Func, api zerologapi.Method) domain.Value {
 	if zerologapi.TypeOf(recvVal.Type()) == api.Recv {
 		// A Logger or Context method may run on a pointer to the
 		// value, as lc.Info() does for a local lc: the receiver
@@ -610,16 +611,16 @@ func (ctx *fixpointContext) transferResolveEmbedded(st *domainState, recvVal ssa
 	for _, field := range index[:len(index)-1] {
 		if ptr, isPtr := types.Unalias(curType).Underlying().(*types.Pointer); isPtr {
 			structType := ptr.Elem()
-			addr := ctx.transferFieldAddr(st, cur, curType, field, types.NewPointer(domainFieldTypes(structType)[field]))
-			curType = domainFieldTypes(structType)[field]
+			addr := ctx.transferFieldAddr(st, cur, curType, field, types.NewPointer(domain.FieldTypes(structType)[field]))
+			curType = domain.FieldTypes(structType)[field]
 			cur = ctx.transferLoad(st, addr, nil, curType)
 		} else {
-			if f, ok := cur.fields[field]; ok {
-				cur = f.clone()
+			if f, ok := cur.Fields[field]; ok {
+				cur = f.Clone()
 			} else {
-				cur = ctx.e.domainUnknownValue(domainFieldTypes(curType)[field])
+				cur = ctx.e.UnknownValue(domain.FieldTypes(curType)[field])
 			}
-			curType = domainFieldTypes(curType)[field]
+			curType = domain.FieldTypes(curType)[field]
 		}
 	}
 	return cur
@@ -628,16 +629,16 @@ func (ctx *fixpointContext) transferResolveEmbedded(st *domainState, recvVal ssa
 // transferResolveEmbeddedValue is transferResolveEmbedded for a receiver held as a
 // value, as a bound method's binding is: the embedded field is read
 // from the struct value or through the pointer it holds.
-func (ctx *fixpointContext) transferResolveEmbeddedValue(st *domainState, recv domainValue, tf *types.Func, api zerologapi.Method) domainValue {
+func (ctx *fixpointContext) transferResolveEmbeddedValue(st *domain.State, recv domain.Value, tf *types.Func, api zerologapi.Method) domain.Value {
 	// The binding's type is the receiver type of the wrapper,
 	// which the value alone does not carry; a struct value holds
 	// the embedded receiver in a field, and a pointer to a struct
 	// holds it in a field cell. Either is found by looking for a
 	// field whose value is of the receiver's zerolog type.
-	for _, f := range recv.fields {
-		for _, t := range f.points.tokens {
-			if t >= 0 && zerologapi.TypeOf(ctx.e.objects[t].typ) == api.Recv {
-				return f.clone()
+	for _, f := range recv.Fields {
+		for _, t := range f.Points.Tokens {
+			if t >= 0 && zerologapi.TypeOf(ctx.e.Objects[t].Typ) == api.Recv {
+				return f.Clone()
 			}
 		}
 	}
@@ -659,36 +660,36 @@ func transferCallResultType(cc *ssa.CallCommon) types.Type {
 
 // transferCall transfers a call, go or defer statement. A defer is
 // registered by transferRegisterDeferred, not here.
-func (ctx *fixpointContext) transferCall(st *domainState, instr ssa.Instruction, cc *ssa.CallCommon, mode transferCallMode) domainValue {
+func (ctx *fixpointContext) transferCall(st *domain.State, instr ssa.Instruction, cc *ssa.CallCommon, mode transferCallMode) domain.Value {
 	plans := ctx.transferResolveCall(st, cc)
 	if len(plans) == 1 {
 		return ctx.transferApplyPlan(st, instr, cc, plans[0], mode)
 	}
 	// Several callees may run: apply each to a clone and join.
-	joined := st.clone()
-	result := domainBottomValue()
+	joined := st.Clone()
+	result := domain.BottomValue()
 	for _, plan := range plans {
-		clone := st.clone()
+		clone := st.Clone()
 		val := ctx.transferApplyPlan(clone, instr, cc, plan, mode)
-		result.joinInto(val)
+		result.JoinInto(val)
 		// The values of the clone are the caller's; only its
 		// cells, provenances, concurrent objects and deferred
 		// calls join back.
-		clone.vals = nil
-		joined.joinInto(ctx.e, clone, true)
+		clone.Vals = nil
+		joined.JoinInto(&ctx.e.Table, clone, true)
 	}
-	st.cells, st.prov, st.concurrent, st.deferred = joined.cells, joined.prov, joined.concurrent, joined.deferred
-	st.mustCells, st.mustProv = joined.mustCells, joined.mustProv
-	st.mustID, st.mustShared = joined.mustID, true
-	joined.mustShared = true
-	st.weakCells, st.weakProv = joined.weakCells, joined.weakProv
-	st.weakID, st.weakShared = joined.weakID, true
-	joined.weakShared = true
+	st.Cells, st.Prov, st.Concurrent, st.Deferred = joined.Cells, joined.Prov, joined.Concurrent, joined.Deferred
+	st.MustCells, st.MustProv = joined.MustCells, joined.MustProv
+	st.MustID, st.MustShared = joined.MustID, true
+	joined.MustShared = true
+	st.WeakCells, st.WeakProv = joined.WeakCells, joined.WeakProv
+	st.WeakID, st.WeakShared = joined.WeakID, true
+	joined.WeakShared = true
 	return result
 }
 
 // transferApplyPlan applies one resolved call in state st.
-func (ctx *fixpointContext) transferApplyPlan(st *domainState, instr ssa.Instruction, cc *ssa.CallCommon, plan transferCallPlan, mode transferCallMode) domainValue {
+func (ctx *fixpointContext) transferApplyPlan(st *domain.State, instr ssa.Instruction, cc *ssa.CallCommon, plan transferCallPlan, mode transferCallMode) domain.Value {
 	e := ctx.e
 	switch plan.kind {
 	case transferCallKnown:
@@ -696,7 +697,7 @@ func (ctx *fixpointContext) transferApplyPlan(st *domainState, instr ssa.Instruc
 		if mode == transferModeGo || mode == transferModeDefer {
 			made := false
 			for obj := range e.closureCreations {
-				if e.objects[obj].fn == plan.fn {
+				if e.Objects[obj].Fn == plan.fn {
 					e.markEscaped(obj)
 					made = true
 				}
@@ -710,7 +711,7 @@ func (ctx *fixpointContext) transferApplyPlan(st *domainState, instr ssa.Instruc
 				e.markEscaped(obj)
 				creation := ctx.transferCreationState(st, obj)
 				if cur, ok := e.closureCreations[obj]; ok {
-					cur.joinInto(e, creation, true)
+					cur.JoinInto(&e.Table, creation, true)
 				} else {
 					e.closureCreations[obj] = creation
 				}
@@ -721,7 +722,7 @@ func (ctx *fixpointContext) transferApplyPlan(st *domainState, instr ssa.Instruc
 		}
 		if mode == transferModeGo {
 			for obj := range e.transferReachableObjects(st, append(summaryCloneValues(plan.args), plan.bindings...), false, false, nil, 0) {
-				st.concurrent[obj] = true
+				st.Concurrent[obj] = true
 			}
 			ctx.transferApplyInterference(st, plan.fn)
 			return ctx.transferUnknownResult(instr, plan.result)
@@ -732,7 +733,7 @@ func (ctx *fixpointContext) transferApplyPlan(st *domainState, instr ssa.Instruc
 			for cell := range sum.mayCells {
 				ctx.writes.cells[cell] = true
 				if e.writtenCells[ctx.fn] == nil {
-					e.writtenCells[ctx.fn] = make(map[domainCell]bool)
+					e.writtenCells[ctx.fn] = make(map[domain.Cell]bool)
 				}
 				e.writtenCells[ctx.fn][cell] = true
 			}
@@ -744,12 +745,12 @@ func (ctx *fixpointContext) transferApplyPlan(st *domainState, instr ssa.Instruc
 	case transferCallZerolog:
 		return ctx.transferZerolog(st, instr, cc, plan, mode)
 	case transferCallFreshContext:
-		return domainValue{fresh: domainFreshOnly, points: domainPointsTo{tokens: []domainToken{domainTokenUnknown}}}
+		return domain.Value{Fresh: domain.FreshOnly, Points: domain.PointsTo{Tokens: []domain.Token{domain.TokenUnknown}}}
 	case transferCallDerivedContext:
 		for _, arg := range plan.args {
 			ctx.transferEscapeFuncs(st, arg)
 		}
-		return domainValue{fresh: domainOtherOnly, points: domainPointsTo{tokens: []domainToken{domainTokenUnknown}}}
+		return domain.Value{Fresh: domain.OtherOnly, Points: domain.PointsTo{Tokens: []domain.Token{domain.TokenUnknown}}}
 	case transferCallPool:
 		return ctx.transferPool(st, instr, plan)
 	case transferCallBuiltin:
@@ -758,7 +759,7 @@ func (ctx *fixpointContext) transferApplyPlan(st *domainState, instr ssa.Instruc
 		ctx.transferHavoc(st, plan)
 		if mode == transferModeGo {
 			for obj := range e.transferReachableObjects(st, plan.args, false, false, nil, 0) {
-				st.concurrent[obj] = true
+				st.Concurrent[obj] = true
 			}
 		}
 		return ctx.transferUnknownResult(instr, plan.result)
@@ -767,17 +768,17 @@ func (ctx *fixpointContext) transferApplyPlan(st *domainState, instr ssa.Instruc
 
 // transferRegisterDeferred registers a defer statement in st. Its arguments
 // are evaluated now; it runs at each return after it.
-func (ctx *fixpointContext) transferRegisterDeferred(st *domainState, instr ssa.Instruction, cc *ssa.CallCommon) {
+func (ctx *fixpointContext) transferRegisterDeferred(st *domain.State, instr ssa.Instruction, cc *ssa.CallCommon) {
 	action := &deferredSummaryAction{pos: cc.Pos(), cc: cc}
 	for _, plan := range ctx.transferResolveCall(st, cc) {
 		action.plans = append(action.plans, plan.clone())
 	}
-	if existing, ok := st.deferred[instr]; ok {
-		existing.joinInto(action)
+	if existing, ok := st.Deferred[instr]; ok {
+		existing.JoinInto(action)
 	} else {
-		st.deferred[instr] = action
+		st.Deferred[instr] = action
 	}
-	var roots []domainValue
+	var roots []domain.Value
 	for _, plan := range action.plans {
 		roots = append(roots, plan.recv, plan.recvAddr)
 		roots = append(roots, plan.args...)
@@ -785,10 +786,10 @@ func (ctx *fixpointContext) transferRegisterDeferred(st *domainState, instr ssa.
 	}
 	seenState := ctx.transferFilteredState(st, roots)
 	if seen, ok := ctx.e.deferredSeen[instr]; ok {
-		seen.state.joinInto(ctx.e, seenState, true)
-		seen.action.joinInto(action)
+		seen.state.JoinInto(&ctx.e.Table, seenState, true)
+		seen.action.JoinInto(action)
 	} else {
-		ctx.e.deferredSeen[instr] = &summaryDeferredSeen{fn: ctx.fn, action: action.clone(), state: seenState}
+		ctx.e.deferredSeen[instr] = &summaryDeferredSeen{fn: ctx.fn, action: action.Clone().(*deferredSummaryAction), state: seenState}
 	}
 }
 
@@ -796,7 +797,7 @@ func (ctx *fixpointContext) transferRegisterDeferred(st *domainState, instr ssa.
 // state st.
 //
 //declscope:shared // the transfer, used by summary, fixpoint and check
-func (ctx *fixpointContext) transferApplyDeferredAction(st *domainState, d *deferredSummaryAction) {
+func (ctx *fixpointContext) transferApplyDeferredAction(st *domain.State, d *deferredSummaryAction) {
 	for _, plan := range d.plans {
 		ctx.transferApplyPlan(st, nil, d.cc, plan.clone(), transferModeDefer)
 	}
@@ -811,10 +812,10 @@ func (ctx *fixpointContext) transferApplyDeferredAction(st *domainState, d *defe
 // first read, and materializing every field of every reachable
 // object is what made entry states grow without bound on the
 // corpus.
-func (ctx *fixpointContext) transferHavoc(st *domainState, plan transferCallPlan) {
+func (ctx *fixpointContext) transferHavoc(st *domain.State, plan transferCallPlan) {
 	// What an unseen call may write is not bounded by the cells
 	// it names, so no guarded fact survives it.
-	st.domainClearMust()
+	st.ClearMust()
 	e := ctx.e
 	roots := summaryCloneValues(plan.args)
 	if plan.hasRecv {
@@ -828,14 +829,14 @@ func (ctx *fixpointContext) transferHavoc(st *domainState, plan transferCallPlan
 		// A func literal in a cell it can reach escapes too, as
 		// the address of a func variable passed to it does.
 		for _, cell := range e.cellsByObj[obj] {
-			if val, ok := st.cells[cell]; ok {
+			if val, ok := st.Cells[cell]; ok {
 				ctx.transferEscapeFuncs(st, val)
 			}
 		}
 	}
 	for obj := range reachable {
-		o := e.objects[obj]
-		if !e.domainRelevantType(o.typ) {
+		o := e.Objects[obj]
+		if !e.RelevantType(o.Typ) {
 			continue
 		}
 		// An event is a pointer: what reaches it may change it
@@ -846,13 +847,13 @@ func (ctx *fixpointContext) transferHavoc(st *domainState, plan transferCallPlan
 		// global field replaced with a Logger with ctx report
 		// at its read back, through the must-write fact that
 		// held the stored value.
-		if o.kind == domainObjectEvent || o.unknown && transferHavocProvType(o.typ) {
-			ctx.transferWriteProv(st, obj, domainProvUnknown, false)
+		if o.Kind == domain.ObjectEvent || o.Unknown && transferHavocProvType(o.Typ) {
+			ctx.transferWriteProv(st, obj, domain.ProvUnknown, false)
 		}
-		st.concurrent[obj] = true
-		var cells []domainCell
+		st.Concurrent[obj] = true
+		var cells []domain.Cell
 		for _, cell := range e.cellsByObj[obj] {
-			if _, ok := st.cells[cell]; ok {
+			if _, ok := st.Cells[cell]; ok {
 				cells = append(cells, cell)
 			}
 		}
@@ -869,24 +870,24 @@ func (ctx *fixpointContext) transferHavoc(st *domainState, plan transferCallPlan
 		}
 		// The cells it may write join unknown.
 		for _, cell := range cells {
-			typ := e.cellTypes[cell]
+			typ := e.CellTypes[cell]
 			if typ == nil {
 				typ = transferHavocCellType(o)
 			}
-			if !e.domainRelevantType(typ) {
+			if !e.RelevantType(typ) {
 				continue
 			}
 			e.registerCell(cell)
-			unknown := e.domainUnknownValue(typ)
-			joined := st.cells[cell].clone()
-			joined.joinInto(unknown)
-			st.cells[cell] = joined
-			key := domainWeakKey{typeKey: e.objects[cell.obj].typeKey, path: cell.path}
-			st.domainWeakCellWrite(key, cell.obj, unknown)
-			ctx.writes.recordWeakCell(key, cell.obj)
+			unknown := e.UnknownValue(typ)
+			joined := st.Cells[cell].Clone()
+			joined.JoinInto(unknown)
+			st.Cells[cell] = joined
+			key := domain.WeakKey{TypeKey: e.Objects[cell.Obj].TypeKey, Path: cell.Path}
+			st.WeakCellWrite(key, cell.Obj, unknown)
+			ctx.writes.recordWeakCell(key, cell.Obj)
 			ctx.writes.cells[cell] = true
 			if e.writtenCells[ctx.fn] == nil {
-				e.writtenCells[ctx.fn] = make(map[domainCell]bool)
+				e.writtenCells[ctx.fn] = make(map[domain.Cell]bool)
 			}
 			e.writtenCells[ctx.fn][cell] = true
 		}
@@ -909,11 +910,11 @@ func transferHavocProvType(typ types.Type) bool {
 
 // transferHavocCellType is the type of the base cell of an object
 // whose cell type no store or load has recorded.
-func transferHavocCellType(o domainObject) types.Type {
-	if o.typ == nil {
+func transferHavocCellType(o domain.Object) types.Type {
+	if o.Typ == nil {
 		return types.Typ[types.UnsafePointer]
 	}
-	switch u := o.typ.Underlying().(type) {
+	switch u := o.Typ.Underlying().(type) {
 	case *types.Pointer:
 		return u.Elem()
 	case *types.Slice:
@@ -923,21 +924,21 @@ func transferHavocCellType(o domainObject) types.Type {
 	case *types.Chan:
 		return u.Elem()
 	}
-	return o.typ
+	return o.Typ
 }
 
 // transferPool transfers sync.Pool Get and Put: the pool is a cell,
 // its New function a summary applied at Get.
-func (ctx *fixpointContext) transferPool(st *domainState, instr ssa.Instruction, plan transferCallPlan) domainValue {
+func (ctx *fixpointContext) transferPool(st *domain.State, instr ssa.Instruction, plan transferCallPlan) domain.Value {
 	e := ctx.e
-	result := domainBottomValue()
-	for _, t := range plan.recv.points.tokens {
+	result := domain.BottomValue()
+	for _, t := range plan.recv.Points.Tokens {
 		if t < 0 {
-			result.joinInto(ctx.transferUnknownResult(instr, plan.result))
+			result.JoinInto(ctx.transferUnknownResult(instr, plan.result))
 			continue
 		}
 		base := e.transferCellOfAddr(int(t))
-		cell := domainCell{obj: base.obj, path: domainFieldPath(base.path, "pool")}
+		cell := domain.Cell{Obj: base.Obj, Path: domain.FieldPath(base.Path, "pool")}
 		if plan.tf.Name() == "Put" {
 			if len(plan.args) > 0 {
 				ctx.transferStoreCell(st, cell, plan.args[0], types.Universe.Lookup("any").Type(), false, true)
@@ -948,80 +949,80 @@ func (ctx *fixpointContext) transferPool(st *domainState, instr ssa.Instruction,
 		// Get reads the cell, and what New makes. A New the
 		// analysis did not see stored may make anything, so
 		// its result is unknown.
-		result.joinInto(ctx.transferLoadCell(st, cell, plan.result))
+		result.JoinInto(ctx.transferLoadCell(st, cell, plan.result))
 		if newVal, ok := ctx.transferPoolNew(st, int(t)); !ok {
-			result.joinInto(ctx.transferUnknownResult(instr, plan.result))
+			result.JoinInto(ctx.transferUnknownResult(instr, plan.result))
 		} else {
-			for _, nt := range newVal.points.tokens {
-				if nt == domainTokenUnknown || nt >= 0 && e.objects[nt].kind != domainObjectFunc {
+			for _, nt := range newVal.Points.Tokens {
+				if nt == domain.TokenUnknown || nt >= 0 && e.Objects[nt].Kind != domain.ObjectFunc {
 					// A New the analysis cannot see
 					// may make anything.
-					result.joinInto(ctx.transferUnknownResult(instr, plan.result))
+					result.JoinInto(ctx.transferUnknownResult(instr, plan.result))
 				}
-				if nt >= 0 && e.objects[nt].kind == domainObjectFunc {
-					fn := e.objects[nt].fn
+				if nt >= 0 && e.Objects[nt].Kind == domain.ObjectFunc {
+					fn := e.Objects[nt].Fn
 					bindings := ctx.transferBindingsOf(st, int(nt))
 					if e.summaryJoinEntry(fn, st, nil, bindings) {
 						e.dirty = true
 					}
-					result.joinInto(ctx.applySummary(st, fn, nil))
+					result.JoinInto(ctx.applySummary(st, fn, nil))
 				}
 			}
 		}
 	}
-	if len(plan.recv.points.tokens) == 0 {
+	if len(plan.recv.Points.Tokens) == 0 {
 		return ctx.transferUnknownResult(instr, plan.result)
 	}
 	return result
 }
 
-// transferPoolNew is the New function held in a pool domainObject, if the
+// transferPoolNew is the New function held in a pool domain.Object, if the
 // analysis saw it stored there.
-func (ctx *fixpointContext) transferPoolNew(st *domainState, obj int) (domainValue, bool) {
+func (ctx *fixpointContext) transferPoolNew(st *domain.State, obj int) (domain.Value, bool) {
 	e := ctx.e
 	base := e.transferCellOfAddr(obj)
-	typ := e.objects[obj].typ
+	typ := e.Objects[obj].Typ
 	if ptr, isPtr := types.Unalias(typ).Underlying().(*types.Pointer); isPtr {
 		typ = ptr.Elem()
 	}
-	if domainIsComposite(typ) && zerologapi.TypeOf(typ) == zerologapi.TypeNone {
+	if domain.IsComposite(typ) && zerologapi.TypeOf(typ) == zerologapi.TypeNone {
 		// sync.Pool is a struct; find its New field.
 		if styp, isStruct := types.Unalias(typ).Underlying().(*types.Struct); isStruct {
 			for i := range styp.NumFields() {
 				if styp.Field(i).Name() == "New" {
-					cell := domainCell{obj: base.obj, path: domainFieldPath(base.path, strconv.Itoa(i))}
-					if _, ok := st.cells[cell]; ok {
+					cell := domain.Cell{Obj: base.Obj, Path: domain.FieldPath(base.Path, strconv.Itoa(i))}
+					if _, ok := st.Cells[cell]; ok {
 						return ctx.transferLoadCell(st, cell, styp.Field(i).Type()), true
 					}
-					return domainValue{}, false
+					return domain.Value{}, false
 				}
 			}
 		}
 	}
-	return domainValue{}, false
+	return domain.Value{}, false
 }
 
 // transferBuiltin transfers a builtin call.
-func (ctx *fixpointContext) transferBuiltin(st *domainState, instr ssa.Instruction, cc *ssa.CallCommon, plan transferCallPlan) domainValue {
+func (ctx *fixpointContext) transferBuiltin(st *domain.State, instr ssa.Instruction, cc *ssa.CallCommon, plan transferCallPlan) domain.Value {
 	e := ctx.e
 	switch plan.builtin {
 	case "append":
 		if len(plan.args) == 0 {
 			return ctx.transferUnknownResult(instr, plan.result)
 		}
-		slice := plan.args[0].clone()
+		slice := plan.args[0].Clone()
 		elem := plan.result.Underlying().(*types.Slice).Elem()
 		// Appending to a nil or unknown slice makes a new one.
-		needsNew := len(slice.points.tokens) == 0
-		for _, t := range slice.points.tokens {
+		needsNew := len(slice.Points.Tokens) == 0
+		for _, t := range slice.Points.Tokens {
 			if t < 0 {
 				needsNew = true
 			}
 		}
 		if needsNew && instr != nil {
-			obj := e.siteObj(instr, domainObjectCell, plan.result, ctx.transferLoopSite(instr))
-			ctx.transferInitCell(st, domainCell{obj: obj, path: "*"}, elem, -1)
-			slice.addToken(domainToken(obj))
+			obj := e.SiteObj(instr, domain.ObjectCell, plan.result, ctx.transferLoopSite(instr))
+			ctx.transferInitCell(st, domain.Cell{Obj: obj, Path: "*"}, elem, -1)
+			slice.AddToken(domain.Token(obj))
 		}
 		for _, arg := range plan.args[1:] {
 			if len(plan.args) == 2 && types.Identical(cc.Args[1].Type(), plan.result) {
@@ -1037,26 +1038,26 @@ func (ctx *fixpointContext) transferBuiltin(st *domainState, instr ssa.Instructi
 			elem := cc.Args[0].Type().Underlying().(*types.Slice).Elem()
 			ctx.transferStoreElem(st, plan.args[0], ctx.transferLoadElem(st, plan.args[1], elem), elem)
 		}
-		return domainValue{}
+		return domain.Value{}
 	case "clear":
 		if len(plan.args) == 1 {
-			for _, t := range plan.args[0].points.tokens {
+			for _, t := range plan.args[0].Points.Tokens {
 				if t >= 0 {
-					cell := domainCell{obj: int(t), path: "*"}
-					if typ := e.cellTypes[cell]; typ != nil {
-						ctx.transferStoreCell(st, cell, e.domainZeroValue(typ, -1), typ, false, true)
+					cell := domain.Cell{Obj: int(t), Path: "*"}
+					if typ := e.CellTypes[cell]; typ != nil {
+						ctx.transferStoreCell(st, cell, e.ZeroValue(typ, -1), typ, false, true)
 					}
 				}
 			}
 		}
-		return domainValue{}
+		return domain.Value{}
 	case "delete", "close", "len", "cap", "real", "imag", "complex", "min", "max":
-		return domainValue{}
+		return domain.Value{}
 	case "print", "println":
 		for _, arg := range plan.args {
 			ctx.transferEscapeFuncs(st, arg)
 		}
-		return domainValue{}
+		return domain.Value{}
 	case "recover":
 		return ctx.transferUnknownResult(instr, plan.result)
 	default:

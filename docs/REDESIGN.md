@@ -490,11 +490,30 @@ A new package, `internal/abstract`, beside the old ones, importing
 
 | Part | What it does |
 |------|--------------|
-| `domain.go` | Tokens, cells, provenance sets, the state, the join |
-| `transfer.go` | One instruction form at a time, by `zerologapi.Classify` for zerolog calls |
+| `domain/` | Tokens, cells, provenance sets, the state, the join, and the object table they are keyed by |
+| `transfer_*.go` | One instruction form at a time, by `zerologapi.Classify` for zerolog calls |
 | `fixpoint.go` | The worklist over blocks, and over the call graph for summaries |
 | `summary.go` | A function summary: return value, writes, terminators, as a function of the entry state |
 | `check.go` | The verdict at a terminator and at a direct log call |
+
+The domain is a subpackage because it is the one layer with a
+clean boundary: values, states, objects and the table are data
+and lattice operations, and nothing in them needs the transfer,
+the summaries or the fixpoint — a deferred call in a state is
+an interface the transfer implements, cloned and joined but
+never read. Its names are therefore plain (`domain.Value`,
+`domain.State`, `domain.Prov`); the `domain` prefix every
+declaration carried in the flat package was qualify for a
+namespace that no longer shares a package. The rest stays
+flat, and that is the cycle, not a preference: the engine
+holds the summaries and the findings, the transfer applies
+summaries and records findings, and a summary is built by
+running the transfer, so transfer, summary, fixpoint and
+check cannot be layered without an interface per call between
+them. declscope's namespaces (`transfer` against the rest)
+are what holds that part apart, and qualify is on demand, so
+their names keep the prefix only where the package has the
+second namespace to tell apart.
 
 `internal/directive` and the context-in-scope logic of
 `internal/chain/context.go` are reused as they are, as are

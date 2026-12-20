@@ -14,6 +14,7 @@ import (
 	"golang.org/x/tools/go/analysis/passes/buildssa"
 	"golang.org/x/tools/go/ssa"
 
+	"github.com/mpyw/zerologlintctx/internal/abstract/domain"
 	"github.com/mpyw/zerologlintctx/internal/zerologapi"
 )
 
@@ -198,7 +199,7 @@ func (c *Checker) CheckFunction(fn *ssa.Function, ctxName string, report func(po
 			// fixpoint: its state is below it, so a silent
 			// verdict there can be a miss. Report every
 			// terminator instead, erring toward reporting.
-			if !f.report && !c.engine.capped || f.pos == token.NoPos || c.reported[f.pos] {
+			if !f.report && (!c.engine.capped && !c.engine.Capped) || f.pos == token.NoPos || c.reported[f.pos] {
 				continue
 			}
 			if callee == fn && !checkCtxInScopeAt(scope, ctxName, f.pos) {
@@ -263,22 +264,22 @@ func (ctx *fixpointContext) checkRecord(instr ssa.Instruction, direct, report bo
 
 // verdict reports whether a terminator or direct log call on recv
 // in state st is reported: silent only when every token recv may
-// hold is nil, an domainObject that must have context, or an domainObject whose
+// hold is nil, an domain.Object that must have context, or an domain.Object whose
 // provenance is disabled alone.
 //
 //declscope:shared // findings, recorded by transfer and fixpoint
-func (e *fixpointEngine) checkVerdict(recv domainValue, st *domainState) bool {
-	if len(recv.points.tokens) == 0 {
+func (e *fixpointEngine) checkVerdict(recv domain.Value, st *domain.State) bool {
+	if len(recv.Points.Tokens) == 0 {
 		return true
 	}
-	for _, t := range recv.points.tokens {
+	for _, t := range recv.Points.Tokens {
 		switch t {
-		case domainTokenNil:
-		case domainTokenUnknown:
+		case domain.TokenNil:
+		case domain.TokenUnknown:
 			return true
 		default:
-			prov := e.domainProvOf(st, int(t))
-			if prov.mustHaveContext() || prov == domainProvDisabled {
+			prov := e.ProvOf(st, int(t))
+			if prov.MustHaveContext() || prov == domain.ProvDisabled {
 				continue
 			}
 			return true

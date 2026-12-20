@@ -1,0 +1,131 @@
+package domain
+
+import (
+	"testing"
+
+	"github.com/mpyw/zerologlintctx/internal/zerologapi"
+)
+
+// testValues is a spread of domain values for the lattice laws:
+// bottom, token sets, freshness, fields and constants.
+func testValues() []Value {
+	field := ObjectValue(3)
+	return []Value{
+		BottomValue(),
+		{},
+		TokenValue(TokenNil),
+		TokenValue(TokenUnknown),
+		ObjectValue(1),
+		{Points: PointsTo{Tokens: []Token{TokenNil, 1, 2}}, Fresh: FreshOnly},
+		{Points: PointsTo{Tokens: []Token{2, 5}}, Fresh: OtherOnly},
+		{Fields: map[int]*Value{0: &field}},
+		{Points: PointsTo{Tokens: []Token{1}}, Fields: map[int]*Value{1: &field}, Fresh: FreshOnly | OtherOnly},
+	}
+}
+
+func joinValues(a, b Value) Value {
+	out := a.Clone()
+	out.JoinInto(b.Clone())
+	return out
+}
+
+// TestValueLatticeLaws checks join is commutative,
+// associative and idempotent, with bottom as identity: the
+// soundness argument and the fixpoint both rest on it.
+func TestValueLatticeLaws(t *testing.T) {
+	values := testValues()
+	bottom := BottomValue()
+	for _, a := range values {
+		if got := joinValues(a, a); !got.Equal(a) && !a.Bottom {
+			t.Errorf("join(%v, itself) = %v, want itself", a, got)
+		}
+		if got := joinValues(bottom, a); !got.Equal(a) {
+			t.Errorf("join(bottom, %v) = %v, want %v", a, got, a)
+		}
+		if got := joinValues(a, bottom); !got.Equal(a) {
+			t.Errorf("join(%v, bottom) = %v, want %v", a, got, a)
+		}
+		for _, b := range values {
+			if ab, ba := joinValues(a, b), joinValues(b, a); !ab.Equal(ba) {
+				t.Errorf("join(%v, %v) = %v, join(%v, %v) = %v", a, b, ab, b, a, ba)
+			}
+			// Monotonicity: a is below a join b.
+			if got := joinValues(a, joinValues(a, b)); !got.Equal(joinValues(a, b)) {
+				t.Errorf("%v is not below its join with %v", a, b)
+			}
+			for _, c := range values {
+				left := joinValues(joinValues(a, b), c)
+				right := joinValues(a, joinValues(b, c))
+				if !left.Equal(right) {
+					t.Errorf("join is not associative on %v, %v, %v: %v vs %v", a, b, c, left, right)
+				}
+			}
+		}
+	}
+}
+
+// TestProvEnumeration enumerates every provenance set:
+// MustHaveContext holds exactly for the non-empty subsets of the
+// good provenances, and KeepsProv keeps only what it is
+// told to keep, turning the rest into none.
+func TestProvEnumeration(t *testing.T) {
+	for p := Prov(0); p < 1<<7; p++ {
+		want := p != 0 && p&^provGood == 0
+		if got := p.MustHaveContext(); got != want {
+			t.Errorf("Prov(%b).MustHaveContext() = %v, want %v", p, got, want)
+		}
+		for _, keeps := range []zerologapi.Sources{
+			0,
+			zerologapi.SourceEvent,
+			zerologapi.SourceContext,
+			zerologapi.SourceStored,
+			zerologapi.SourceEvent | zerologapi.SourceContext | zerologapi.SourceStored,
+		} {
+			out := KeepsProv(p, keeps)
+			if out&ProvFresh != 0 || out&ProvUnknown != 0 {
+				t.Errorf("KeepsProv(%b, %v) = %b keeps fresh or unknown", p, keeps, out)
+			}
+			if keeps&zerologapi.SourceEvent == 0 && out&ProvEvent != 0 {
+				t.Errorf("KeepsProv(%b, %v) = %b keeps event", p, keeps, out)
+			}
+			if keeps&zerologapi.SourceContext == 0 && out&ProvContext != 0 {
+				t.Errorf("KeepsProv(%b, %v) = %b keeps context", p, keeps, out)
+			}
+			if keeps&zerologapi.SourceStored == 0 && out&ProvStored != 0 {
+				t.Errorf("KeepsProv(%b, %v) = %b keeps stored", p, keeps, out)
+			}
+			if p&ProvDisabled != 0 && out&ProvDisabled == 0 {
+				t.Errorf("KeepsProv(%b, %v) = %b drops disabled", p, keeps, out)
+			}
+		}
+	}
+}
+
+// TestStateJoinLaws checks the state join is idempotent
+// and bottom is its identity, on states with cells, provenance,
+// concurrent objects and weak writes.
+func TestStateJoinLaws(t *testing.T) {
+	table := NewTable()
+	e := &table
+	mk := func() *State {
+		st := NewState()
+		st.Cells[Cell{Obj: 1}] = ObjectValue(2)
+		st.Prov[1] = ProvContext
+		st.Concurrent[2] = true
+		st.WeakCellWrite(WeakKey{TypeKey: "T"}, 1, ObjectValue(3))
+		st.WeakProvWrite("T", 1, ProvFresh)
+		return st
+	}
+	a, b := mk(), mk()
+	if a.JoinInto(e, b, false) {
+		t.Error("joining a state into an Equal state changed it")
+	}
+	bottom := BottomState()
+	if bottom.JoinInto(e, mk(), false) != true {
+		t.Error("joining into bottom did not change it")
+	}
+	c := mk()
+	if c.JoinInto(e, BottomState(), false) {
+		t.Error("joining bottom changed the state")
+	}
+}
