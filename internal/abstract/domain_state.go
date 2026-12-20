@@ -221,6 +221,14 @@ func (e *fixpointEngine) domainSetMustCell(s *domainState, fn *ssa.Function, val
 		if s.concurrent[cell.obj] {
 			return
 		}
+		if e.objects[cell.obj].global && stored.fresh == domainFreshOnly {
+			// A context in a global is other, not fresh: another
+			// goroutine may change it between the store and the
+			// load, as docs/REDESIGN.md pins freshness. The fact
+			// would make the load fresh alone and report a Ctx
+			// call the domain takes as carrying the context.
+			return
+		}
 	}
 
 	e.domainDropMustCells(s, cells, key)

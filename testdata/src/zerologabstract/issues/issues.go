@@ -375,3 +375,46 @@ func corpusKnownNotNil(ctx context.Context, log zerolog.Logger) {
 	}
 	e.Msg("known") // OK
 }
+
+// ===== Corpus: a global field replaced, read back =====
+
+// A Logger is a value: storing a copy with ctx in a global field
+// and reading it back is silent, on both branches and in place.
+// Havoc of the store joining unknown into the stored copy, and
+// every unseen call counting the global as reached and concurrent,
+// each made this report.
+var corpusGlobalHolder corpusService
+
+var corpusGlobalHolder2 corpusService
+
+var corpusGlobalHolder3 corpusService
+
+func corpusGlobalBothBranches(ctx context.Context, l zerolog.Logger, cond bool) {
+	if cond {
+		corpusGlobalHolder.log = l.With().Ctx(ctx).Logger()
+	} else {
+		corpusGlobalHolder.log = zerolog.Ctx(ctx).With().Logger()
+	}
+	corpusGlobalHolder.log.Info().Msg("global, both branches") // OK
+}
+
+func corpusGlobalReplaced(ctx context.Context) {
+	corpusGlobalHolder2.log = zerolog.Ctx(ctx).With().Logger()
+	corpusGlobalHolder2.log.Info().Msg("global, replaced") // OK
+}
+
+// A goroutine that stores to the global may write between the
+// store and the read, so the read reports.
+func corpusGlobalGoroutineWriter(ctx context.Context, l zerolog.Logger) {
+	go func() { corpusGlobalHolder3.log = l }()
+	corpusGlobalHolder3.log = zerolog.Ctx(ctx).With().Logger()
+	corpusGlobalHolder3.log.Info().Msg("global, goroutine writer") // want `zerolog call chain missing .Ctx\(ctx\)`
+}
+
+// A context stored in a global is other, not fresh.
+var corpusGlobalContext context.Context
+
+func corpusGlobalFreshContext(ctx context.Context, log zerolog.Logger) {
+	corpusGlobalContext = context.Background()
+	log.Info().Ctx(corpusGlobalContext).Msg("global context") // OK
+}

@@ -526,6 +526,14 @@ control "an unknown value cannot be nil in the abstract domain" internal/abstrac
     's/ctx\.transferMayBeNil\(val\)/false/' \
     go test -count=1 -run TestAbstractIssues .
 
+control "havoc joins unknown into a Logger copy in the abstract domain" internal/abstract/transfer_call.go \
+    's/o\.kind == domainObjectEvent \|\| o\.unknown && transferHavocProvType\(o\.typ\)/true/' \
+    go test -count=1 -run TestAbstractIssues .
+
+control "every unseen call reaches every global in the abstract domain" internal/abstract/transfer_call.go \
+    's/reachable := e\.transferReachableObjects\(st, roots, false, false, nil, 0\)/reachable := e.transferReachableObjects(st, roots, false, true, nil, 0)/' \
+    go test -count=1 -run TestAbstractIssues .
+
 # The abstract interpretation against the Lean domain
 # (lean_abstract_test.go): a bug in a Go transfer or in the Lean
 # finite iteration widens a verdict difference past the budget the

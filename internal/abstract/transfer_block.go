@@ -192,7 +192,7 @@ func transferConstBool(ctx *fixpointContext, st *domainState, cond ssa.Value) (b
 func (ctx *fixpointContext) transferFilteredState(st *domainState, roots []domainValue) *domainState {
 	e := ctx.e
 	out := domainNewState()
-	reachable := e.transferReachableObjects(st, roots, false, nil, 0)
+	reachable := e.transferReachableObjects(st, roots, false, true, nil, 0)
 	for obj := range reachable {
 		for _, cell := range e.cellsByObj[obj] {
 			if val, ok := st.cells[cell]; ok {
@@ -280,7 +280,7 @@ func (ctx *fixpointContext) transferReturn(st *domainState, instr *ssa.Return) {
 	for _, check := range ctx.goChecks {
 		roots := []domainValue{check.plan.recv, check.plan.recvAddr}
 		roots = append(roots, check.plan.args...)
-		for obj := range ctx.e.transferReachableObjects(st, roots, false, nil, 0) {
+		for obj := range ctx.e.transferReachableObjects(st, roots, false, true, nil, 0) {
 			for _, cell := range ctx.e.cellsByObj[obj] {
 				if val, ok := st.cells[cell]; ok {
 					retState.cells[cell] = val

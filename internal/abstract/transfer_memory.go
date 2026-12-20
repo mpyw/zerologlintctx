@@ -952,14 +952,18 @@ func (ctx *fixpointContext) transferElemAddr(st *domainState, x domainValue, xTy
 
 // transferReachableObjects is the set of objects reachable from roots in
 // st, through the cells of reachable objects. The cells of global
-// objects in st are roots too, and those of unknown objects when
-// unknownRoots holds: what they hold is kept whether or not a live
-// value names them. A caller that asks what a call can reach
-// passes false: an unknown cell the arguments do not reach is one
-// the callee cannot name, and the weak writes cover its aliases.
+// objects in st are roots too when globalRoots holds, and those of
+// unknown objects when unknownRoots holds: what they hold is kept
+// whether or not a live value names them. A caller that asks what
+// a call can reach passes false for both: a global or unknown cell
+// the arguments do not reach is one the callee cannot name, and
+// the weak writes cover its aliases. Counting every global as
+// reached by every unseen call marked it concurrent, and a
+// concurrent object may not guard a must-write fact, so a global
+// field stored on both branches and read back still reported.
 //
 //declscope:shared // the transfer, used by summary and check
-func (e *fixpointEngine) transferReachableObjects(st *domainState, roots []domainValue, unknownRoots bool, excludedCells map[domainCell]bool, maxDepth int) map[int]bool {
+func (e *fixpointEngine) transferReachableObjects(st *domainState, roots []domainValue, unknownRoots, globalRoots bool, excludedCells map[domainCell]bool, maxDepth int) map[int]bool {
 	seen := make(map[int]bool)
 	depth := make(map[int]int)
 	var queue []int
@@ -981,7 +985,10 @@ func (e *fixpointEngine) transferReachableObjects(st *domainState, roots []domai
 	}
 	// Global cells are roots, and unknown cells when asked: what
 	// they hold is kept whether or not a live value names them.
-	rootObjs := e.globalObjs
+	var rootObjs []int
+	if globalRoots {
+		rootObjs = e.globalObjs
+	}
 	if unknownRoots {
 		for cell := range st.cells {
 			if e.objects[cell.obj].unknown && !excludedCells[cell] {
@@ -1156,5 +1163,5 @@ func (ctx *fixpointContext) transferOtherLiveReachable(st *domainState, exclude 
 			}
 		}
 	}
-	return ctx.e.transferReachableObjects(st, roots, true, excludedCells, 0)
+	return ctx.e.transferReachableObjects(st, roots, true, true, excludedCells, 0)
 }

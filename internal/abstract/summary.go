@@ -241,7 +241,7 @@ func (e *fixpointEngine) summaryJoinEntry(fn *ssa.Function, st *domainState, arg
 	roots := make([]domainValue, 0, len(args)+len(bindings))
 	roots = append(roots, args...)
 	roots = append(roots, bindings...)
-	reachable := e.transferReachableObjects(st, roots, false, nil, 0)
+	reachable := e.transferReachableObjects(st, roots, false, true, nil, 0)
 	for obj := range reachable {
 		for _, cell := range e.cellsByObj[obj] {
 			if val, ok := st.cells[cell]; ok {

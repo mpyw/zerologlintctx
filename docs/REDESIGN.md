@@ -305,7 +305,16 @@ cells passed to it, and through them, transitively. The sound
 reading is to havoc them: their context state joins `unknown`, and a
 cell it may write joins `unknown`. It may also keep what it was
 given and use it later, so an object passed to an unseen call is
-escaped from then on, and a later write to it is a weak update.
+escaped from then on, and a later write to it is a weak update. A
+Logger or Context is a value, not a pointer: a copy passed on or
+stored in a global carries its provenance with it, and changing
+another copy does not change this one, so havoc joins `unknown`
+into the provenance of an event, which is a pointer, and of a cell
+it may write, not into a Logger or Context copy it merely holds.
+What a call can reach is what its arguments reach: a global the
+arguments do not name is not reached by every unseen call, or it
+would be concurrent from the first call on and no must-write fact
+could ever guard it.
 
 That is the choice with the largest precision cost, and it reverses
 two current limitations: "Writes through another reference" (#115,
@@ -854,9 +863,11 @@ cells and functions the state holds at all.
   fact guarded by that index's identity, so a read at the
   same index in the same iteration reads it; map and channel
   stores make no fact, since which element they wrote is not
-  the element a later read names. This is a refinement of
-  the state, not a new verdict rule: the fact says only that
-  this read is the write the same choice made.
+  the element a later read names. A fresh context stored in a
+  global makes no fact either: a context in a global is `other`,
+  not fresh, as the freshness rules above pin. This is a
+  refinement of the state, not a new verdict rule: the fact says
+  only that this read is the write the same choice made.
 - **Summaries accumulate.** A round's summary joins into the
   summary before it — exit state and return value join,
   may-writes union, must-writes intersect — as entry states

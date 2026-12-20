@@ -55,7 +55,7 @@ func (ctx *fixpointContext) transferEscapeFuncs(st *domainState, val domainValue
 		e.recordCallEdge(ctx.fn, fn)
 		bindings := ctx.transferBindingsOf(st, int(t))
 		// The objects it captured may be written concurrently.
-		for obj := range e.transferReachableObjects(st, bindings, false, nil, 0) {
+		for obj := range e.transferReachableObjects(st, bindings, false, false, nil, 0) {
 			st.concurrent[obj] = true
 		}
 		args := make([]domainValue, len(fn.Params))
@@ -128,6 +128,16 @@ func (ctx *fixpointContext) transferApplyInterference(st *domainState, fn *ssa.F
 		}
 	}
 	for obj := range sum.exit.concurrent {
+		st.concurrent[obj] = true
+	}
+	// What it may write may be written again at any later point,
+	// so it may not guard a must-write fact from here on: a
+	// goroutine that stores to a global is the shape, and the
+	// global is not reached from the call's arguments.
+	for cell := range sum.mayCells {
+		st.concurrent[cell.obj] = true
+	}
+	for obj := range sum.mayProv {
 		st.concurrent[obj] = true
 	}
 	var cells []domainCell
@@ -636,7 +646,7 @@ func (ctx *fixpointContext) transferApplyPlan(st *domainState, instr ssa.Instruc
 			e.dirty = true
 		}
 		if mode == transferModeGo {
-			for obj := range e.transferReachableObjects(st, append(summaryCloneValues(plan.args), plan.bindings...), false, nil, 0) {
+			for obj := range e.transferReachableObjects(st, append(summaryCloneValues(plan.args), plan.bindings...), false, false, nil, 0) {
 				st.concurrent[obj] = true
 			}
 			ctx.transferApplyInterference(st, plan.fn)
@@ -673,7 +683,7 @@ func (ctx *fixpointContext) transferApplyPlan(st *domainState, instr ssa.Instruc
 	default: // transferCallUnseen
 		ctx.transferHavoc(st, plan)
 		if mode == transferModeGo {
-			for obj := range e.transferReachableObjects(st, plan.args, false, nil, 0) {
+			for obj := range e.transferReachableObjects(st, plan.args, false, false, nil, 0) {
 				st.concurrent[obj] = true
 			}
 		}
@@ -739,7 +749,7 @@ func (ctx *fixpointContext) transferHavoc(st *domainState, plan transferCallPlan
 	for _, root := range roots {
 		ctx.transferEscapeFuncs(st, root)
 	}
-	reachable := e.transferReachableObjects(st, roots, false, nil, 0)
+	reachable := e.transferReachableObjects(st, roots, false, false, nil, 0)
 	for obj := range reachable {
 		// A func literal in a cell it can reach escapes too, as
 		// the address of a func variable passed to it does.
@@ -754,7 +764,15 @@ func (ctx *fixpointContext) transferHavoc(st *domainState, plan transferCallPlan
 		if !e.domainRelevantType(o.typ) {
 			continue
 		}
-		if o.kind == domainObjectEvent || o.kind == domainObjectLogger || o.kind == domainObjectContext || o.unknown {
+		// An event is a pointer: what reaches it may change it
+		// in place. A Logger or Context is a value: a copy
+		// passed on or stored in a global carries its
+		// provenance with it, and changing another copy does
+		// not change this one. Joining unknown into it made a
+		// global field replaced with a Logger with ctx report
+		// at its read back, through the must-write fact that
+		// held the stored value.
+		if o.kind == domainObjectEvent || o.unknown && transferHavocProvType(o.typ) {
 			ctx.transferWriteProv(st, obj, domainProvUnknown, false)
 		}
 		st.concurrent[obj] = true
@@ -799,6 +817,20 @@ func (ctx *fixpointContext) transferHavoc(st *domainState, plan transferCallPlan
 			e.writtenCells[ctx.fn][cell] = true
 		}
 	}
+}
+
+// transferHavocProvType reports whether an unknown object of type
+// typ is one an unseen call may change in place: a pointer or an
+// interface holding one, not a Logger or Context value copy.
+func transferHavocProvType(typ types.Type) bool {
+	if typ == nil {
+		return false
+	}
+	switch typ.Underlying().(type) {
+	case *types.Pointer, *types.Interface:
+		return true
+	}
+	return false
 }
 
 // transferHavocCellType is the type of the base cell of an object
