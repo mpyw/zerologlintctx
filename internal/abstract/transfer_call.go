@@ -688,9 +688,7 @@ func (ctx *fixpointContext) transferCall(st *domain.State, instr ssa.Instruction
 	st.MustCells, st.MustProv = joined.MustCells, joined.MustProv
 	st.MustID, st.MustShared = joined.MustID, true
 	joined.MustShared = true
-	st.WeakCells, st.WeakProv = joined.WeakCells, joined.WeakProv
-	st.WeakID, st.WeakShared = joined.WeakID, true
-	joined.WeakShared = true
+	st.ShareWeakLayer(joined)
 	return result
 }
 

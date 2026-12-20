@@ -34,10 +34,13 @@ type State struct {
 	// WeakProv is the weak provenance writes, by object type and
 	// writer.
 	WeakProv map[string]*WeakProvWriters
-	// weakID identifies the weak layer, shared between clones
-	// until a write copies it (weakShared).
-	WeakID     int64
-	WeakShared bool
+	// WeakID identifies the weak layer, shared between clones
+	// until a write copies the map it writes: the cell writes
+	// and the provenance writes copy separately, so a write of
+	// one kind does not copy the key map of the other.
+	WeakID          int64
+	WeakCellsShared bool
+	WeakProvShared  bool
 	// mustCells and mustProv are the guarded must-write facts:
 	// what a store or an in-place call through one token set
 	// wrote, read back only through the same token set. The
@@ -489,27 +492,49 @@ type WeakProvWriters struct {
 	Writers map[int]Prov
 }
 
-// weakCopy copies the weak layer of s for writing, when it
-// is shared with a Clone. The copy is shallow: the writers of a
-// key are copied by the write that changes that key, under the
-// owner discipline of WeakCellWriters, so a write copies the key
-// maps and one writers map, not every weak write the state
-// holds. The new layer identity is what makes the writers it
-// inherited another layer's, to copy before writing.
-func (s *State) weakCopy() {
-	if !s.WeakShared {
+// ShareWeakLayer makes the weak layer of s the weak layer of o,
+// shared between the two until either writes: the write copies
+// the map it writes first. A creation state, a return state and
+// a call's entry keep the layer this way, so keeping one does
+// not copy every weak write the state holds.
+func (s *State) ShareWeakLayer(o *State) {
+	s.WeakCells, s.WeakProv = o.WeakCells, o.WeakProv
+	s.WeakID = o.WeakID
+	s.WeakCellsShared, s.WeakProvShared = true, true
+	o.WeakCellsShared, o.WeakProvShared = true, true
+}
+
+// weakCellsCopy copies the weak cell writes of s for writing,
+// when they are shared with a Clone. The copy is shallow: the
+// writers of a key are copied by the write that changes that
+// key, under the owner discipline of WeakCellWriters, so a write
+// copies the key map and one writers map, not every weak write
+// the state holds. The new layer identity is what makes the
+// writers it inherited another layer's, to copy before writing.
+func (s *State) weakCellsCopy() {
+	if !s.WeakCellsShared {
 		return
 	}
 	weakCells := make(map[WeakKey]*WeakCellWriters, len(s.WeakCells))
 	for key, writers := range s.WeakCells {
 		weakCells[key] = writers
 	}
+	s.WeakCells = weakCells
+	s.WeakCellsShared = false
+	s.WeakID = weakNextID.Add(1)
+}
+
+// weakProvCopy is weakCellsCopy for provenance.
+func (s *State) weakProvCopy() {
+	if !s.WeakProvShared {
+		return
+	}
 	weakProv := make(map[string]*WeakProvWriters, len(s.WeakProv))
 	for typeKey, writers := range s.WeakProv {
 		weakProv[typeKey] = writers
 	}
-	s.WeakCells, s.WeakProv = weakCells, weakProv
-	s.WeakShared = false
+	s.WeakProv = weakProv
+	s.WeakProvShared = false
 	s.WeakID = weakNextID.Add(1)
 }
 
@@ -559,7 +584,7 @@ func (s *State) WeakCellWrite(key WeakKey, writer int, val Value) bool {
 			if !joined.JoinInto(val) {
 				return false
 			}
-			s.weakCopy()
+			s.weakCellsCopy()
 			if s.WeakCells == nil {
 				s.WeakCells = make(map[WeakKey]*WeakCellWriters)
 			}
@@ -567,7 +592,7 @@ func (s *State) WeakCellWrite(key WeakKey, writer int, val Value) bool {
 			return true
 		}
 	}
-	s.weakCopy()
+	s.weakCellsCopy()
 	if s.WeakCells == nil {
 		s.WeakCells = make(map[WeakKey]*WeakCellWriters)
 	}
@@ -587,7 +612,7 @@ func (s *State) WeakProvWrite(typeKey string, writer int, prov Prov) bool {
 			return false
 		}
 	}
-	s.weakCopy()
+	s.weakProvCopy()
 	if s.WeakProv == nil {
 		s.WeakProv = make(map[string]*WeakProvWriters)
 	}
@@ -650,10 +675,7 @@ func (s *State) Clone() *State {
 	out.MustID = s.MustID
 	out.MustShared = true
 	s.MustShared = true
-	out.WeakCells, out.WeakProv = s.WeakCells, s.WeakProv
-	out.WeakID = s.WeakID
-	out.WeakShared = true
-	s.WeakShared = true
+	out.ShareWeakLayer(s)
 	return out
 }
 
@@ -817,9 +839,7 @@ func (s *State) JoinIntoMust(e *Table, o *State, pathJoin, mustIntersect bool) b
 	}
 	if len(s.WeakCells) == 0 && len(s.WeakProv) == 0 &&
 		(len(o.WeakCells) > 0 || len(o.WeakProv) > 0) {
-		s.WeakCells, s.WeakProv = o.WeakCells, o.WeakProv
-		s.WeakID, s.WeakShared = o.WeakID, true
-		o.WeakShared = true
+		s.ShareWeakLayer(o)
 		return true
 	}
 	for key, writers := range o.WeakCells {

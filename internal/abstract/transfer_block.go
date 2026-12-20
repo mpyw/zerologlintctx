@@ -268,9 +268,7 @@ func (ctx *fixpointContext) transferFilteredState(st *domain.State, roots []doma
 	for key, alias := range st.MustAlias {
 		out.MustAlias[key] = alias
 	}
-	out.WeakCells, out.WeakProv = st.WeakCells, st.WeakProv
-	out.WeakID, out.WeakShared = st.WeakID, true
-	st.WeakShared = true
+	out.ShareWeakLayer(st)
 	return out
 }
 
@@ -346,9 +344,7 @@ func (ctx *fixpointContext) transferReturn(st *domain.State, instr *ssa.Return) 
 	for key, alias := range st.MustAlias {
 		retState.MustAlias[key] = alias
 	}
-	retState.WeakCells, retState.WeakProv = st.WeakCells, st.WeakProv
-	retState.WeakID, retState.WeakShared = st.WeakID, true
-	st.WeakShared = true
+	retState.ShareWeakLayer(st)
 	ctx.returnStates = append(ctx.returnStates, retState)
 	if len(instr.Results) > 0 {
 		var ret domain.Value

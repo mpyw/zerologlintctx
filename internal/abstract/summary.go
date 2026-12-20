@@ -316,9 +316,7 @@ func (e *fixpointEngine) summaryJoinEntry(fn *ssa.Function, st *domain.State, ar
 			e.entryWeakIDs[fn] = make(map[int64]bool)
 		}
 		e.entryWeakIDs[fn][st.WeakID] = true
-		call.WeakCells, call.WeakProv = st.WeakCells, st.WeakProv
-		call.WeakID, call.WeakShared = st.WeakID, true
-		st.WeakShared = true
+		call.ShareWeakLayer(st)
 	}
 	if entry.JoinInto(&e.Table, call, false) {
 		e.entryVersions[fn]++
