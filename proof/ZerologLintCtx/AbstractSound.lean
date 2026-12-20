@@ -2335,6 +2335,20 @@ structure Inv (p : Prog) (s : CState) where
     (SilentCapable a₁ T ∨ (∃ except, SilentExcept a₁ T except) ∨
       AddressOnly T) →
     ∀ o, T (.obj o) → ∃ q, a.prov o q
+  /-- The same for an object token the point's state gives the
+  holder's id or cell, gained by a flow join there: its provenance
+  at the point is nonempty, as the concrete receiver at the
+  component it came from kept it. -/
+  provPoint : ∀ w T, Holder p R s a w T → ∀ a₁ : AState,
+    (SilentCapable a₁ T ∨ (∃ except, SilentExcept a₁ T except) ∨
+      AddressOnly T) →
+    (∀ v, operandOK p s.blk v → s.defs v → w = s.env v →
+      ∀ o, (abstractStates p (s.blk, s.idx)).vals v (.obj o) →
+        ∃ q, (abstractStates p (s.blk, s.idx)).prov o q) ∧
+    (∀ c inst path, LoadableCell p R s inst c → R inst c.obj →
+      PathCorr s.iv path c.path → s.cells (inst, path) = some w →
+      ∀ o, (abstractStates p (s.blk, s.idx)).cells c (.obj o) →
+        ∃ q, (abstractStates p (s.blk, s.idx)).prov o q)
   /-- A holder silent but for one object logs fine, unless the
   object it holds is that one or an alias of it a flow join gave
   the holder, a strong update may replace that object's
@@ -3337,6 +3351,7 @@ def Inv.initial {p : Prog} {s : CState} (hwf : p.wf = true)
       chainLatest := ?_
       provNonempty := ?_
       provTokens := ?_
+      provPoint := ?_
       holderFine := ?_
       holderReach := ?_ }
   · refine ⟨?_, ?_, ?_, ?_, ?_⟩
@@ -3587,6 +3602,38 @@ def Inv.initial {p : Prog} {s : CState} (hwf : p.wf = true)
       have hop := hdefs _ hdefsv
       have haddr := vals_root_abstractStates hwf hop ht
       cases haddr
+    | cell hR _ _ _ =>
+      obtain ⟨r', -, -, hEq⟩ := hR
+      have hunk := hinitial.2.1 _ Token.unknown
+        ⟨by rw [hEq]; rfl, rfl⟩
+      rcases hkind with hsilent | ⟨aobj, hsilent⟩ | haddr
+      · cases hsilent Token.unknown hunk
+      · rcases hsilent Token.unknown hunk with hEq' | hsil
+        · cases hEq'
+        · cases hsil
+      · obtain ⟨c, hc⟩ := haddr Token.unknown hunk
+        cases hc
+    | frame hf _ _ => rw [hframes] at hf; cases hf
+    | defer hd _ _ => rw [hdefers] at hd; cases hd
+    | snap hdefsm hm _ _ _ =>
+      have hop := hdefs _ hdefsm
+      rw [hop] at hm
+      cases hm
+  · intro w T hholder a₁ hkind
+    cases hholder with
+    | env hdefsv _ =>
+      have hop := hdefs _ hdefsv
+      refine ⟨fun v _ hv _ o ht => ?_, fun c inst path _ hR _ _ o _ => ?_⟩
+      · have hopv : p.ops[v]? = some (.root false) := hdefs v hv
+        rw [hpt] at ht
+        have haddr := vals_root_abstractStates hwf hopv ht
+        cases haddr
+      · rw [hpt]
+        cases o with
+        | site x =>
+          exact ⟨.none, hinitial.2.2.1 _ _ (Or.inr ⟨rfl, rfl⟩)⟩
+        | unknown r ty =>
+          exact ⟨.unknown, hinitial.2.2.1 _ _ (Or.inl ⟨rfl, rfl⟩)⟩
     | cell hR _ _ _ =>
       obtain ⟨r', -, -, hEq⟩ := hR
       have hunk := hinitial.2.1 _ Token.unknown
@@ -5738,6 +5785,16 @@ theorem Inv.transport {p : Prog} {s s' : CState} (h : Inv p s)
       (s'.cells (inst, path) = none →
         a'.cells ⟨rootObj r known, path'⟩ .nil ∨
           a'.cells ⟨rootObj r known, path'⟩ .unknown))
+    (hprovPoint : ∀ w T, Holder p h.R s' a' w T → ∀ a₁ : AState,
+      (SilentCapable a₁ T ∨ (∃ except, SilentExcept a₁ T except) ∨
+        AddressOnly T) →
+      (∀ v, operandOK p s'.blk v → s'.defs v → w = s'.env v →
+        ∀ o, (abstractStates p (s'.blk, s'.idx)).vals v (.obj o) →
+          ∃ q, (abstractStates p (s'.blk, s'.idx)).prov o q) ∧
+      (∀ c inst path, LoadableCell p h.R s' inst c → h.R inst c.obj →
+        PathCorr s'.iv path c.path → s'.cells (inst, path) = some w →
+        ∀ o, (abstractStates p (s'.blk, s'.idx)).cells c (.obj o) →
+          ∃ q, (abstractStates p (s'.blk, s'.idx)).prov o q))
     (hexceptionGhost : ∀ w T' except o,
       Holder p h.R s' a' w T' → SilentExcept a' T' except →
       ¬ TokenSilent a' (.obj except) → T' (.obj except) →
@@ -5804,6 +5861,7 @@ theorem Inv.transport {p : Prog} {s s' : CState} (h : Inv p s)
             chainLatest := hchainLatest
             provNonempty := ?_
             provTokens := ?_
+            provPoint := hprovPoint
             holderFine := hholderFine
             holderReach := ?_ }, rfl, rfl, rfl⟩
   · intro w T' hholder' hsil o aobj hw htok hval
