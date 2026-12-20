@@ -1469,10 +1469,11 @@ def Shape (p : Prog) : Prop :=
     b ∈ bodyBlocks p e → b ∈ bodyBlocks p e' → e = e') ∧
   (∀ b blk q, p.blocks[b]? = some blk → q ∈ blk.preds →
     regionSame p q b) ∧
-  (∀ (b q v c : Nat) (blk : Block) (edges : List Nat), p.blocks[b]? = some blk → q ∈ blk.preds →
+  (∀ (b q v : Nat) (blk : Block) (edges : List Nat),
+    p.blocks[b]? = some blk → q ∈ blk.preds →
     v ∈ blk.phis → p.ops[v]? = some (.phi edges) →
-    edges[blk.preds.idxOf q]? = some c →
-    (abstractStates p (exitPoint p q)).defs c)
+    ∃ c, edges[blk.preds.idxOf q]? = some c ∧
+      (abstractStates p (exitPoint p q)).defs c)
 
 
 /-! ## The verdict at a terminator -/
