@@ -2311,6 +2311,14 @@ structure Inv (p : Prog) (s : CState) where
     ∀ o, w = .obj o → T (.obj aobj) →
     ValToken p R s.iv w (.obj aobj) →
     ∃ q, a.prov aobj q
+  /-- Every object token a holder the analysis can see holds has a
+  provenance in the state: a silent token there was silent at the
+  component it came from, whose provenance the concrete receiver
+  kept nonempty. -/
+  provTokens : ∀ w T, Holder p R s a w T →
+    (SilentCapable a T ∨ (∃ except, SilentExcept a T except) ∨
+      AddressOnly T) →
+    ∀ o, T (.obj o) → ∃ q, a.prov o q
   /-- A holder silent but for one object logs fine, unless the
   object it holds is that one or an alias of it a flow join gave
   the holder, a strong update may replace that object's
@@ -3310,6 +3318,7 @@ def Inv.initial {p : Prog} {s : CState} (hwf : p.wf = true)
       exceptionLatest := ?_
       chainLatest := ?_
       provNonempty := ?_
+      provTokens := ?_
       holderFine := ?_
       holderReach := ?_ }
   · refine ⟨?_, ?_, ?_, ?_, ?_⟩
@@ -3551,8 +3560,29 @@ def Inv.initial {p : Prog} {s : CState} (hwf : p.wf = true)
       have hop := hdefs _ hdefsm
       rw [hop] at hm
       cases hm
-
-
+  · intro w T hholder hkind o ht
+    cases hholder with
+    | env hdefsv _ =>
+      have hop := hdefs _ hdefsv
+      have haddr := vals_root_abstractStates hwf hop ht
+      cases haddr
+    | cell hR _ _ _ =>
+      obtain ⟨r', -, -, hEq⟩ := hR
+      have hunk := hinitial.2.1 _ Token.unknown
+        ⟨by rw [hEq]; rfl, rfl⟩
+      rcases hkind with hsilent | ⟨aobj, hsilent⟩ | haddr
+      · cases hsilent Token.unknown hunk
+      · rcases hsilent Token.unknown hunk with hEq' | hsil
+        · cases hEq'
+        · cases hsil
+      · obtain ⟨c, hc⟩ := haddr Token.unknown hunk
+        cases hc
+    | frame hf _ _ => rw [hframes] at hf; cases hf
+    | defer hd _ _ => rw [hdefers] at hd; cases hd
+    | snap hdefsm hm _ _ _ =>
+      have hop := hdefs _ hdefsm
+      rw [hop] at hm
+      cases hm
   · intro w T hholder except hsilent o bobj hw _ _
     cases hholder with
     | env hdefsv _ =>
