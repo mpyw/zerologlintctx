@@ -579,6 +579,13 @@ code, whose havoc in the body's state cannot spoil the frame's
 object; the Go side keeps it by the same reachability an unseen
 call has in Go, where a stack local of another invocation is not
 accessible without a shared reference.
+`Abstract.Shape` also asks a Phi's edge operand to be defined at
+its predecessor's exit in the abstract state. go/ssa gives the
+operand defined in the predecessor's region dominating it and the
+exporter copies the edges in predecessor order; the clause is the
+may-definedness consequence the proof reads, without which a frame
+value a Phi redefines could persist in tokens whose definedness no
+entry state records.
 Two model conditions the proof found are recorded at their
 definitions. `Logger.UpdateContext` changes a Logger's fields, not
 its context, so `CallEffect.updatesInPlaceObj` keeps the object's

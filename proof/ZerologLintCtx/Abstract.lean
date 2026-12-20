@@ -1285,55 +1285,6 @@ def operandOK (p : Prog) (b y : Nat) : Prop :=
   isDerivedOp p y ∨
     ∃ b', regionSame p b b' ∧ (y ∈ instrsOf p b' ∨ y ∈ phisOf p b')
 
-/-- The SSA shape the exporter gives and the proof rests on, beyond
-`Prog.wf`: every operand is read in the region that defines it or is
-derived (`operandOK`); an id is defined in one region; a closure is
-made, called and deferred in the function, not in a body; every
-closure block is in the body of a closure the program makes, calls
-or defers; and a func literal's parameter is passed values of the
-function. The Go side must keep each of these: they are what
-`lean_export_test.go` gives today — a closure called or deferred
-only where its `MakeClosure` is the callee, a captured variable read
-by a load through its root, no func literal called in a closure
-body, and no nested closure — and a shape
-that breaks one is refused there or needs its own entry equations.
-An instruction and a Phi each stand at one point, as go/ssa gives
-each instruction once: a strong update at a site listed twice could
-replace the provenance of an instance the first listing made and a
-holder still holds, with no cycle back to the first listing for
-`strongObject` to see. An edge stays in its region, and a block is
-in one closure body: two bodies sharing a block would let a value
-one body made be read in the other under the first body's tokens.
-A predecessor is an edge too: the flow joins the state at a
-predecessor's exit into a block, so a predecessor in another region
-would carry that region's tokens into a closure body the entry
-equations do not join, and a holder in the caller could gain a
-token no entry state holds. go/ssa gives `Preds` as the inverse of
-`Succs`, which is what the exporter copies. -/
-def Shape (p : Prog) : Prop :=
-  (∀ b x, x ∈ instrsOf p b → ∀ y ∈ operandsOf p x, operandOK p b y) ∧
-  (∀ b x, x ∈ phisOf p b → ∀ y ∈ operandsOf p x, operandOK p b y) ∧
-  (∀ b b' x, (x ∈ instrsOf p b ∨ x ∈ phisOf p b) →
-    (x ∈ instrsOf p b' ∨ x ∈ phisOf p b') → regionSame p b b') ∧
-  (∀ b x e, x ∈ instrsOf p b →
-    (p.ops[x]? = some (.mkClosure e) ∨ p.ops[x]? = some (.callFn e) ∨
-      p.ops[x]? = some (.deferFn e)) → p.cloOf b = false) ∧
-  (∀ b, p.cloOf b = true → ∃ e ∈ closureEntries p, b ∈ bodyBlocks p e) ∧
-  (∀ (param : Nat) (args : List Nat), p.ops[param]? = some (Op.litParam args) →
-    ∀ a ∈ args, operandOK p 0 a) ∧
-  (∀ b x, p.cloOf b = true → x ∈ instrsOf p b →
-    (∀ param arg, p.ops[x]? ≠ some (.litCall param arg)) ∧
-    ∀ y ∈ operandsOf p x, ∀ args, p.ops[y]? ≠ some (Op.litParam args)) ∧
-  (∀ b (i : Nat) b' (i' : Nat) x, (instrsOf p b)[i]? = some x →
-    (instrsOf p b')[i']? = some x → b = b' ∧ i = i') ∧
-  (∀ b b' x, x ∈ phisOf p b → x ∈ phisOf p b' → b = b') ∧
-  (∀ b blk t, p.blocks[b]? = some blk → t ∈ blk.succs →
-    regionSame p b t) ∧
-  (∀ b e e', e ∈ closureEntries p → e' ∈ closureEntries p →
-    b ∈ bodyBlocks p e → b ∈ bodyBlocks p e' → e = e') ∧
-  (∀ b blk q, p.blocks[b]? = some blk → q ∈ blk.preds →
-    regionSame p q b)
-
 /-- The root `r` is captured by the closure whose body starts at
 `e`: its body loads or stores through an address of `r`. Those roots
 are the closure's free variables, as go/ssa gives them; nothing else
@@ -1463,6 +1414,66 @@ equations do not grow, that a run's abstraction is below, is above the
 least fixpoint. -/
 def abstractStates (p : Prog) (pt : Point) : AState :=
   AState.inf (fun s => ∃ X, PreFix p X ∧ s = X pt)
+
+/-- The SSA shape the exporter gives and the proof rests on, beyond
+`Prog.wf`: every operand is read in the region that defines it or is
+derived (`operandOK`); an id is defined in one region; a closure is
+made, called and deferred in the function, not in a body; every
+closure block is in the body of a closure the program makes, calls
+or defers; and a func literal's parameter is passed values of the
+function. The Go side must keep each of these: they are what
+`lean_export_test.go` gives today — a closure called or deferred
+only where its `MakeClosure` is the callee, a captured variable read
+by a load through its root, no func literal called in a closure
+body, and no nested closure — and a shape
+that breaks one is refused there or needs its own entry equations.
+An instruction and a Phi each stand at one point, as go/ssa gives
+each instruction once: a strong update at a site listed twice could
+replace the provenance of an instance the first listing made and a
+holder still holds, with no cycle back to the first listing for
+`strongObject` to see. An edge stays in its region, and a block is
+in one closure body: two bodies sharing a block would let a value
+one body made be read in the other under the first body's tokens.
+A predecessor is an edge too: the flow joins the state at a
+predecessor's exit into a block, so a predecessor in another region
+would carry that region's tokens into a closure body the entry
+equations do not join, and a holder in the caller could gain a
+token no entry state holds. go/ssa gives `Preds` as the inverse of
+`Succs`, which is what the exporter copies. A Phi's edge operand is
+defined at its predecessor's exit in the abstract state: go/ssa
+gives the operand defined in the predecessor's region dominating
+it, and the exporter copies the edges in predecessor order, so the
+may-definedness the flow joins along the paths to that exit holds
+it. Without it a frame value a Phi redefines could persist in
+tokens whose definedness no entry state records. -/
+def Shape (p : Prog) : Prop :=
+  (∀ b x, x ∈ instrsOf p b → ∀ y ∈ operandsOf p x, operandOK p b y) ∧
+  (∀ b x, x ∈ phisOf p b → ∀ y ∈ operandsOf p x, operandOK p b y) ∧
+  (∀ b b' x, (x ∈ instrsOf p b ∨ x ∈ phisOf p b) →
+    (x ∈ instrsOf p b' ∨ x ∈ phisOf p b') → regionSame p b b') ∧
+  (∀ b x e, x ∈ instrsOf p b →
+    (p.ops[x]? = some (.mkClosure e) ∨ p.ops[x]? = some (.callFn e) ∨
+      p.ops[x]? = some (.deferFn e)) → p.cloOf b = false) ∧
+  (∀ b, p.cloOf b = true → ∃ e ∈ closureEntries p, b ∈ bodyBlocks p e) ∧
+  (∀ (param : Nat) (args : List Nat), p.ops[param]? = some (Op.litParam args) →
+    ∀ a ∈ args, operandOK p 0 a) ∧
+  (∀ b x, p.cloOf b = true → x ∈ instrsOf p b →
+    (∀ param arg, p.ops[x]? ≠ some (.litCall param arg)) ∧
+    ∀ y ∈ operandsOf p x, ∀ args, p.ops[y]? ≠ some (Op.litParam args)) ∧
+  (∀ b (i : Nat) b' (i' : Nat) x, (instrsOf p b)[i]? = some x →
+    (instrsOf p b')[i']? = some x → b = b' ∧ i = i') ∧
+  (∀ b b' x, x ∈ phisOf p b → x ∈ phisOf p b' → b = b') ∧
+  (∀ b blk t, p.blocks[b]? = some blk → t ∈ blk.succs →
+    regionSame p b t) ∧
+  (∀ b e e', e ∈ closureEntries p → e' ∈ closureEntries p →
+    b ∈ bodyBlocks p e → b ∈ bodyBlocks p e' → e = e') ∧
+  (∀ b blk q, p.blocks[b]? = some blk → q ∈ blk.preds →
+    regionSame p q b) ∧
+  (∀ (b q v c : Nat) (blk : Block) (edges : List Nat), p.blocks[b]? = some blk → q ∈ blk.preds →
+    v ∈ blk.phis → p.ops[v]? = some (.phi edges) →
+    edges[blk.preds.idxOf q]? = some c →
+    (abstractStates p (exitPoint p q)).defs c)
+
 
 /-! ## The verdict at a terminator -/
 

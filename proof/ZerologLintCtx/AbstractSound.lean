@@ -8934,7 +8934,7 @@ theorem Support.body_vals_entry {p : Prog} (hwf : p.wf = true)
           simp only [hblk, Option.map_none, Option.getD_none] at hq
           cases hq
         | some blk =>
-          refine hshape.2.2.2.2.2.2.2.2.2.2.2 b blk q hblk ?_
+          refine hshape.2.2.2.2.2.2.2.2.2.2.2.1 b blk q hblk ?_
           simpa only [hblk, Option.map_some, Option.getD_some] using hq
       rcases hregion with ⟨-, hclo⟩ | ⟨e', he', hqbody, hbbody⟩
       · rw [bodyBlocks_clo hb] at hclo
