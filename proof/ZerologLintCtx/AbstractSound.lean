@@ -6907,4 +6907,113 @@ theorem cellCover_root_self {p : Prog} {o : AObj} {path : List Sel} :
   unfold Place.cover Place.coverWith
   simp
 
+/-- A zerolog call transfer keeps the cells, apart from the
+havoc form where a receiver is expected but none is given. -/
+theorem callTransfer_cells_of_not_havoc {p : Prog} {s : AState}
+    {x : Nat} {e : Entry} {recv : Option Nat} {ctx : CtxVal}
+    (h : recv ≠ none ∨ e.recv = .none) :
+    (callTransfer p s x e recv ctx).cells = s.cells := by
+  by_cases hr : recv = none
+  · subst hr
+    cases he : e.recv
+    · unfold callTransfer
+      by_cases hmk : makesObject e = true <;>
+        by_cases hres : e.result = .none <;>
+        simp [he, hmk, hres, AState.setVal, AState.joinProv]
+    all_goals
+      rcases h with h | h
+      · exact absurd rfl h
+      · rw [he] at h
+        cases h
+  · cases recv with
+    | none => exact absurd rfl hr
+    | some r =>
+      unfold callTransfer
+      cases heff : e.effect with
+      | setsSlot b =>
+        cases b <;>
+          by_cases hres : e.result = .none <;>
+          simp [heff, hres, AState.setVal, AState.joinProv]
+      | _ =>
+        by_cases hres : e.result = .none <;>
+        simp [heff, hres, AState.setVal, AState.joinProv]
+
+/-- A transfer's cells are monotone in the state, where the
+smaller state is closed: a store's address holds its place's
+token there, and no other form replaces a cell. -/
+theorem transfer_cells_mono {p : Prog} {s s' : AState} {x : Nat}
+    (hs : Closed p s) (h : s.le s') {c : ACell} {t : Token}
+    (ht : (transfer p s x).cells c t) :
+    (transfer p s' x).cells c t := by
+  unfold transfer at ht ⊢
+  cases hop : p.ops[x]? with
+  | none =>
+    simp only [hop] at ht ⊢
+    exact h.2.1 c t ht
+  | some op =>
+    cases op with
+    | unknown =>
+      simp only [hop, AState.setCtx, AState.setVal] at ht ⊢
+      exact (havoc_mono h).2.1 c t ht
+    | call ei recv fresh =>
+      cases hcat : catalog[ei]? with
+      | none =>
+        simp only [hop, hcat, AState.setVal] at ht ⊢
+        exact (havoc_mono h).2.1 c t ht
+      | some e =>
+        simp only [hop, hcat] at ht ⊢
+        by_cases hhavoc : recv = none ∧ e.recv ≠ .none
+        · obtain ⟨rfl, hrecv⟩ := hhavoc
+          cases he : e.recv
+          · exact absurd he hrecv
+          all_goals
+            unfold callTransfer at ht ⊢
+            simp only [he, AState.setVal] at ht ⊢
+            exact (havoc_mono h).2.1 c t ht
+        · have hcond : recv ≠ none ∨ e.recv = .none := by
+            by_cases hr : recv = none
+            · right
+              by_cases he : e.recv = .none
+              · exact he
+              · exact absurd ⟨hr, he⟩ hhavoc
+            · exact Or.inl hr
+          rw [callTransfer_cells_of_not_havoc hcond] at ht ⊢
+          exact h.2.1 c t ht
+    | store a v =>
+      simp only [hop] at ht ⊢
+      exact (storeTokens_mono hs h (fun t ht => h.1 v t ht)).2.1 c t ht
+    | root known =>
+      cases known with
+      | true =>
+        simp only [hop, AState.setVal] at ht ⊢
+        rcases ht with ht | ht
+        · exact Or.inl (h.2.1 c t ht)
+        · exact Or.inr ht
+      | false =>
+        simp only [hop] at ht ⊢
+        exact h.2.1 c t ht
+    | _ =>
+      simp only [hop, AState.setVal, AState.setCtx] at ht ⊢
+      exact h.2.1 c t ht
+
+/-- A transfer's cell token is in the next point's state. -/
+theorem sequential_cells_le_abstractStates {p : Prog} {b i x : Nat}
+    {c : ACell} {t : Token} (hx : (instrsOf p b)[i]? = some x)
+    (ht : (transfer p (abstractStates p (b, i)) x).cells c t) :
+    (abstractStates p (b, i + 1)).cells c t :=
+  component_le_abstractStates
+    (comp := fun X => { AState.bot with
+      cells := (transfer p (X (b, i)) x).cells })
+    (fun X hX => ⟨fun v u hu => False.elim hu,
+      fun c' u hu => transfer_cells_mono (closed_abstractStates p (b, i))
+        (abstractStates_le_preFix hX (b, i)) hu,
+      fun o q hq => False.elim hq,
+      fun v k hk => False.elim hk,
+      fun v hv => False.elim hv⟩)
+    (fun X => ⟨fun v u hu => False.elim hu,
+      fun c' u hu => (sequential_le_flow hx).2.1 c' u hu,
+      fun o q hq => False.elim hq,
+      fun v k hk => False.elim hk,
+      fun v hv => False.elim hv⟩) |>.2.1 c t ht
+
 end Abstract
