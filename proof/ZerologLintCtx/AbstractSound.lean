@@ -2065,11 +2065,14 @@ def LoggedFineObj (s : CState) (o : Nat) : Prop :=
   ∃ pr, s.heap o = some pr ∧
     (pr.disabled = true ∨ Sources.meets Sources.all pr.src = true)
 
-/-- A cell is loadable when a root holder names its object: the
-cells of a variable or a pointer parameter, at any path. -/
+/-- A cell is loadable when a root holder names its instance: the
+cells of a variable or a pointer parameter, at any path. The
+instance is the holder's own, not another instance of the same
+root object an earlier allocation made, whose cells the analysis
+does not describe. -/
 def LoadableCell (p : Prog) (R : Nat → AObj → Prop) (s : CState)
-    (c : ACell) : Prop :=
-  ∃ r known inst, p.ops[r]? = some (.root known) ∧ s.defs r ∧
+    (inst : Nat) (c : ACell) : Prop :=
+  ∃ r known, p.ops[r]? = some (.root known) ∧ s.defs r ∧
     s.env r = .addr inst [] ∧ R inst c.obj ∧ c.obj = rootObj r known
 
 /-- A holder: a place in the run that holds a value, with the
@@ -2085,7 +2088,7 @@ inductive Holder (p : Prog) (R : Nat → AObj → Prop) (s : CState)
       Holder p R s a (s.env v) (a.vals v)
   | cell {c : ACell} {inst : Nat} {path : List CSel} {w : CVal} :
       R inst c.obj → PathCorr s.iv path c.path →
-      s.cells (inst, path) = some w → LoadableCell p R s c →
+      s.cells (inst, path) = some w → LoadableCell p R s inst c →
       Holder p R s a w (a.cells c)
   | frame {f : CFrame} {v : Nat} : f ∈ s.frames → f.defs v →
       operandOK p f.blk v →
@@ -3346,7 +3349,7 @@ def Inv.initial {p : Prog} {s : CState} (hwf : p.wf = true)
         rw [henv] at hw
         cases hw
       | cell hR _ _ hload =>
-        obtain ⟨r, known, inst, hop, hdefsr, henv, -, hobj⟩ := hload
+        obtain ⟨r, known, hop, hdefsr, henv, -, hobj⟩ := hload
         obtain ⟨r', -, -, hEq⟩ := hR
         have hunk := hinitial.2.1 _ Token.unknown
           ⟨by rw [hEq]; rfl, rfl⟩
@@ -3373,7 +3376,7 @@ def Inv.initial {p : Prog} {s : CState} (hwf : p.wf = true)
         refine ⟨fun v _ => ⟨.unknown, by cases v <;> trivial,
           hcellUnknown r path'⟩, fun _ => Or.inr (hcellUnknown r path')⟩
       | cell hR _ _ hload =>
-        obtain ⟨r, known, inst₀, hop, hdefsr, henv, -, hobj⟩ := hload
+        obtain ⟨r, known, hop, hdefsr, henv, -, hobj⟩ := hload
         obtain ⟨r', -, -, hEq⟩ := hR
         have hunk := hinitial.2.1 _ Token.unknown
           ⟨by rw [hEq]; rfl, rfl⟩
@@ -5680,7 +5683,12 @@ theorem Inv.transport {p : Prog} {s s' : CState} (h : Inv p s)
         (∃ tok, T tok ∧ ValToken p h.R s.iv w tok) ∧
         (∀ t, T' t → (∀ u, T u → u ≠ t) →
           ReachTok a' t ∨ t = .unknown ∨ t = .nil) ∧
-        (∀ o, T' (.obj o) → ∃ q, a'.prov o q))
+        (∀ a₁ : AState,
+          (SilentCapable a₁ T' ∨ (∃ except, SilentExcept a₁ T' except) ∨
+            AddressOnly T') →
+          ∀ o, T' (.obj o) → ∃ q, a'.prov o q) ∧
+        (∀ o bobj, T' (.obj bobj) → w = .obj o →
+          ValToken p h.R s'.iv w (.obj bobj) → ∃ q, a'.prov bobj q))
     (halphaVals : ∀ v, s'.defs v →
       ∃ t, ValToken p h.R s'.iv (s'.env v) t ∧ a'.vals v t)
     (halphaDefs : ∀ v, s'.defs v → a'.defs v)
@@ -5733,7 +5741,7 @@ theorem Inv.transport {p : Prog} {s s' : CState} (h : Inv p s)
           StrongAObj p except ∧ ¬ TokenSilent a' (.obj except) ∧
           T' (.obj except) ∧ h.R o except) := by
     intro w T' hholder' except hsil o bobj hw htok hval
-    obtain ⟨T, hholder, hsub, htokexists, -, -⟩ :=
+    obtain ⟨T, hholder, hsub, htokexists, -, -, -⟩ :=
       horigin w T' hholder'
     rw [hiv] at hval
     rcases h.holderFine_of_le hle hprov hholder hsub htokexists hsil
@@ -5773,7 +5781,7 @@ theorem Inv.transport {p : Prog} {s s' : CState} (h : Inv p s)
     · exact hfine
     · exact absurd (hsil (.obj aobj) htok) hnotsil
   · intro w T' hholder' except hsil hnotsil htok o hw hval hstrong
-    obtain ⟨T, hholder, hsub, htokexists, -, -⟩ :=
+    obtain ⟨T, hholder, hsub, htokexists, -, -, -⟩ :=
       horigin w T' hholder'
     rw [hiv] at hval
     rcases h.exceptionLatest_of_le hle hprov hholder hsub htokexists
@@ -5784,19 +5792,71 @@ theorem Inv.transport {p : Prog} {s s' : CState} (h : Inv p s)
         Or.inl (fun hsite => Or.inr (Or.inl hsite))
     · exact Or.inr (Or.inr hunk)
   · intro w T' aobj hholder' o hw htok hval
-    obtain ⟨T, hholder, hsub, htokexists, -, hprov'⟩ :=
+    obtain ⟨T, hholder, hsub, htokexists, -, -, hprov'⟩ :=
       horigin w T' hholder'
-    exact hprov' aobj htok
+    exact hprov' o aobj htok hw hval
   · intro w T' hholder' a₁ hkind o htok
-    obtain ⟨T, hholder, hsub, htokexists, -, hprov'⟩ :=
+    obtain ⟨T, hholder, hsub, htokexists, -, hprov', -⟩ :=
       horigin w T' hholder'
-    exact hprov' o htok
+    exact hprov' a₁ hkind o htok
   · intro w T' hholder' hkind t ht
-    obtain ⟨T, hholder, hsub, htokexists, hreach, -⟩ :=
+    obtain ⟨T, hholder, hsub, htokexists, hreach, -, -⟩ :=
       horigin w T' hholder'
     refine h.holderReach_of_le hle ?_ hholder hsub hkind hreach ht
     intro w₀ T₀ hholder₀ hkind₀ o ht₀
     exact h.provTokens w₀ T₀ hholder₀ a' hkind₀ o ht₀
+
+
+
+/-- A holder holds a token of its concrete value: an env holder by
+the invariant's values, a cell holder by the root reading of its
+cell, a frame holder by the frame's values, a deferred or snapshot
+root by the root token at the body's entry. -/
+theorem Inv.holder_token_exists {p : Prog} {s : CState} (h : Inv p s)
+    {w : CVal} {T : AVal} (hholder : Holder p h.R s h.a w T) :
+    ∃ tok, T tok ∧ ValToken p h.R s.iv w tok := by
+  cases hholder with
+  | env hdefs _ =>
+    obtain ⟨t, ht, ha⟩ := h.alpha.1 _ hdefs
+    exact ⟨t, ha, ht⟩
+  | cell hR hpath hcell hload =>
+    obtain ⟨r, known, hr, hdefs, henv, hRroot, hobj⟩ := hload
+    obtain ⟨t, ht, ha⟩ :=
+      (h.alpha.2.2.2.2 r known _ hr hdefs henv (hobj ▸ hRroot) _ _
+        hpath).1 _ hcell
+    refine ⟨t, ?_, ht⟩
+    simpa [← hobj] using ha
+  | frame hf hdefs _ =>
+    obtain ⟨t, ht, ha⟩ := ((h.frameVals _ hf).2.2.1 _ hdefs).1
+    exact ⟨t, ha, ht⟩
+  | defer hd hdefs hr =>
+    rename_i d v known
+    obtain ⟨m, hm, hshape⟩ := h.deferShape _ hd
+    obtain ⟨-, known', inst, hr', henv, hR⟩ := hshape _ hdefs
+    rw [hr] at hr'
+    cases hr'
+    refine ⟨.addr ⟨rootObj v known, []⟩, ?_, ?_⟩
+    · apply (closed_abstractStates p _).1
+      show derivedVals p _ v _
+      unfold derivedVals rootObj
+      cases known <;> simp [hr]
+    · rw [henv]
+      exact ⟨hR, PathCorr.nil⟩
+  | snap hdefs hm henv hdefs' hr =>
+    rename_i m e v env defs known
+    obtain ⟨env', defs', henv', hshape⟩ := h.snapShape _ _ hm hdefs
+    rw [henv] at henv'
+    cases henv'
+    obtain ⟨-, known', inst, hr', henvv, hR⟩ := hshape _ hdefs'
+    rw [hr] at hr'
+    cases hr'
+    refine ⟨.addr ⟨rootObj v known, []⟩, ?_, ?_⟩
+    · apply (closed_abstractStates p _).1
+      show derivedVals p _ v _
+      unfold derivedVals rootObj
+      cases known <;> simp [hr]
+    · rw [henvv]
+      exact ⟨hR, PathCorr.nil⟩
 
 
 end Abstract

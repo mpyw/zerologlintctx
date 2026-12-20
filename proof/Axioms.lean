@@ -38,6 +38,7 @@ import ZerologLintCtx
 #print axioms ZerologLintCtx.Abstract.Inv.exceptionLatest_of_le
 #print axioms ZerologLintCtx.Abstract.Inv.holderFine_of_le
 #print axioms ZerologLintCtx.Abstract.Inv.holderReach_of_le
+#print axioms ZerologLintCtx.Abstract.Inv.holder_token_exists
 #print axioms ZerologLintCtx.Abstract.Inv.provNonempty_of_le
 #print axioms ZerologLintCtx.Abstract.Inv.transport
 #print axioms ZerologLintCtx.Abstract.LoggedFineObj.update
