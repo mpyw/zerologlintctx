@@ -646,7 +646,7 @@ decisions above does not go into the prototype.
   verdict, and the corpus measurement reads whether they are
   reached.
 - **Strong updates.** A store replaces its own cell, and an
-  in-place `Ctx` or `Discard` replaces its object's provenance,
+  in-place `Ctx` replaces its object's provenance,
   only where the target is one exact cell or object: the address
   or receiver holds that one token alone (no `nil`, no `unknown`
   token, no second object), the path is a field or constant-index
@@ -670,12 +670,13 @@ decisions above does not go into the prototype.
   object), and a global, which is never strongly updated. This
   replaces the step-3 predicate, under which no unknown object
   was ever strongly updated and a returned site always was.
-  `Event.Discard` under this predicate replaces the provenance
-  with `disabled` alone; otherwise it joins `disabled` into its
-  objects and, as a weak write, into their aliases, as the Lean
-  domain does — the weak `disabled` can report a terminator that
-  in fact logs nothing, and is kept so every in-place write
-  weak-writes the same way.
+  `Event.Discard` never replaces the provenance: it joins
+  `disabled` into its objects and, as a weak write, into their
+  aliases, as the Lean domain does. A `Msg` on the discarded
+  receiver still runs the event's hooks, so the provenance it
+  had before `Discard` is still what a verdict on that receiver
+  reads; `disabled` alone is the provenance only of a value
+  whose every possibility is a discarded or nil event.
 - **Summary application.** Joining a summary's may-writes into a
   caller is a write, and weak-writes its aliases through the same
   weak-write layer: the exit state's weak writes join the

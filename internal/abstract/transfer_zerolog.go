@@ -79,18 +79,28 @@ func (ctx *fixpointContext) transferZerolog(st *domainState, instr ssa.Instructi
 	case zerologapi.KindSource:
 		return ctx.transferSource(st, instr, plan, mode)
 	case zerologapi.KindNil:
-		// Discard disables its receiver and returns nil. Where
-		// the receiver must hold one exact object, its
-		// provenance is replaced by disabled alone; otherwise
-		// disabled joins it and, as a weak write, its aliases.
-		strong := mode != transferModeGo && ctx.transferStrongProv(st, plan)
+		// Discard disables its receiver and returns nil, but a
+		// Msg on the receiver still runs the event's hooks, so
+		// disabled joins the provenance the receiver had rather
+		// than replacing it.
+		prov := domainProvDisabled
+		for _, t := range plan.recv.points.tokens {
+			switch {
+			case t == domainTokenNil:
+				prov |= domainProvDisabled
+			case t == domainTokenUnknown:
+				prov |= domainProvUnknown
+			case t >= 0:
+				prov |= ctx.e.domainProvOf(st, int(t))
+			}
+		}
 		for _, t := range plan.recv.points.tokens {
 			if t >= 0 {
-				ctx.transferWriteProv(st, int(t), domainProvDisabled, strong)
+				ctx.transferWriteProv(st, int(t), domainProvDisabled, false)
 			}
 		}
 		if mode != transferModeGo && ctx.transferMustProvGuardable(plan) {
-			ctx.e.domainSetMustProv(st, ctx.fn, plan.recv, ctx.transferMustIdentity(plan.recvVal), domainProvDisabled)
+			ctx.e.domainSetMustProv(st, ctx.fn, plan.recv, ctx.transferMustIdentity(plan.recvVal), prov)
 		}
 		return domainTokenValue(domainTokenNil)
 	case zerologapi.KindInPlaceUpdate:
