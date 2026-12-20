@@ -2262,6 +2262,8 @@ structure Inv (p : Prog) (s : CState) where
   /-- A deferred body is a snapshot a `mkClosure` made, of the
   roots it captures. -/
   deferShape : ∀ d ∈ s.defers, ∃ m : Nat, p.ops[m]? = some (Op.mkClosure d.1) ∧
+    (∃ b i x : Nat, (instrsOf p b)[i]? = some x ∧
+      p.ops[x]? = some (Op.deferFn d.1)) ∧
     ∀ v, d.2.2 v → capturedBy p d.1 v = true ∧
       ∃ known inst, p.ops[v]? = some (.root known) ∧
         d.2.1 v = .addr inst [] ∧ R inst (rootObj v known)
@@ -2269,11 +2271,14 @@ structure Inv (p : Prog) (s : CState) where
   and a `mkClosure` it holds is the snapshot it made. -/
   frameVals : ∀ f ∈ s.frames,
     f.blk < p.blocks.length ∧ f.idx ≤ (instrsOf p f.blk).length ∧
+    (∀ o, ∃ q, (abstractStates p (f.blk, f.idx)).prov o q) ∧
     (∀ v, f.defs v →
       (∃ t, ValToken p R s.iv (f.env v) t ∧
         (abstractStates p (f.blk, f.idx)).vals v t) ∧
       (abstractStates p (f.blk, f.idx)).defs v ∧
-      operandOK p f.blk v) ∧
+      operandOK p f.blk v ∧
+      (∀ b k, p.ops[v]? ≠ some (.fieldAddr b k)) ∧
+      (∀ b ix, p.ops[v]? ≠ some (.indexAddr b ix))) ∧
     (∀ m e, p.ops[m]? = some (Op.mkClosure e) → f.defs m →
       ∃ env defs, f.env m = .closure e env defs ∧
         ∀ v, defs v → capturedBy p e v = true ∧
@@ -2317,10 +2322,25 @@ structure Inv (p : Prog) (s : CState) where
         ∃ v, s.defs v ∧ operandOK p s.blk v ∧ w = s.env v ∧
           ∃ b ∈ bodyBlocks p e, v ∈ instrsOf p b ∨ v ∈ phisOf p b) ∨
     (∃ origin ty, except = .unknown origin ty)
-  /-- A receiver whose chain origin is a site holds the latest
-  instance that site made, where it holds an object. -/
+  /-- A receiver whose chain origin is a site a strong update may
+  replace holds the latest instance that site made, where it
+  holds an object. The strong condition is what the use needs
+  (`strongProvObject` asks it too), and without it the field is
+  false: a chain receiver defined in one iteration of a loop
+  still holds that iteration's event after the site is made
+  again in the next, and the latest instance is the new one. -/
   chainLatest : ∀ r x, chainOrigin p p.ops.length r = some x →
+    strongObject p x = true →
     s.defs r → ∀ o, s.env r = .obj o → ghost.latest x = some o
+  /-- Every object has a provenance in the invariant state: the
+  entry state gives each one `none` or `unknown`, and each
+  component a step is read in keeps it nonempty. -/
+  provAll : ∀ o, ∃ q, a.prov o q
+  /-- With no frame, the run is in the function, and the one
+  frame of a run in a body returns to the function: a deferred
+  body runs at a return of the function, not of a body. -/
+  funcRegion : s.frames = [] → p.cloOf s.blk = false
+  frameRegion : ∀ f, s.frames = [f] → p.cloOf f.blk = false
   /-- A known holder's object has a provenance in the state. -/
   provNonempty : ∀ w T aobj,
     Holder p R s a w T →
@@ -3349,6 +3369,9 @@ def Inv.initial {p : Prog} {s : CState} (hwf : p.wf = true)
       uniqueAddrHolder := ?_
       exceptionLatest := ?_
       chainLatest := ?_
+      provAll := ?_
+      funcRegion := ?_
+      frameRegion := fun f hf => by rw [hframes] at hf; cases hf
       provNonempty := ?_
       provTokens := ?_
       provPoint := ?_
@@ -3569,7 +3592,7 @@ def Inv.initial {p : Prog} {s : CState} (hwf : p.wf = true)
       have hop := hdefs _ hdefsm
       rw [hop] at hm
       cases hm
-  · intro r x hchain hdefsr o henv
+  · intro r x hchain _ hdefsr o henv
     have hop := hdefs r hdefsr
     unfold chainOrigin at hchain
     cases hlen : p.ops.length with
@@ -3578,6 +3601,19 @@ def Inv.initial {p : Prog} {s : CState} (hwf : p.wf = true)
       rw [hlen] at hchain
       simp only [hop] at hchain
       cases hchain
+  · intro o
+    cases o with
+    | site x =>
+      exact ⟨.none, hinitial.2.2.1 _ _ (Or.inr ⟨rfl, rfl⟩)⟩
+    | unknown r ty =>
+      exact ⟨.unknown, hinitial.2.2.1 _ _ (Or.inl ⟨rfl, rfl⟩)⟩
+  · intro _
+    obtain ⟨blk, hb, -⟩ := Prog.wf_entry hwf
+    have hclo := Prog.wf_entry_main hwf hb
+    rw [hblk]
+    unfold Prog.cloOf
+    rw [hb]
+    simp [hclo]
   · intro w T aobj hholder o hw _ hval
     cases hholder with
     | env hdefsv _ =>
@@ -5723,16 +5759,21 @@ theorem Inv.transport {p : Prog} {s s' : CState} (h : Inv p s)
             env v = .addr inst [] ∧ h.R inst (rootObj v known))
     (hdeferShape : ∀ d ∈ s'.defers, ∃ m : Nat,
       p.ops[m]? = some (Op.mkClosure d.1) ∧
+      (∃ b i x : Nat, (instrsOf p b)[i]? = some x ∧
+        p.ops[x]? = some (Op.deferFn d.1)) ∧
       ∀ v, d.2.2 v → capturedBy p d.1 v = true ∧
         ∃ known inst, p.ops[v]? = some (.root known) ∧
           d.2.1 v = .addr inst [] ∧ h.R inst (rootObj v known))
     (hframeVals : ∀ f ∈ s'.frames,
       f.blk < p.blocks.length ∧ f.idx ≤ (instrsOf p f.blk).length ∧
+      (∀ o, ∃ q, (abstractStates p (f.blk, f.idx)).prov o q) ∧
       (∀ v, f.defs v →
         (∃ t, ValToken p h.R s'.iv (f.env v) t ∧
           (abstractStates p (f.blk, f.idx)).vals v t) ∧
         (abstractStates p (f.blk, f.idx)).defs v ∧
-        operandOK p f.blk v) ∧
+        operandOK p f.blk v ∧
+        (∀ b k, p.ops[v]? ≠ some (.fieldAddr b k)) ∧
+        (∀ b ix, p.ops[v]? ≠ some (.indexAddr b ix))) ∧
       (∀ m e, p.ops[m]? = some (Op.mkClosure e) → f.defs m →
         ∃ env defs, f.env m = .closure e env defs ∧
           ∀ v, defs v → capturedBy p e v = true ∧
@@ -5752,7 +5793,11 @@ theorem Inv.transport {p : Prog} {s s' : CState} (h : Inv p s)
         ValToken p h.R s'.iv w (.addr c) →
         ValToken p h.R s'.iv w' (.addr c) → inst = inst')
     (hchainLatest : ∀ r x, chainOrigin p p.ops.length r = some x →
+      strongObject p x = true →
       s'.defs r → ∀ o, s'.env r = .obj o → ghost'.latest x = some o)
+    (hprovAll : ∀ o, ∃ q, a'.prov o q)
+    (hfuncRegion : s'.frames = [] → p.cloOf s'.blk = false)
+    (hframeRegion : ∀ f, s'.frames = [f] → p.cloOf f.blk = false)
     (horigin : ∀ w T', Holder p h.R s' a' w T' →
       ∃ T, Holder p h.R s h.a w T ∧ (∀ t, T t → T' t) ∧
         (∃ tok, T tok ∧ ValToken p h.R s.iv w tok) ∧
@@ -5859,6 +5904,9 @@ theorem Inv.transport {p : Prog} {s s' : CState} (h : Inv p s)
             uniqueAddrHolder := huniqueAddrHolder
             exceptionLatest := ?_
             chainLatest := hchainLatest
+            provAll := hprovAll
+            funcRegion := hfuncRegion
+            frameRegion := hframeRegion
             provNonempty := ?_
             provTokens := ?_
             provPoint := hprovPoint
@@ -5915,11 +5963,11 @@ theorem Inv.holder_token_exists {p : Prog} {s : CState} (h : Inv p s)
     refine ⟨t, ?_, ht⟩
     simpa [← hobj] using ha
   | frame hf hdefs _ =>
-    obtain ⟨t, ht, ha⟩ := ((h.frameVals _ hf).2.2.1 _ hdefs).1
+    obtain ⟨t, ht, ha⟩ := ((h.frameVals _ hf).2.2.2.1 _ hdefs).1
     exact ⟨t, ha, ht⟩
   | defer hd hdefs hr =>
     rename_i d v known
-    obtain ⟨m, hm, hshape⟩ := h.deferShape _ hd
+    obtain ⟨m, hm, -, hshape⟩ := h.deferShape _ hd
     obtain ⟨-, known', inst, hr', henv, hR⟩ := hshape _ hdefs
     rw [hr] at hr'
     cases hr'
