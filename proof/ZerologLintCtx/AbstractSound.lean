@@ -1518,7 +1518,7 @@ theorem Alpha.initial {p : Prog} {s : CState} (hs : CInitial p s) :
     obtain ⟨r, -, -, rfl⟩ := hR
     have hprov : (abstractStates p (0, 0)).prov
         (.unknown r (.other 0)) .unknown :=
-      hinitial.2.2.1 _ _ ⟨rfl, rfl⟩
+      hinitial.2.2.1 _ _ (Or.inl ⟨rfl, rfl⟩)
     exact ⟨⟨.unknown, hprov⟩,
       fun _ _ => Or.inr (Or.inl hprov), fun _ => hprov⟩
 
@@ -3283,7 +3283,7 @@ def Inv.initial {p : Prog} {s : CState} (hwf : p.wf = true)
     fun r path => hinitial.2.1 _ _ ⟨rfl, rfl⟩
   have hprovUnknown : ∀ r, ∃ q, (abstractStates p (0, 0)).prov
       (.unknown r (.other 0)) q :=
-    fun r => ⟨.unknown, hinitial.2.2.1 _ _ ⟨rfl, rfl⟩⟩
+    fun r => ⟨.unknown, hinitial.2.2.1 _ _ (Or.inl ⟨rfl, rfl⟩)⟩
   refine
     { R := initialRel p s
       ghost := ⟨fun _ => False, fun _ => 0, fun _ => 0,

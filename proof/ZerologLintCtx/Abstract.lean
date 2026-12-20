@@ -505,7 +505,14 @@ inductive ReachTok (s : AState) : Token → Prop where
 the address of its own unknown object, one per parameter, whose cells
 hold the unknown token, what the caller left, and whose provenance is
 `unknown`. A global is an unknown origin of its own, the same way.
-Everything else is bottom until a path makes it. The unknown token in
+Everything else is bottom until a path makes it, but a site
+object's provenance is `none` from the entry: the object a call
+makes, a variable and a closure are plain until a write the
+analysis sees gives them context, and a weak in-place write
+through an alias joins its source into that `none`, never into
+an empty provenance, which the source alone would make
+must-context for an object the call did not run on. The unknown
+token in
 every cell of an unknown object is what a load reads before any store,
 and what the first strong store through that parameter replaces in its
 own cell while the may-alias cells keep it, joined with what was
@@ -513,7 +520,9 @@ stored. -/
 def initialState : AState :=
   { AState.bot with
     cells := fun c t => c.obj.isUnknown = true ∧ t = .unknown,
-    prov := fun o q => o.isUnknown = true ∧ q = .unknown }
+    prov := fun o q =>
+      (o.isUnknown = true ∧ q = .unknown) ∨
+      (o.isUnknown = false ∧ q = .none) }
 
 /-! ## Addresses, places and strong updates
 
