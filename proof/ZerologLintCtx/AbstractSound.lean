@@ -13619,7 +13619,17 @@ theorem Inv.transport_R {p : Prog} {s s' : CState} (h : Inv p s)
 theorem Inv.transport_sequential_R {p : Prog} (hwf : p.wf = true)
     (hshape : Shape p) {s s' : CState} (h : Inv p s)
     {x : Nat} {R' : Nat → AObj → Prop} {ghost' : Ghost}
-    (hR_mono : ∀ o a, h.R o a → R' o a)
+    (hval_mono : ∀ w t,
+      ((∃ v, s'.defs v ∧ w = s'.env v) ∨
+        (∃ f ∈ s'.frames, ∃ v, f.defs v ∧ w = f.env v) ∨
+        (∃ m e env defs v, s'.defs m ∧
+          p.ops[m]? = some (Op.mkClosure e) ∧
+          s'.env m = .closure e env defs ∧ defs v ∧ w = env v) ∨
+        (∃ d ∈ s'.defers, ∃ v, d.2.2 v ∧ w = d.2.1 v) ∨
+        ∃ f ∈ s'.frames, ∃ m e env defs v, f.defs m ∧
+          p.ops[m]? = some (Op.mkClosure e) ∧
+          f.env m = .closure e env defs ∧ defs v ∧ w = env v) →
+      ValToken p h.R s.iv w t → ValToken p R' s'.iv w t)
     (haliasComplete : ∀ o a a', R' o a → R' o a' →
       a = a' ∨ mayAlias p a a' = true)
     (hunknownUnique : ∀ o o' origin ty, R' o (.unknown origin ty) →
@@ -13953,7 +13963,9 @@ theorem Inv.transport_sequential_R {p : Prog} (hwf : p.wf = true)
         refine ⟨t, ?_, sequential_vals_le_abstractStates hx ?_⟩
         · rw [henv_ne v hvx (fun param arg hlit hvparam' =>
             hvparam ⟨param, arg, hlit, hvparam'⟩), hiv']
-          exact ValToken.mono hR_mono ht
+          have hmono := hval_mono _ _ (Or.inl ⟨v, hv, by rw [henv_ne v hvx (fun param arg hlit hvparam' => hvparam ⟨param, arg, hlit, hvparam'⟩)]⟩) ht
+          rw [hiv'] at hmono
+          exact hmono
         · rw [transfer_vals_ne hvx (fun param arg hlit hvparam' =>
             hvparam ⟨param, arg, hlit, hvparam'⟩), ← ha_eq]
           exact ha
@@ -14182,12 +14194,20 @@ theorem Inv.transport_sequential_R {p : Prog} (hwf : p.wf = true)
     · obtain ⟨⟨t, ht, ha⟩, hdefs', hok, hshape1, hshape2⟩ :=
         hvals v hv
       refine ⟨⟨t, ?_, ha⟩, hdefs', hok, hshape1, hshape2⟩
-      exact ValToken.mono hR_mono ht
+      have hmono := hval_mono _ _ (Or.inr (Or.inl ⟨f, hf, v, hv, rfl⟩)) ht
+      rw [hiv'] at hmono
+      exact hmono
     · obtain ⟨env, defs, henv, hshape'⟩ := hsnapf m e hm hdefs
       refine ⟨env, defs, henv, fun v hv => ?_⟩
       obtain ⟨hcap, hdefsv, known, inst, hr, henvv, hR⟩ :=
         hshape' v hv
-      exact ⟨hcap, hdefsv, known, inst, hr, henvv, hR_mono _ _ hR⟩
+      refine ⟨hcap, hdefsv, known, inst, hr, henvv, ?_⟩
+      have hmono := hval_mono (.addr inst [])
+        (.addr ⟨rootObj v known, []⟩)
+        (Or.inr (Or.inr (Or.inr (Or.inr
+          ⟨f, hf, m, e, env, defs, v, hdefs, hm, henv, hv, henvv.symm⟩))))
+        ⟨hR, PathCorr.nil⟩
+      exact hmono.1
   · intro f hf
     exact h.frameOriginValid f (hframes' ▸ hf)
   · intro f rest hframes
