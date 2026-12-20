@@ -1192,6 +1192,335 @@ theorem escapingWrites_mono {p : Prog} {X X' : Point → AState}
   unfold escapingWrites
   exact exitsJoin_mono hX _
 
+/-! ## The concretization relation
+
+A concrete identity is related to the abstract objects that may be
+it: a relation, not a function, because two pointer parameters that
+hold one instance are two unknown objects, and a value of unknown
+origin may be an object a known site made. The relation is extended
+at an allocation, where the identity is unused, by replacing what it
+was related to; nothing mentioned is related to the old object then.
+
+The relation between a run state and an abstract state is in parts,
+because a frame's return takes its values from the call and its heap
+and cells from the body: what each defined value may hold, what each
+mentioned cell may hold, and the provenance of each mentioned object.
+A cell or object no value, cell, frame or deferred body mentions is
+not spoken of: an unseen call may change it, and nothing reads it
+until a value mentions it again, which is a transfer that joins
+`unknown` or the value's own token.
+
+The provenance part is stated with the prices the transfers ask. A
+disabled object needs no provenance: it logs nothing whatever its
+slot holds, and a strong `Ctx` update drops `disabled` from the
+abstract state while the concrete object keeps it. An object whose
+abstract provenance joins `unknown` needs none either: an unseen call
+may have left it in any state. And `stored` may be concrete where the
+abstract state does not hold it: a `Ctx` call that returns a copy
+keeps the receiver's `stored`, which an `unknown` receiver may have
+had without the abstract state saying so. None of the three can make
+a silent terminator log without the context: must-context excludes
+`unknown`, and a `stored` context is a context. -/
+
+/-- The provenances a concrete context state is: its sources, `fresh`
+when its slot is fresh, `disabled` alone when it is disabled with no
+source and no fresh context, and `none` alone when it has none of
+those. Never empty. -/
+def concProvs (pr : CProv) : ProvSet := fun q =>
+  (q = .event ∧ pr.src.event = true) ∨
+  (q = .context ∧ pr.src.context = true) ∨
+  (q = .stored ∧ pr.src.stored = true) ∨
+  (q = .fresh ∧ pr.fresh = true) ∨
+  (q = .disabled ∧ pr.disabled = true ∧ pr.src = Sources.empty ∧
+    pr.fresh = false) ∨
+  (q = .none ∧ pr.src = Sources.empty ∧ pr.fresh = false ∧
+    pr.disabled = false)
+
+/-- A concrete context state has a provenance. -/
+theorem concProvs_nonempty (pr : CProv) : ∃ q, concProvs pr q := by
+  by_cases he : pr.src.event = true
+  · exact ⟨.event, Or.inl ⟨rfl, he⟩⟩
+  by_cases hc : pr.src.context = true
+  · exact ⟨.context, Or.inr (Or.inl ⟨rfl, hc⟩)⟩
+  by_cases hs : pr.src.stored = true
+  · exact ⟨.stored, Or.inr (Or.inr (Or.inl ⟨rfl, hs⟩))⟩
+  have hsrc : pr.src = Sources.empty := by
+    cases hsrc : pr.src with
+    | mk e c st =>
+      simp only [hsrc, Sources.empty, Bool.not_eq_true] at he hc hs ⊢
+      rw [he, hc, hs]
+  by_cases hf : pr.fresh = true
+  · exact ⟨.fresh, Or.inr (Or.inr (Or.inr (Or.inl ⟨rfl, hf⟩)))⟩
+  by_cases hd : pr.disabled = true
+  · exact ⟨.disabled, Or.inr (Or.inr (Or.inr (Or.inr
+      (Or.inl ⟨rfl, hd, hsrc, by simp [hf]⟩))))⟩
+  · exact ⟨.none, Or.inr (Or.inr (Or.inr (Or.inr
+      (Or.inr ⟨rfl, hsrc, by simp [hf], by simp [hd]⟩))))⟩
+
+/-- A concrete path and an abstract path name one cell: fields are
+fields, a constant element is that element, an element at a parameter
+index is the element that index has in the run, and a summary element
+is any element. -/
+inductive PathCorr (iv : Nat → Nat) : List CSel → List Sel → Prop where
+  | nil : PathCorr iv [] []
+  | fld {k : Nat} {path : List CSel} {path' : List Sel} :
+      PathCorr iv path path' → PathCorr iv (.f k :: path) (.fld k :: path')
+  | elemConst {k : Nat} {path : List CSel} {path' : List Sel} :
+      PathCorr iv path path' →
+      PathCorr iv (.e k :: path) (.elem (.const k) :: path')
+  | elemOnce {j : Nat} {path : List CSel} {path' : List Sel} :
+      PathCorr iv path path' →
+      PathCorr iv (.e (iv j) :: path) (.elem (.once j) :: path')
+  | elemMany {k : Nat} {path : List CSel} {path' : List Sel} :
+      PathCorr iv path path' →
+      PathCorr iv (.e k :: path) (.elem .many :: path')
+
+/-- A concrete value may hold a token: nil is nil, an object is an
+abstract object it is related to, an address is the address of a cell
+of a related object at a corresponding path, a closure is the object
+of a `mkClosure` of its entry, and any value may hold the unknown
+token, which is what a value the analysis cannot see holds. A context
+value holds no token but the unknown one: freshness through a value
+is the `fresh` flag of the call, not a token. -/
+def ValToken (p : Prog) (R : Nat → AObj → Prop) (iv : Nat → Nat) :
+    CVal → Token → Prop
+  | .nil, .nil => True
+  | .obj o, .obj a => R o a
+  | .addr inst path, .addr c => R inst c.obj ∧ PathCorr iv path c.path
+  | .closure e _ _, .obj (.site x) => p.ops[x]? = some (.mkClosure e)
+  | _, .unknown => True
+  | _, _ => False
+
+/-- An identity is mentioned by a run: a defined value, a written
+cell, a frame or a deferred body holds a value that mentions it. -/
+def Mentioned (s : CState) (o : Nat) : Prop :=
+  (∃ v, s.defs v ∧ Mentions o (s.env v)) ∨
+  (∃ c v, s.cells c = some v ∧ Mentions o v) ∨
+  (∃ f ∈ s.frames, ∃ v, f.defs v ∧ Mentions o (f.env v)) ∨
+  (∃ d ∈ s.defers, ∃ v, d.2.2 v ∧ Mentions o (d.2.1 v))
+
+/-- The concretization relation, in parts: values, cells and
+provenances. The context values and the definedness of the abstract
+state are not spoken of here beyond definedness, which the havoc of
+an unseen call reads. -/
+def Alpha (p : Prog) (R : Nat → AObj → Prop) (s : CState)
+    (a : AState) : Prop :=
+  (∀ v, s.defs v → ∃ t, ValToken p R s.iv (s.env v) t ∧ a.vals v t) ∧
+  (∀ v, s.defs v → a.defs v) ∧
+  (∀ inst path o path', R inst o → PathCorr s.iv path path' →
+    Mentioned s inst →
+    (∀ v, s.cells (inst, path) = some v →
+      ∃ t, ValToken p R s.iv v t ∧ a.cells ⟨o, path'⟩ t) ∧
+    (s.cells (inst, path) = none →
+      a.cells ⟨o, path'⟩ .nil ∨ a.cells ⟨o, path'⟩ .unknown)) ∧
+  (∀ o aobj, R o aobj → Mentioned s o →
+    (∃ q, a.prov aobj q) ∧
+    (∀ pr, s.heap o = some pr → pr.disabled = true ∨
+      a.prov aobj .unknown ∨
+      ∀ q, concProvs pr q → a.prov aobj q ∨ q = .stored) ∧
+    (s.heap o = none → a.prov aobj .unknown))
+
+/-- The relation is monotone in the abstract state. -/
+theorem Alpha.mono {p : Prog} {R : Nat → AObj → Prop} {s : CState}
+    {a a' : AState} (h : Alpha p R s a) (hle : a.le a') :
+    Alpha p R s a' :=
+  ⟨fun v hv => by
+     obtain ⟨t, ht, ha⟩ := h.1 v hv
+     exact ⟨t, ht, hle.1 v t ha⟩,
+   fun v hv => hle.2.2.2.2 v (h.2.1 v hv),
+   fun inst path o path' hR hpath hm =>
+     ⟨fun v hv => by
+        obtain ⟨t, ht, ha⟩ := (h.2.2.1 inst path o path' hR hpath hm).1 v hv
+        exact ⟨t, ht, hle.2.1 _ t ha⟩,
+      fun hv => ((h.2.2.1 inst path o path' hR hpath hm).2 hv).elim
+        (fun ha => Or.inl (hle.2.1 _ _ ha))
+        (fun ha => Or.inr (hle.2.1 _ _ ha))⟩,
+   fun o aobj hR hm =>
+     ⟨by obtain ⟨q, hq⟩ := (h.2.2.2 o aobj hR hm).1
+         exact ⟨q, hle.2.2.1 aobj q hq⟩,
+      fun pr hpr =>
+        ((h.2.2.2 o aobj hR hm).2.1 pr hpr).elim Or.inl
+          (fun hq => hq.elim
+            (fun hu => Or.inr (Or.inl (hle.2.2.1 aobj _ hu)))
+            (fun hsub => Or.inr (Or.inr fun q hq =>
+              (hsub q hq).elim
+                (fun ha => Or.inl (hle.2.2.1 aobj q ha)) Or.inr))),
+      fun hnone =>
+        hle.2.2.1 aobj _ ((h.2.2.2 o aobj hR hm).2.2 hnone)⟩⟩
+
+/-- The relation at a join of abstract states. -/
+theorem Alpha.join_left {p : Prog} {R : Nat → AObj → Prop}
+    {s : CState} {a b : AState} (h : Alpha p R s a) :
+    Alpha p R s (a.join b) :=
+  h.mono (AState.le_join_left a b)
+
+theorem Alpha.join_right {p : Prog} {R : Nat → AObj → Prop}
+    {s : CState} {a b : AState} (h : Alpha p R s b) :
+    Alpha p R s (a.join b) :=
+  h.mono (AState.le_join_right a b)
+
+/-- The relation with its values and definedness from one abstract
+state and its cells and provenances from another, as a frame's return
+takes them. -/
+theorem Alpha.combine {p : Prog} {R : Nat → AObj → Prop} {s : CState}
+    {a b : AState} (ha : Alpha p R s a) (hb : Alpha p R s b) :
+    Alpha p R s { b with vals := a.vals, defs := a.defs } :=
+  ⟨ha.1, ha.2.1, hb.2.2.1, hb.2.2.2⟩
+
+/-- A silent terminator logs fine, where the relation holds: the
+receiver's token is nil, or an object that must have context or is
+`disabled` alone, and the provenance part of the relation says the
+concrete object is disabled or carries a source. -/
+theorem Alpha.loggedFine {p : Prog} {R : Nat → AObj → Prop}
+    {s : CState} {a : AState} {r : Nat} (h : Alpha p R s a)
+    (hr : s.defs r) (hsilent : Silent a r)
+    (hrecv : s.env r = .nil ∨ ∃ o, s.env r = .obj o) :
+    LoggedFine s r := by
+  obtain ⟨t, ht, ha⟩ := h.1 r hr
+  have htok := hsilent t ha
+  cases henv : s.env r with
+  | nil => exact Or.inl henv
+  | obj o =>
+    rw [henv] at ht
+    cases t with
+    | nil => cases ht
+    | addr c => cases ht
+    | unknown => cases htok
+    | obj aobj =>
+      -- `ht` is the relation of the object to its abstract object.
+      have hm : Mentioned s o :=
+        Or.inl ⟨r, hr, by rw [henv]; exact Mentions.obj⟩
+      obtain ⟨-, hprov, hnone⟩ := h.2.2.2 o aobj ht hm
+      cases hheap : s.heap o with
+      | none =>
+        have hu := hnone hheap
+        cases htok with
+        | inl hmust => exact absurd hu hmust.2.2.2.2
+        | inr hdis => exact absurd hu hdis.2.2.2.2.2.2
+      | some pr =>
+        refine Or.inr ⟨o, pr, henv, hheap, ?_⟩
+        rcases hprov pr hheap with hd | hu | hsub
+        · exact Or.inl hd
+        · cases htok with
+          | inl hmust => exact absurd hu hmust.2.2.2.2
+          | inr hdis => exact absurd hu hdis.2.2.2.2.2.2
+        · -- Every concrete provenance is in the abstract state or is
+          -- `stored`; a must-context state and a `disabled`-alone
+          -- state each leave the concrete object disabled or carrying
+          -- a source.
+          by_cases hd : pr.disabled = true
+          · exact Or.inl hd
+          right
+          obtain ⟨q, hq⟩ := concProvs_nonempty pr
+          rcases hsub q hq with hqa | rfl
+          · cases htok with
+            | inl hmust =>
+              -- `q` is in a must-context state, so it is a source.
+              rcases hq with ⟨rfl, hsrc⟩ | ⟨rfl, hsrc⟩ | ⟨rfl, hsrc⟩ |
+                ⟨rfl, -⟩ | ⟨rfl, hd', -⟩ | ⟨rfl, -⟩
+              · simp [Sources.meets, Sources.inter, Sources.all,
+                  Sources.empty, hsrc]
+              · simp [Sources.meets, Sources.inter, Sources.all,
+                  Sources.empty, hsrc]
+              · simp [Sources.meets, Sources.inter, Sources.all,
+                  Sources.empty, hsrc]
+              · exact absurd hqa hmust.2.2.1
+              · exact (hd hd').elim
+              · exact absurd hqa hmust.2.1
+            | inr hdis =>
+              rcases hq with ⟨rfl, hsrc⟩ | ⟨rfl, hsrc⟩ | ⟨rfl, hsrc⟩ |
+                ⟨rfl, -⟩ | ⟨rfl, hd', -⟩ | ⟨rfl, -⟩
+              · exact absurd hqa hdis.2.2.1
+              · exact absurd hqa hdis.2.2.2.1
+              · exact absurd hqa hdis.2.2.2.2.1
+              · exact absurd hqa hdis.2.2.2.2.2.1
+              · exact (hd hd').elim
+              · exact absurd hqa hdis.2.1
+          · -- `q` is `stored`, which is a source.
+            have hsrc : pr.src.stored = true := by
+              rcases hq with ⟨h, -⟩ | ⟨h, -⟩ | ⟨-, hsrc⟩ | ⟨h, -⟩ |
+                ⟨h, -⟩ | ⟨h, -⟩
+              · cases h
+              · cases h
+              · exact hsrc
+              · cases h
+              · cases h
+              · cases h
+            simp [Sources.meets, Sources.inter, Sources.all,
+              Sources.empty, hsrc]
+  | addr inst path =>
+    rw [henv] at ht
+    cases t with
+    | nil => cases ht
+    | obj aobj => cases ht
+    | addr c => cases htok
+    | unknown => cases htok
+  | ctx fresh =>
+    rw [henv] at ht
+    cases t with
+    | nil => cases ht
+    | obj aobj => cases ht
+    | addr c => cases ht
+    | unknown => cases htok
+  | closure e env defs =>
+    -- A terminator's receiver is an event or a Logger, not a closure:
+    -- that is the type discipline `Prog.wf` and preservation keep,
+    -- stated here as the hypothesis it is.
+    rcases hrecv with hrecv' | ⟨o, hrecv'⟩ <;> simp [henv] at hrecv'
+
+/-- The initial state is below the least fixpoint at the entry. -/
+theorem initial_le_abstractStates (p : Prog) :
+    initialState.le (abstractStates p (0, 0)) :=
+  component_le_abstractStates (comp := fun _ => initialState)
+    (fun X _ => AState.le_refl _) (fun X => initial_le_flow p X)
+
+/-- The relation at the entry of a run: a pointer parameter's instance
+is its unknown object, and nothing else is related. Two parameters
+that hold one instance are both related to it. -/
+def initialRel (p : Prog) (s : CState) : Nat → AObj → Prop :=
+  fun inst a => ∃ r, p.ops[r]? = some (.root false) ∧
+    s.env r = .addr inst [] ∧ a = .unknown r (.other 0)
+
+/-- The relation holds at the entry of a run, in the least fixpoint
+state there: a parameter holds the address of its unknown object,
+whose cells hold the unknown token and whose provenance is `unknown`,
+as `initialState` has it. -/
+theorem Alpha.initial {p : Prog} {s : CState} (hs : CInitial p s) :
+    Alpha p (initialRel p s) s (abstractStates p (0, 0)) := by
+  have hclosed := closed_abstractStates p (0, 0)
+  have hinitial := initial_le_abstractStates p
+  refine ⟨?_, ?_, ?_, ?_⟩
+  · intro v hv
+    have hop : p.ops[v]? = some (.root false) := hs.2.2.2.2.2.2 v hv
+    obtain ⟨-, inst, henv⟩ := hs.2.2.2.2.2.1 v hop
+    refine ⟨.addr ⟨.unknown v (.other 0), []⟩, ?_, ?_⟩
+    · rw [henv]
+      exact ⟨⟨v, hop, henv, rfl⟩, PathCorr.nil⟩
+    apply hclosed.1
+    show derivedVals p (abstractStates p (0, 0)) v _
+    unfold derivedVals
+    simp only [hop]
+  · intro v hv
+    have hop : p.ops[v]? = some (.root false) := hs.2.2.2.2.2.2 v hv
+    apply hclosed.2.2.2.2
+    show derivedDefs p (abstractStates p (0, 0)) v
+    unfold derivedDefs
+    simp only [hop]
+  · intro inst path o path' hR _ _
+    obtain ⟨r, -, -, rfl⟩ := hR
+    have hcell : (abstractStates p (0, 0)).cells
+        ⟨.unknown r (.other 0), path'⟩ .unknown :=
+      hinitial.2.1 _ _ ⟨rfl, rfl⟩
+    exact ⟨fun v _ => ⟨.unknown, by cases v <;> trivial, hcell⟩,
+      fun _ => Or.inr hcell⟩
+  · intro o aobj hR _
+    obtain ⟨r, -, -, rfl⟩ := hR
+    have hprov : (abstractStates p (0, 0)).prov
+        (.unknown r (.other 0)) .unknown :=
+      hinitial.2.2.1 _ _ ⟨rfl, rfl⟩
+    exact ⟨⟨.unknown, hprov⟩,
+      fun _ _ => Or.inr (Or.inl hprov), fun _ => hprov⟩
+
 end Abstract
 
 end ZerologLintCtx
