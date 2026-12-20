@@ -63,6 +63,8 @@ import ZerologLintCtx
 #print axioms ZerologLintCtx.Abstract.ValToken.obj_inv
 #print axioms ZerologLintCtx.Abstract.ValToken.unknown_token
 #print axioms ZerologLintCtx.Abstract.abstractStates_le_preFix
+#print axioms ZerologLintCtx.Abstract.addNew_length_eq_of_subset
+#print axioms ZerologLintCtx.Abstract.addNew_length_gt_of_mem_not_mem
 #print axioms ZerologLintCtx.Abstract.bodyExits_le_flow
 #print axioms ZerologLintCtx.Abstract.callFn_le_abstractStates
 #print axioms ZerologLintCtx.Abstract.callTransfer_mono
@@ -70,6 +72,7 @@ import ZerologLintCtx
 #print axioms ZerologLintCtx.Abstract.catalog_makesObject_recv_none
 #print axioms ZerologLintCtx.Abstract.cellCover_of_pathCorr
 #print axioms ZerologLintCtx.Abstract.cellCover_self
+#print axioms ZerologLintCtx.Abstract.closeIter_closed
 #print axioms ZerologLintCtx.Abstract.closed_abstractStates
 #print axioms ZerologLintCtx.Abstract.closed_preFix
 #print axioms ZerologLintCtx.Abstract.closureEntryState_cells_mem
@@ -84,6 +87,8 @@ import ZerologLintCtx
 #print axioms ZerologLintCtx.Abstract.closureEntry_le_flow
 #print axioms ZerologLintCtx.Abstract.component_le_abstractStates
 #print axioms ZerologLintCtx.Abstract.concProvs_nonempty
+#print axioms ZerologLintCtx.Abstract.dedup_length_le_of_values_lt
+#print axioms ZerologLintCtx.Abstract.dedup_length_lt_of_mem_not_mem
 #print axioms ZerologLintCtx.Abstract.deferred_le_closureEntryState
 #print axioms ZerologLintCtx.Abstract.derivedProvs_mono
 #print axioms ZerologLintCtx.Abstract.derivedProvs_nonempty
@@ -122,6 +127,7 @@ import ZerologLintCtx
 #print axioms ZerologLintCtx.Abstract.exitsJoin_vals_subset
 #print axioms ZerologLintCtx.Abstract.flow_cells_cases
 #print axioms ZerologLintCtx.Abstract.flow_vals_cases
+#print axioms ZerologLintCtx.Abstract.following_succ_mem
 #print axioms ZerologLintCtx.Abstract.havoc_cells_cases
 #print axioms ZerologLintCtx.Abstract.havoc_defs
 #print axioms ZerologLintCtx.Abstract.havoc_mono
@@ -141,7 +147,9 @@ import ZerologLintCtx
 #print axioms ZerologLintCtx.Abstract.loadTokens_cases
 #print axioms ZerologLintCtx.Abstract.loadTokens_mono
 #print axioms ZerologLintCtx.Abstract.mayAlias_symm
+#print axioms ZerologLintCtx.Abstract.mem_addNew_nil
 #print axioms ZerologLintCtx.Abstract.mem_allPoints
+#print axioms ZerologLintCtx.Abstract.nodup_addNew_nil
 #print axioms ZerologLintCtx.Abstract.operandOK_of_regionSame
 #print axioms ZerologLintCtx.Abstract.placeOf_mono
 #print axioms ZerologLintCtx.Abstract.place_addr_token

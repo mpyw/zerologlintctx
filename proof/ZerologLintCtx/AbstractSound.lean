@@ -1,5 +1,6 @@
 import ZerologLintCtx.Abstract
 import ZerologLintCtx.Memory
+import ZerologLintCtx.InPlaceGhost
 
 /-!
 # Soundness of the abstract domain (#454, step 5)
@@ -5939,6 +5940,233 @@ theorem regionSame_refl {p : Prog} (hshape : Shape p) {b : Nat}
       | false => rfl
       | true => exact absurd h hclo
     exact Or.inl ⟨this, this⟩
+
+
+
+/-! ## The blocks that follow
+
+`Prog.following` is `closeIter` for one more round than there are
+blocks; that is enough rounds to be closed under successors, so a
+block that follows a block is followed by its successors. This is
+what an executed point staying behind the run rests on. -/
+
+theorem nodup_addNew_nil : ∀ (xs : List Nat), (addNew [] xs).Nodup := by
+  intro xs
+  unfold addNew
+  have key : ∀ (xs acc : List Nat), acc.Nodup →
+      (xs.foldl (fun acc x => if x ∈ acc then acc else acc ++ [x])
+        acc).Nodup := by
+    intro xs
+    induction xs with
+    | nil => intro acc hacc; simpa using hacc
+    | cons y ys ih =>
+      intro acc hacc
+      simp only [List.foldl_cons]
+      by_cases hy : y ∈ acc
+      · simp only [hy, ↓reduceIte]
+        exact ih acc hacc
+      · simp only [hy, ↓reduceIte]
+        refine ih (acc ++ [y]) ?_
+        rw [List.nodup_append]
+        refine ⟨hacc, by simp [List.Nodup], ?_⟩
+        intro z hz b hb hab
+        have hb' : b = y := List.mem_singleton.1 hb
+        exact hy (hab.trans hb' ▸ hz)
+  exact key xs [] (List.nodup_nil)
+
+theorem mem_addNew_nil {l : List Nat} {x : Nat} :
+    x ∈ addNew [] l ↔ x ∈ l := by
+  rw [mem_addNew]
+  simp
+
+theorem addNew_length_eq_of_subset {l xs : List Nat}
+    (h : ∀ z ∈ xs, z ∈ l) : (addNew l xs).length = l.length := by
+  unfold addNew
+  have key : ∀ (xs acc : List Nat), (∀ z ∈ xs, z ∈ acc) →
+      (xs.foldl (fun acc x => if x ∈ acc then acc else acc ++ [x])
+        acc).length = acc.length := by
+    intro xs
+    induction xs with
+    | nil => intro acc _; rfl
+    | cons y ys ih =>
+      intro acc hacc
+      simp only [List.foldl_cons]
+      have hy : y ∈ acc := hacc y List.mem_cons_self
+      simp only [hy, ↓reduceIte]
+      exact ih acc (fun z hz => hacc z (List.mem_cons_of_mem y hz))
+  exact key xs l h
+
+theorem addNew_length_gt_of_mem_not_mem {l xs : List Nat} {z : Nat}
+    (hz : z ∈ xs) (hz' : z ∉ l) : l.length < (addNew l xs).length := by
+  unfold addNew
+  have key : ∀ (xs acc : List Nat), z ∈ xs → z ∉ acc →
+      acc.length < (xs.foldl
+        (fun acc x => if x ∈ acc then acc else acc ++ [x]) acc).length := by
+    intro xs
+    induction xs with
+    | nil => intro acc hz; cases hz
+    | cons y ys ih =>
+      intro acc hz hz'
+      simp only [List.foldl_cons]
+      by_cases hy : y ∈ acc
+      · simp only [hy, ↓reduceIte]
+        refine ih acc ?_ hz'
+        cases hz with
+        | head => exact absurd hy hz'
+        | tail _ hz => exact hz
+      · simp only [hy, ↓reduceIte]
+        have hlen : acc.length < (acc ++ [y]).length := by simp
+        by_cases hz'' : z ∈ acc ++ [y]
+        · -- z is y, and the rest only grows
+          have hge : (acc ++ [y]).length ≤
+              (ys.foldl (fun acc x => if x ∈ acc then acc else acc ++ [x])
+                (acc ++ [y])).length := by
+            have key2 : ∀ (xs acc : List Nat), acc.length ≤
+                (xs.foldl (fun acc x => if x ∈ acc then acc else acc ++ [x])
+                  acc).length := by
+              intro xs
+              induction xs with
+              | nil => intro acc; exact Nat.le_refl _
+              | cons y ys ih =>
+                intro acc
+                simp only [List.foldl_cons]
+                by_cases hy : y ∈ acc
+                · simp only [hy, ↓reduceIte]
+                  exact ih acc
+                · simp only [hy, ↓reduceIte]
+                  refine Nat.le_trans (by simp : acc.length ≤
+                    (acc ++ [y]).length) (ih (acc ++ [y]))
+            exact key2 ys (acc ++ [y])
+          omega
+        · have := ih (acc ++ [y]) (by
+            cases hz with
+            | head =>
+              exfalso
+              exact hz'' (by simp)
+            | tail _ hz => exact hz) hz''
+          omega
+  exact key xs l hz hz'
+
+theorem dedup_length_le_of_values_lt {nb : Nat} {l : List Nat}
+    (h : ∀ x ∈ l, x < nb) : (addNew [] l).length ≤ nb := by
+  have hsub : addNew [] l ⊆ List.range nb := by
+    intro x hx
+    exact List.mem_range.2 (h x (mem_addNew_nil.1 hx))
+  have := List.Nodup.length_le_of_subset (nodup_addNew_nil l) hsub
+  simpa using this
+
+theorem dedup_length_lt_of_mem_not_mem {l l' : List Nat} {z : Nat}
+    (hsub : ∀ x ∈ l, x ∈ l') (hz : z ∈ l') (hz' : z ∉ l) :
+    (addNew [] l).length < (addNew [] l').length := by
+  by_cases hlen : (addNew [] l').length ≤ (addNew [] l).length
+  · exfalso
+    have hz'' : z ∉ addNew [] l := fun h => hz' (mem_addNew_nil.1 h)
+    have hnodup : (z :: addNew [] l).Nodup :=
+      List.nodup_cons.2 ⟨hz'', nodup_addNew_nil l⟩
+    have hsub' : z :: addNew [] l ⊆ addNew [] l' := by
+      intro w hw
+      cases hw with
+      | head => exact mem_addNew_nil.2 hz
+      | tail _ hw =>
+        exact mem_addNew_nil.2 (hsub w (mem_addNew_nil.1 hw))
+    have := List.Nodup.length_le_of_subset hnodup hsub'
+    simp only [List.length_cons] at this
+    omega
+  · omega
+
+theorem closeIter_closed {next : Nat → List Nat} {nb : Nat}
+    (hnext : ∀ x y, y ∈ next x → y < nb) :
+    ∀ (f : Nat) (l : List Nat), (∀ x ∈ l, x < nb) →
+      nb ≤ (addNew [] l).length + f →
+      ∀ x ∈ closeIter next f l, ∀ y ∈ next x,
+        y ∈ closeIter next f l := by
+  intro f
+  induction f with
+  | zero =>
+    intro l hl hlen x hx y hy
+    simp only [closeIter] at hx ⊢
+    have hy' : y < nb := hnext x y hy
+    have hlen' : (addNew [] l).length = nb := by
+      have := dedup_length_le_of_values_lt hl
+      omega
+    by_cases hy'' : y ∈ l
+    · exact hy''
+    · exfalso
+      have hlt := dedup_length_lt_of_mem_not_mem
+        (l := l) (l' := y :: l) (z := y)
+        (fun w hw => List.mem_cons_of_mem y hw)
+        (List.mem_cons_self) hy''
+      have hle := dedup_length_le_of_values_lt
+        (l := y :: l) (by
+          intro w hw
+          cases hw with
+          | head => exact hy'
+          | tail _ hw => exact hl w hw)
+      omega
+  | succ f ih =>
+    intro l hl hlen x hx y hy
+    simp only [closeIter] at hx ⊢
+    by_cases hsat : (addNew l (l.flatMap next)).length = l.length
+    · rw [if_pos hsat] at hx ⊢
+      have hsub : ∀ z ∈ l.flatMap next, z ∈ l := by
+        intro z hz
+        by_cases hz' : z ∈ l
+        · exact hz'
+        · exfalso
+          have hlt := addNew_length_gt_of_mem_not_mem hz hz'
+          omega
+      exact hsub y (List.mem_flatMap.2 ⟨x, hx, hy⟩)
+    · rw [if_neg hsat] at hx ⊢
+      refine ih (addNew l (l.flatMap next)) ?_ ?_ x hx y hy
+      · intro z hz
+        rcases mem_addNew.1 hz with hz | hz
+        · exact hl z hz
+        · obtain ⟨u, -, hu⟩ := List.mem_flatMap.1 hz
+          exact hnext u z hu
+      · -- a new block was added, so the dedup length grew
+        have hex : ∃ z ∈ l.flatMap next, z ∉ l := by
+          by_cases hall : ∀ z ∈ l.flatMap next, z ∈ l
+          · exfalso
+            exact hsat (addNew_length_eq_of_subset hall)
+          · by_cases hex : ∃ z ∈ l.flatMap next, z ∉ l
+            · exact hex
+            · exfalso
+              exact hall (fun z hz => by
+                by_cases hz' : z ∈ l
+                · exact hz'
+                · exact absurd ⟨z, hz, hz'⟩ hex)
+        obtain ⟨z, hz, hz'⟩ := hex
+        have hlt := dedup_length_lt_of_mem_not_mem
+          (l := l) (l' := addNew l (l.flatMap next)) (z := z)
+          (fun u hu => mem_addNew.2 (Or.inl hu))
+          (mem_addNew.2 (Or.inr hz)) hz'
+        omega
+
+theorem following_succ_mem {p : Prog} (hwf : p.wf = true)
+    {b c t : Nat} (hc : c ∈ p.following b)
+    (ht : t ∈ p.succsOf c) : t ∈ p.following b := by
+  unfold Prog.following at hc ⊢
+  have hsucc_lt : ∀ x y, y ∈ p.succsOf x → y < p.blocks.length := by
+    intro x y hy
+    unfold Prog.succsOf at hy
+    cases hb : p.blocks[x]? with
+    | none =>
+      simp only [hb, Option.map_none, Option.getD_none] at hy
+      cases hy
+    | some blk =>
+      simp only [hb, Option.map_some, Option.getD_some] at hy
+      obtain ⟨bt, hbt, -⟩ := Prog.wf_succ hwf hb hy
+      exact (List.getElem?_eq_some_iff.1 hbt).1
+  refine closeIter_closed (nb := p.blocks.length) hsucc_lt
+    (p.blocks.length + 1) _ (fun x hx => hsucc_lt b x (by
+      unfold Prog.succsOf
+      exact hx)) ?_ c hc t ht
+  have := dedup_length_le_of_values_lt
+    (l := ((p.blocks[b]?).map (·.succs)).getD [])
+    (fun x hx => hsucc_lt b x (by
+      unfold Prog.succsOf
+      exact hx))
+  omega
 
 
 end Abstract
