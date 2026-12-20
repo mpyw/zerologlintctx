@@ -10454,4 +10454,502 @@ theorem Inv.step_enter {p : Prog} (hwf : p.wf = true)
     obtain ⟨hinst, halloc, -⟩ := hepoch e he
     exact ⟨hinst, halloc, hholder.place⟩
 
+
+/-- A sequential step whose heap and relation the caller discharges
+transports: the common fields are the transfer's persistence, the
+frame value an instruction redefines standing after it, and the
+holders that are not the new value or a cell. -/
+theorem Inv.transport_sequential {p : Prog} (hwf : p.wf = true)
+    (hshape : Shape p) {s s' : CState} (h : Inv p s)
+    {x : Nat} {ghost' : Ghost}
+    (hx : (instrsOf p s.blk)[s.idx]? = some x)
+    (hblk' : s'.blk = s.blk) (hidx' : s'.idx = s.idx + 1)
+    (hiv' : s'.iv = s.iv) (hframes' : s'.frames = s.frames)
+    (hdefers' : s'.defers = s.defers)
+    (hdefs_iff : ∀ v, s'.defs v ↔ s.defs v ∨ v = x ∨
+      ∃ param arg, p.ops[x]? = some (.litCall param arg) ∧
+        v = param)
+    (henv_ne : ∀ v, v ≠ x →
+      (∀ param arg, p.ops[x]? = some (.litCall param arg) →
+        v ≠ param) → s'.env v = s.env v)
+    (hle : ∀ o q, h.a.prov o q →
+      (abstractStates p (s.blk, s.idx + 1)).prov o q)
+    (hheap : ∀ o, LoggedFineObj s' o ↔ LoggedFineObj s o)
+    (hprovAll : ∀ o, ∃ q,
+      (abstractStates p (s.blk, s.idx + 1)).prov o q)
+    (hsnap : ∀ m e, p.ops[m]? = some (Op.mkClosure e) → s'.defs m →
+      ∃ env defs, s'.env m = .closure e env defs ∧
+        ∀ v, defs v → capturedBy p e v = true ∧ s'.defs v ∧
+          ∃ known inst, p.ops[v]? = some (.root known) ∧
+            env v = .addr inst [] ∧ h.R inst (rootObj v known))
+    (hdefsShape_x : (∀ b k, p.ops[x]? ≠ some (.fieldAddr b k)) ∧
+      ∀ b ix, p.ops[x]? ≠ some (.indexAddr b ix))
+    (hrootRel : ∀ r known inst, p.ops[r]? = some (.root known) →
+      s'.defs r → s'.env r = .addr inst [] →
+      h.R inst (rootObj r known))
+    (halphaVals_new : ∀ v, v = x ∨
+        (∃ param arg, p.ops[x]? = some (.litCall param arg) ∧
+          v = param) →
+      s'.defs v → ∃ t, ValToken p h.R s'.iv (s'.env v) t ∧
+        (abstractStates p (s.blk, s.idx + 1)).vals v t)
+    (halphaDefs_new : ∀ v, v = x ∨
+        (∃ param arg, p.ops[x]? = some (.litCall param arg) ∧
+          v = param) →
+      (abstractStates p (s.blk, s.idx + 1)).defs v)
+    (horigin_new : ∀ w T, Holder p h.R s'
+        (abstractStates p (s.blk, s.idx + 1)) w T →
+        (∃ v, (v = x ∨ ∃ param arg,
+            p.ops[x]? = some (.litCall param arg) ∧ v = param) ∧
+          s'.defs v ∧ w = s'.env v ∧
+          T = (abstractStates p (s.blk, s.idx + 1)).vals v) ∨
+        (∃ m e env defs v known, m = x ∧ s'.defs m ∧
+          p.ops[m]? = some (Op.mkClosure e) ∧
+          s'.env m = .closure e env defs ∧ defs v ∧
+          p.ops[v]? = some (.root known) ∧ w = env v ∧
+          T = (abstractStates p (e, 0)).vals v) ∨
+        (∃ c inst path, T =
+            (abstractStates p (s.blk, s.idx + 1)).cells c ∧
+          h.R inst c.obj ∧ PathCorr s'.iv path c.path ∧
+          s'.cells (inst, path) = some w ∧
+          LoadableCell p h.R s' inst c) →
+        ∃ T₀, Holder p h.R s h.a w T₀ ∧ (∀ t, T₀ t → T t) ∧
+          ∃ tok, T₀ tok ∧ ValToken p h.R s.iv w tok)
+    (halphaAddress : ∀ w T, Holder p h.R s'
+        (abstractStates p (s.blk, s.idx + 1)) w T → AddressOnly T →
+        ∀ inst path, w = .addr inst path →
+        ∃ o path', T (.addr ⟨o, path'⟩) ∧
+          ValToken p h.R s'.iv w (.addr ⟨o, path'⟩) ∧
+          (∀ v, s'.cells (inst, path) = some v →
+            ∃ t, ValToken p h.R s'.iv v t ∧
+              (abstractStates p (s.blk, s.idx + 1)).cells
+                ⟨o, path'⟩ t) ∧
+          (s'.cells (inst, path) = none →
+            (abstractStates p (s.blk, s.idx + 1)).cells
+                ⟨o, path'⟩ .nil ∨
+              (abstractStates p (s.blk, s.idx + 1)).cells
+                ⟨o, path'⟩ .unknown))
+    (halphaRoot : ∀ r known inst, p.ops[r]? = some (.root known) →
+      s'.defs r → s'.env r = .addr inst [] →
+      h.R inst (rootObj r known) →
+      ∀ path path', PathCorr s'.iv path path' →
+      (∀ v, s'.cells (inst, path) = some v →
+        ∃ t, ValToken p h.R s'.iv v t ∧
+          (abstractStates p (s.blk, s.idx + 1)).cells
+            ⟨rootObj r known, path'⟩ t) ∧
+      (s'.cells (inst, path) = none →
+        (abstractStates p (s.blk, s.idx + 1)).cells
+            ⟨rootObj r known, path'⟩ .nil ∨
+          (abstractStates p (s.blk, s.idx + 1)).cells
+            ⟨rootObj r known, path'⟩ .unknown))
+    (hexecBefore : ∀ pt, ghost'.exec pt → Before p pt s')
+    (hallocExec : ∀ x inst, h.R inst (.site x) →
+      ∃ pt, ghost'.exec pt ∧ (instrsOf p pt.1)[pt.2]? = some x)
+    (hlatestRel : ∀ x inst, ghost'.latest x = some inst →
+      h.R inst (.site x))
+    (hchainLatest : ∀ r x, chainOrigin p p.ops.length r = some x →
+      strongObject p x = true → s'.defs r →
+      ∀ o, s'.env r = .obj o → ghost'.latest x = some o)
+    (hexceptionGhost : ∀ w T' except o,
+      Holder p h.R s' (abstractStates p (s.blk, s.idx + 1)) w T' →
+      SilentExcept (abstractStates p (s.blk, s.idx + 1)) T' except →
+      ¬ TokenSilent (abstractStates p (s.blk, s.idx + 1))
+        (.obj except) →
+      T' (.obj except) → w = .obj o →
+      ValToken p h.R s'.iv w (.obj except) → StrongAObj p except →
+      (∃ x, except = .site x ∧ h.ghost.latest x = some o ∧
+        ∀ e, (∃ b ∈ bodyBlocks p e, x ∈ instrsOf p b) →
+          h.ghost.instEpoch o = h.ghost.epoch e ∧
+          h.ghost.allocEpoch x = h.ghost.epoch e ∧
+          HolderPlace p h.R s w) →
+      LoggedFineObj s' o ∨
+      (∃ x, except = .site x ∧ ghost'.latest x = some o ∧
+        ∀ e, (∃ b ∈ bodyBlocks p e, x ∈ instrsOf p b) →
+          ghost'.instEpoch o = ghost'.epoch e ∧
+          ghost'.allocEpoch x = ghost'.epoch e ∧
+          HolderPlace p h.R s' w)) :
+    ∃ h' : Inv p s', h'.R = h.R ∧ h'.ghost = ghost' ∧
+      h'.a = abstractStates p (s.blk, s.idx + 1) := by
+  have ha_eq : h.a = abstractStates p (s.blk, s.idx) := by
+    rcases h.alphaPoint with heq | ⟨hnone, -, -, -, -⟩
+    · exact heq
+    · rw [hx] at hnone
+      cases hnone
+  have hframePersist' : ∀ f ∈ s'.frames, ∀ v, f.defs v →
+      (abstractStates p (s.blk, s.idx + 1)).defs v ∧
+      ∀ t, (abstractStates p (f.blk, f.idx)).vals v t →
+        (abstractStates p (s.blk, s.idx + 1)).vals v t := by
+    intro f hf v hv
+    have hf' : f ∈ s.frames := hframes' ▸ hf
+    obtain ⟨hdefs_a, hvals_a⟩ := h.framePersist f hf' v hv
+    constructor
+    · by_cases hvx : v = x
+      · subst hvx
+        exact halphaDefs_new v (Or.inl rfl)
+      · by_cases hvparam : ∃ param arg,
+            p.ops[x]? = some (.litCall param arg) ∧ v = param
+        · exact halphaDefs_new v (Or.inr hvparam)
+        · apply sequential_defs_le_abstractStates hx
+          apply transfer_defs_of
+          rw [← ha_eq]
+          exact hdefs_a
+    · intro t ht
+      by_cases hvx : v = x
+      · subst hvx
+        exact (ValSupport.of_abstract hwf ht).instr_vals_after
+          hwf hshape hx
+      · by_cases hvparam : ∃ param arg,
+            p.ops[x]? = some (.litCall param arg) ∧ v = param
+        · obtain ⟨param, arg, hlit, hvparam⟩ := hvparam
+          subst hvparam
+          obtain ⟨g, rest, hframes⟩ : ∃ g rest,
+              s.frames = g :: rest := by
+            cases hfr : s.frames with
+            | nil => rw [hfr] at hf'; cases hf'
+            | cons g rest => exact ⟨g, rest, rfl⟩
+          have hsbody := h.topBody g rest hframes
+          have hclo : p.cloOf s.blk = true := bodyBlocks_clo hsbody
+          have hnot := (hshape.2.2.2.2.2.2.1 s.blk x hclo
+            (List.mem_of_getElem? hx)).1 v arg
+          exact absurd hlit hnot
+        · apply sequential_vals_le_abstractStates hx
+          rw [transfer_vals_ne hvx (fun param arg hlit hvparam' =>
+            hvparam ⟨param, arg, hlit, hvparam'⟩)]
+          rw [← ha_eq]
+          exact hvals_a t ht
+  have hrootHolderDefs' : ∀ r known,
+      p.ops[r]? = some (.root known) →
+      (∃ inst, (s'.defs r ∧ s'.env r = .addr inst []) ∨
+        (∃ f ∈ s'.frames, f.defs r ∧ f.env r = .addr inst []) ∨
+        (∃ d ∈ s'.defers, d.2.2 r ∧ d.2.1 r = .addr inst []) ∨
+        (∃ m e env defs, s'.defs m ∧
+          p.ops[m]? = some (Op.mkClosure e) ∧
+          s'.env m = .closure e env defs ∧ defs r ∧
+          env r = .addr inst [])) →
+      (abstractStates p (s.blk, s.idx + 1)).defs r := by
+    intro r known hr hsrc
+    obtain ⟨inst, hsrc⟩ := hsrc
+    rcases hsrc with ⟨hdefs, henv⟩ | hsrc | hsrc | hsrc
+    · by_cases hrx : r = x
+      · subst hrx
+        exact halphaDefs_new r (Or.inl rfl)
+      · have hrparam : ∀ param arg,
+            p.ops[x]? = some (.litCall param arg) → r ≠ param := by
+          intro param arg hlit hrparam
+          obtain ⟨args, hparam, -⟩ := Prog.wf_lit hwf hlit
+          rw [← hrparam] at hparam
+          rw [hr] at hparam
+          cases hparam
+        apply sequential_defs_le_abstractStates hx
+        apply transfer_defs_of
+        rw [← ha_eq]
+        apply h.rootHolderDefs r known hr
+        have hdefs_old : s.defs r := by
+          rcases (hdefs_iff r).1 hdefs with hdefs_old | hrx' |
+            hrparam'
+          · exact hdefs_old
+          · exact absurd hrx' hrx
+          · obtain ⟨param, arg, hlit, hcon⟩ := hrparam'
+            exact absurd hcon (hrparam param arg hlit)
+        exact ⟨inst, Or.inl ⟨hdefs_old,
+          by rw [henv_ne r hrx hrparam] at henv; exact henv⟩⟩
+    · obtain ⟨f, hf, hdefs, henv⟩ := hsrc
+      apply sequential_defs_le_abstractStates hx
+      apply transfer_defs_of
+      rw [← ha_eq]
+      apply h.rootHolderDefs r known hr
+      exact ⟨inst, Or.inr (Or.inl ⟨f, hframes' ▸ hf, hdefs, henv⟩)⟩
+    · obtain ⟨d, hd, hdefs, henv⟩ := hsrc
+      apply sequential_defs_le_abstractStates hx
+      apply transfer_defs_of
+      rw [← ha_eq]
+      apply h.rootHolderDefs r known hr
+      exact ⟨inst, Or.inr (Or.inr (Or.inl
+        ⟨d, hdefers' ▸ hd, hdefs, henv⟩))⟩
+    · obtain ⟨m, e, env, defs, hdefs, hm, henv, hdefsr, henvr⟩ :=
+        hsrc
+      obtain ⟨env', defs', henv', hshape'⟩ := hsnap m e hm hdefs
+      rw [henv] at henv'
+      cases henv'
+      obtain ⟨-, hdefs_r, -⟩ := hshape' r hdefsr
+      by_cases hrx : r = x
+      · subst hrx
+        exact halphaDefs_new r (Or.inl rfl)
+      · by_cases hrparam : ∃ param arg,
+            p.ops[x]? = some (.litCall param arg) ∧ r = param
+        · exact halphaDefs_new r (Or.inr hrparam)
+        · apply sequential_defs_le_abstractStates hx
+          apply transfer_defs_of
+          rw [← ha_eq]
+          apply h.alpha.2.1
+          rcases (hdefs_iff r).1 hdefs_r with hdefs_old | hrx' |
+            hrparam'
+          · exact hdefs_old
+          · exact absurd hrx' hrx
+          · exact absurd hrparam' hrparam
+  have halphaDefs' : ∀ v, s'.defs v →
+      (abstractStates p (s.blk, s.idx + 1)).defs v := by
+    intro v hv
+    rcases (hdefs_iff v).1 hv with hv_old | hvx | hvparam
+    · apply sequential_defs_le_abstractStates hx
+      apply transfer_defs_of
+      rw [← ha_eq]
+      exact h.alpha.2.1 v hv_old
+    · exact halphaDefs_new v (Or.inl hvx)
+    · exact halphaDefs_new v (Or.inr hvparam)
+  have halphaVals' : ∀ v, s'.defs v →
+      ∃ t, ValToken p h.R s'.iv (s'.env v) t ∧
+        (abstractStates p (s.blk, s.idx + 1)).vals v t := by
+    intro v hv
+    by_cases hvx : v = x
+    · exact halphaVals_new v (Or.inl hvx) hv
+    · by_cases hvparam : ∃ param arg,
+          p.ops[x]? = some (.litCall param arg) ∧ v = param
+      · exact halphaVals_new v (Or.inr hvparam) hv
+      · have hv_old : s.defs v := by
+          rcases (hdefs_iff v).1 hv with hv_old | hvx' | hvparam'
+          · exact hv_old
+          · exact absurd hvx' hvx
+          · exact absurd hvparam' hvparam
+        obtain ⟨t, ht, ha⟩ := h.alpha.1 v hv_old
+        refine ⟨t, ?_, sequential_vals_le_abstractStates hx ?_⟩
+        · rw [henv_ne v hvx (fun param arg hlit hvparam' =>
+            hvparam ⟨param, arg, hlit, hvparam'⟩), hiv']
+          exact ht
+        · rw [transfer_vals_ne hvx (fun param arg hlit hvparam' =>
+            hvparam ⟨param, arg, hlit, hvparam'⟩), ← ha_eq]
+          exact ha
+  have hreach' : ∀ w T, Holder p h.R s'
+      (abstractStates p (s.blk, s.idx + 1)) w T → ∀ t, T t →
+      HolderReachTok p (abstractStates p (s.blk, s.idx + 1)) T t :=
+    fun w T hholder t ht => holderReachTok_of_fields hwf
+      (closed_abstractStates p (s.blk, s.idx + 1)) halphaDefs'
+      hsnap (fun d hd => h.deferShape d (hdefers' ▸ hd))
+      hframePersist' hrootHolderDefs' hholder ht
+  have horigin : ∀ w T', Holder p h.R s'
+      (abstractStates p (s.blk, s.idx + 1)) w T' →
+      ∃ T, Holder p h.R s h.a w T ∧ (∀ t, T t → T' t) ∧
+        (∃ tok, T tok ∧ ValToken p h.R s.iv w tok) ∧
+        (∀ a₁ : AState,
+          (SilentCapable a₁ T' ∨
+            (∃ except, SilentExcept a₁ T' except) ∨
+            AddressOnly T') →
+          ∀ t, T' t → HolderReachTok p
+            (abstractStates p (s.blk, s.idx + 1)) T' t) ∧
+        (∀ a₁ : AState,
+          (SilentCapable a₁ T' ∨
+            (∃ except, SilentExcept a₁ T' except) ∨
+            AddressOnly T') →
+          ∀ o, T' (.obj o) → ∃ q,
+            (abstractStates p (s.blk, s.idx + 1)).prov o q) ∧
+        (∀ o bobj, T' (.obj bobj) → w = .obj o →
+          ValToken p h.R s'.iv w (.obj bobj) → ∃ q,
+            (abstractStates p (s.blk, s.idx + 1)).prov bobj q) := by
+    intro w T' hholder
+    have hreach : ∀ a₁ : AState,
+        (SilentCapable a₁ T' ∨
+          (∃ except, SilentExcept a₁ T' except) ∨
+          AddressOnly T') →
+        ∀ t, T' t → HolderReachTok p
+          (abstractStates p (s.blk, s.idx + 1)) T' t :=
+      fun a₁ _ t ht => hreach' w T' hholder t ht
+    have hprov : ∀ a₁ : AState,
+        (SilentCapable a₁ T' ∨
+          (∃ except, SilentExcept a₁ T' except) ∨
+          AddressOnly T') →
+        ∀ o, T' (.obj o) → ∃ q,
+          (abstractStates p (s.blk, s.idx + 1)).prov o q :=
+      fun a₁ _ o _ => hprovAll o
+    have hprov2 : ∀ o bobj, T' (.obj bobj) → w = .obj o →
+        ValToken p h.R s'.iv w (.obj bobj) → ∃ q,
+          (abstractStates p (s.blk, s.idx + 1)).prov bobj q :=
+      fun o bobj _ _ _ => hprovAll bobj
+    cases hholder with
+    | env hdefs hok =>
+      rename_i v
+      by_cases hvnew : v = x ∨ ∃ param arg,
+          p.ops[x]? = some (.litCall param arg) ∧ v = param
+      · obtain ⟨T₀, hholder₀, hsub, htok⟩ :=
+          horigin_new _ _ (Holder.env hdefs hok)
+            (Or.inl ⟨v, hvnew, hdefs, rfl, rfl⟩)
+        exact ⟨T₀, hholder₀, hsub, htok, hreach, hprov, hprov2⟩
+      · have hvx : v ≠ x := fun hcon => hvnew (Or.inl hcon)
+        have hvparam : ∀ param arg,
+            p.ops[x]? = some (.litCall param arg) → v ≠ param :=
+          fun param arg hlit hcon =>
+            hvnew (Or.inr ⟨param, arg, hlit, hcon⟩)
+        have hv_old : s.defs v := by
+          rcases (hdefs_iff v).1 hdefs with hv_old | hvx' | hvparam'
+          · exact hv_old
+          · exact absurd hvx' hvx
+          · obtain ⟨param, arg, hlit, hcon⟩ := hvparam'
+            exact absurd hcon (hvparam param arg hlit)
+        have hok_old : operandOK p s.blk v := hblk' ▸ hok
+        refine ⟨h.a.vals v, ?_, ?_, ?_, hreach, hprov, hprov2⟩
+        · rw [henv_ne v hvx hvparam]
+          exact Holder.env hv_old hok_old
+        · intro t ht
+          apply sequential_vals_le_abstractStates hx
+          rw [transfer_vals_ne hvx hvparam, ← ha_eq]
+          exact ht
+        · obtain ⟨tok, ht, ha⟩ := h.alpha.1 v hv_old
+          exact ⟨tok, ha, by rw [henv_ne v hvx hvparam]; exact ht⟩
+    | cell hR hpath hcell hload =>
+      rename_i cc inst path
+      obtain ⟨T₀, hholder₀, hsub, htok⟩ :=
+        horigin_new _ _ (Holder.cell hR hpath hcell hload)
+          (Or.inr (Or.inr ⟨cc, inst, path, rfl, hR, hpath, hcell, hload⟩))
+      exact ⟨T₀, hholder₀, hsub, htok, hreach, hprov, hprov2⟩
+    | frame hf hdefs hok =>
+      rename_i f v
+      have hf' : f ∈ s.frames := hframes' ▸ hf
+      refine ⟨_, Holder.frame hf' hdefs hok, fun t ht => ht, ?_,
+        hreach, hprov, hprov2⟩
+      exact h.holder_token_exists (Holder.frame hf' hdefs hok)
+    | defer hd hdefs hr =>
+      rename_i d v known
+      have hd' : d ∈ s.defers := hdefers' ▸ hd
+      refine ⟨_, Holder.defer hd' hdefs hr, fun t ht => ht, ?_,
+        hreach, hprov, hprov2⟩
+      exact h.holder_token_exists (Holder.defer hd' hdefs hr)
+    | snap hdefs hm henv hdefs' hr =>
+      rename_i m e v env defs known
+      by_cases hmx : m = x
+      · obtain ⟨T₀, hholder₀, hsub, htok⟩ :=
+          horigin_new _ _
+            (Holder.snap hdefs hm henv hdefs' hr)
+            (Or.inr (Or.inl ⟨m, e, env, defs, v, known, hmx,
+              hdefs, hm, henv, hdefs', hr, rfl, rfl⟩))
+        exact ⟨T₀, hholder₀, hsub, htok, hreach, hprov, hprov2⟩
+      · have hmparam : ∀ param arg,
+            p.ops[x]? = some (.litCall param arg) → m ≠ param := by
+          intro param arg hlit hmparam
+          obtain ⟨args, hparam, -⟩ := Prog.wf_lit hwf hlit
+          rw [← hmparam] at hparam
+          rw [hm] at hparam
+          cases hparam
+        have hdefs_old : s.defs m := by
+          rcases (hdefs_iff m).1 hdefs with hdefs_old | hmx' |
+            hmparam'
+          · exact hdefs_old
+          · exact absurd hmx' hmx
+          · obtain ⟨param, arg, hlit, hcon⟩ := hmparam'
+            exact absurd hcon (hmparam param arg hlit)
+        have henv_old : s.env m = .closure e env defs := by
+          rw [henv_ne m hmx hmparam] at henv
+          exact henv
+        refine ⟨_, Holder.snap hdefs_old hm henv_old hdefs' hr,
+          fun t ht => ht, ?_, hreach, hprov, hprov2⟩
+        exact h.holder_token_exists
+          (Holder.snap hdefs_old hm henv_old hdefs' hr)
+  refine h.transport (s' := s') (ghost' := ghost')
+    (a' := abstractStates p (s.blk, s.idx + 1))
+    hle hheap hiv' ?_ ?_ ?_ ?_ hrootRel ?_ ?_ ?_ hsnap ?_ ?_
+    hframePersist' ?_ ?_ ?_ ?_ hallocExec hlatestRel hchainLatest
+    hprovAll ?_ ?_ hrootHolderDefs' horigin halphaVals' halphaDefs'
+    halphaAddress halphaRoot ?_ hexceptionGhost
+  · left
+    rw [hblk', hidx']
+  · left
+    rw [hblk', hidx']
+    exact AState.le_refl _
+  · exact closed_abstractStates p (s.blk, s.idx + 1)
+  · constructor
+    · rw [hblk']
+      exact h.pointValid.1
+    · rw [hblk', hidx']
+      have hlt : s.idx < (instrsOf p s.blk).length :=
+        (List.getElem?_eq_some_iff.1 hx).1
+      omega
+  · intro v hv
+    rw [hblk']
+    by_cases hvx : v = x
+    · subst hvx
+      exact operandOK_of_mem_instr hshape h.pointValid.1
+        (List.mem_of_getElem? hx)
+    · by_cases hvparam : ∃ param arg,
+          p.ops[x]? = some (.litCall param arg) ∧ v = param
+      · obtain ⟨param, arg, hlit, rfl⟩ := hvparam
+        obtain ⟨args, hparam, -⟩ := Prog.wf_lit hwf hlit
+        exact operandOK_derived (by
+          unfold isDerivedOp
+          simp only [hparam])
+      · have hv_old : s.defs v := by
+          rcases (hdefs_iff v).1 hv with hv_old | hvx' | hvparam'
+          · exact hv_old
+          · exact absurd hvx' hvx
+          · exact absurd hvparam' hvparam
+        exact h.defsOperandOK v hv_old
+  · intro v hv
+    by_cases hvx : v = x
+    · subst hvx
+      exact hdefsShape_x
+    · by_cases hvparam : ∃ param arg,
+          p.ops[x]? = some (.litCall param arg) ∧ v = param
+      · obtain ⟨param, arg, hlit, rfl⟩ := hvparam
+        obtain ⟨args, hparam, -⟩ := Prog.wf_lit hwf hlit
+        constructor
+        · intro b k hcon
+          rw [hparam] at hcon
+          cases hcon
+        · intro b ix hcon
+          rw [hparam] at hcon
+          cases hcon
+      · have hv_old : s.defs v := by
+          rcases (hdefs_iff v).1 hv with hv_old | hvx' | hvparam'
+          · exact hv_old
+          · exact absurd hvx' hvx
+          · exact absurd hvparam' hvparam
+        exact h.defsShape v hv_old
+  · intro v hv
+    rw [hblk']
+    by_cases hvx : v = x
+    · subst hvx
+      exact Or.inr (Or.inl ⟨s.blk, regionSame_refl hshape
+        h.pointValid.1, Or.inl (List.mem_of_getElem? hx)⟩)
+    · by_cases hvparam : ∃ param arg,
+          p.ops[x]? = some (.litCall param arg) ∧ v = param
+      · obtain ⟨param, arg, hlit, hvparam⟩ := hvparam
+        subst hvparam
+        obtain ⟨args, hparam, -⟩ := Prog.wf_lit hwf hlit
+        refine Or.inr (Or.inr ⟨args, hparam, ?_⟩)
+        cases hclo : p.cloOf s.blk with
+        | false => rfl
+        | true =>
+          have hnot := (hshape.2.2.2.2.2.2.1 s.blk x hclo
+            (List.mem_of_getElem? hx)).1 v arg
+          exact absurd hlit hnot
+      · have hv_old : s.defs v := by
+          rcases (hdefs_iff v).1 hv with hv_old | hvx' | hvparam'
+          · exact hv_old
+          · exact absurd hvx' hvx
+          · exact absurd hvparam' hvparam
+        exact h.defsOrigin v hv_old
+  · intro d hd
+    exact h.deferShape d (hdefers' ▸ hd)
+  · intro f hf
+    have hf' : f ∈ s.frames := hframes' ▸ hf
+    rw [hiv']
+    exact h.frameVals f hf'
+  · intro f hf
+    exact h.frameOriginValid f (hframes' ▸ hf)
+  · intro f rest hframes
+    rw [hblk']
+    exact h.topBody f rest (hframes' ▸ hframes)
+  · intro f g rest hframes
+    exact h.stackBody f g rest (hframes' ▸ hframes)
+  · exact hexecBefore
+  · intro hframes
+    rw [hblk']
+    exact h.funcRegion (hframes' ▸ hframes)
+  · intro f hframes
+    exact h.frameRegion f (hframes' ▸ hframes)
+  · intro w T hholder a₁ hkind
+    constructor
+    · intro v _ _ _ o _
+      rw [hblk', hidx']
+      exact hprovAll o
+    · intro c inst path _ _ _ _ o _
+      rw [hblk', hidx']
+      exact hprovAll o
+
 end Abstract
