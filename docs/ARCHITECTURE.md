@@ -1,6 +1,8 @@
 # Architecture
 
 This document describes the internal architecture of zerologlintctx.
+The redesign planned in #454 is designed in [Redesign](./REDESIGN.md);
+until it lands, this document is the one that describes the code.
 
 ## Overview
 

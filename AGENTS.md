@@ -189,3 +189,4 @@ The known limitations are listed once, in [Architecture](./docs/ARCHITECTURE.md#
 
 - [README.md](./README.md) - User documentation
 - [Architecture](./docs/ARCHITECTURE.md) - Internal design and detection logic
+- [Redesign](./docs/REDESIGN.md) - The forward abstract interpretation planned in #454; a plan, not the current code
