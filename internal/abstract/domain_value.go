@@ -366,6 +366,9 @@ func (v *domainValue) joinInto(o domainValue) bool {
 		*v = o
 		return true
 	}
+	if v.sameIdentity(o) {
+		return false
+	}
 	changed := v.points.joinInto(o.points)
 	if v.fresh|o.fresh != v.fresh {
 		v.fresh |= o.fresh
@@ -402,6 +405,31 @@ func (v *domainValue) joinInto(o domainValue) bool {
 		changed = true
 	}
 	return changed
+}
+
+// sameIdentity reports whether v and o are copies of one value:
+// the same token slice, freshness, constant and field values, by
+// identity rather than by walking them. A state clone shares all
+// of these, so a join of a cloned state with the state it came
+// from — the common join at a block edge — decides each value
+// here instead of merging its token set and fields again.
+func (v domainValue) sameIdentity(o domainValue) bool {
+	if v.fresh != o.fresh || v.constant != o.constant ||
+		v.points.collapsed != o.points.collapsed ||
+		len(v.points.tokens) != len(o.points.tokens) ||
+		len(v.fields) != len(o.fields) {
+		return false
+	}
+	if len(v.points.tokens) > 0 &&
+		&v.points.tokens[0] != &o.points.tokens[0] {
+		return false
+	}
+	for i, f := range v.fields {
+		if o.fields[i] != f {
+			return false
+		}
+	}
+	return true
 }
 
 // domainBottomValue is the value no run gives: the identity of join.
