@@ -20,12 +20,24 @@ import (
 	"github.com/mpyw/zerologlintctx/internal/zerologapi"
 )
 
-// transferBlock transfers one block from its entry state. It
-// returns the state at the end of the block and the state on each
-// successor edge.
+// transferSucc is the state on one successor edge of a block.
 //
 //declscope:shared // the transfer, driven by fixpoint
-func (ctx *fixpointContext) transferBlock(in *domain.State, edges map[[2]int]*domain.State) (*domain.State, map[*ssa.BasicBlock]*domain.State) {
+type transferSucc struct {
+	block *ssa.BasicBlock
+	state *domain.State
+}
+
+// transferBlock transfers one block from its entry state and
+// returns the state on each successor edge, in successor index
+// order. edges holds the edge states into each block, by
+// predecessor position, for its Phis. The working state itself
+// is handed to one successor: nothing reads it after the block,
+// and cloning it for the edge only to join the clone into the
+// edge state copies every map of the state per block transfer.
+//
+//declscope:shared // the transfer, driven by fixpoint
+func (ctx *fixpointContext) transferBlock(in *domain.State, edges [][]*domain.State) []transferSucc {
 	b := ctx.block
 	st := in.Clone()
 	// Prune values that are not live into the block.
@@ -41,8 +53,8 @@ func (ctx *fixpointContext) transferBlock(in *domain.State, edges map[[2]int]*do
 			break
 		}
 		val := domain.BottomValue()
-		for i, pred := range b.Preds {
-			edge := edges[[2]int{pred.Index, b.Index}]
+		for i := range b.Preds {
+			edge := edges[b.Index][i]
 			if edge == nil || edge.Bottom || i >= len(phi.Edges) {
 				continue
 			}
@@ -52,57 +64,75 @@ func (ctx *fixpointContext) transferBlock(in *domain.State, edges map[[2]int]*do
 			st.Vals[phi] = val
 		}
 	}
-	succs := make(map[*ssa.BasicBlock]*domain.State)
-	var out *domain.State
+	var succs []transferSucc
 	for _, instr := range b.Instrs {
 		if _, isPhi := instr.(*ssa.Phi); isPhi {
 			continue
 		}
 		// Prune values that are not live before the instruction,
 		// so a dead reference does not count as keeping an domain.Object.
-		if live := ctx.info.liveBefore[instr]; live != nil {
-			for v := range st.Vals {
-				if !ctx.info.fixpointLiveHas(live, v) {
-					delete(st.Vals, v)
-				}
-			}
+		for _, v := range ctx.info.deadBefore[instr] {
+			delete(st.Vals, v)
 		}
 		switch instr := instr.(type) {
 		case *ssa.Jump:
-			succs[b.Succs[0]] = st.Clone()
-			out = st
+			succs = append(succs, transferSucc{b.Succs[0], st})
 		case *ssa.If:
-			out = st
-			for i, succ := range b.Succs {
-				if edge := ctx.transferIfEdge(st, instr, i); edge != nil {
-					succs[succ] = edge
+			// The second edge is cloned from the state as it
+			// is, then the first edge takes the state itself,
+			// refined in place. Both edges to one successor
+			// keep the second, as a map keyed by successor
+			// did.
+			edge1 := ctx.transferIfEdge(st, instr, 1, false)
+			edge0 := ctx.transferIfEdge(st, instr, 0, true)
+			if b.Succs[0] == b.Succs[1] {
+				if edge1 != nil {
+					succs = append(succs, transferSucc{b.Succs[1], edge1})
+				} else if edge0 != nil {
+					succs = append(succs, transferSucc{b.Succs[0], edge0})
 				}
+				break
+			}
+			first, second := transferSucc{b.Succs[0], edge0}, transferSucc{b.Succs[1], edge1}
+			if second.block.Index < first.block.Index {
+				first, second = second, first
+			}
+			if first.state != nil {
+				succs = append(succs, first)
+			}
+			if second.state != nil {
+				succs = append(succs, second)
 			}
 		case *ssa.Return:
 			ctx.transferReturn(st, instr)
-			out = st
 		case *ssa.Panic:
 			// Deferred calls at a panic point are not modeled:
 			// they are applied at returns only.
-			out = st
 		default:
 			ctx.transferInstruction(st, instr)
-			out = st
 		}
 	}
-	return out, succs
+	return succs
 }
 
 // transferIfEdge is the state on successor i of an If, or nil when no run
 // takes that edge: a branch on a constant, refined by a nil check.
-func (ctx *fixpointContext) transferIfEdge(st *domain.State, instr *ssa.If, i int) *domain.State {
+// take hands st itself to the edge, refined in place; the caller
+// clones the other edge from st first.
+func (ctx *fixpointContext) transferIfEdge(st *domain.State, instr *ssa.If, i int, take bool) *domain.State {
 	if cond, ok := transferConstBool(ctx, st, instr.Cond); ok {
 		if (i == 0) != cond {
 			return nil
 		}
+		if take {
+			return st
+		}
 		return st.Clone()
 	}
-	edge := st.Clone()
+	edge := st
+	if !take {
+		edge = st.Clone()
+	}
 	// Nil refinement: on the edge where v != nil holds, nil is
 	// removed from what v may hold; where v == nil holds, v holds
 	// only nil. That is #447. An unknown object may be nil — a

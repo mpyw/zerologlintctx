@@ -2,6 +2,7 @@ package abstract
 
 import (
 	"fmt"
+	"math/bits"
 	"sort"
 	"strconv"
 
@@ -511,8 +512,14 @@ type fixpointFuncInfo struct {
 	valueIndex map[ssa.Value]int
 	//declscope:shared // the engine the other stages run on
 	liveIn [][]uint64
+	// deadBefore is the values to prune from the state before
+	// each instruction: live before the previous instruction, or
+	// defined by it or by a Phi of the block, and not live before
+	// this one. Pruning by the live-before set instead walks
+	// every value of the state at every instruction.
+	//
 	//declscope:shared // the engine the other stages run on
-	liveBefore map[ssa.Instruction][]uint64
+	deadBefore map[ssa.Instruction][]ssa.Value
 }
 
 // fixpointLiveHas reports whether v is in the live bitset bits.
@@ -530,7 +537,7 @@ func (e *fixpointEngine) infoOf(fn *ssa.Function) *fixpointFuncInfo {
 	info := &fixpointFuncInfo{
 		loopBlock:  fixpointLoopBlocks(fn),
 		valueIndex: make(map[ssa.Value]int),
-		liveBefore: make(map[ssa.Instruction][]uint64),
+		deadBefore: make(map[ssa.Instruction][]ssa.Value),
 	}
 	index := func(v ssa.Value) {
 		if v != nil {
@@ -619,9 +626,17 @@ func (e *fixpointEngine) infoOf(fn *ssa.Function) *fixpointFuncInfo {
 			info.liveIn[i] = live
 		}
 	}
-	// Live-before sets, for pruning the state at each instruction.
+	// Live-before sets, kept only as the dead-before lists the
+	// transfer prunes by: the state at an instruction holds the
+	// values live before the previous one and the value it
+	// defined, so what dies between the two is what to delete.
+	values := make([]ssa.Value, len(info.valueIndex))
+	for v, i := range info.valueIndex {
+		values[i] = v
+	}
 	for _, b := range fn.Blocks {
 		live := liveOut(b)
+		befores := make([][]uint64, len(b.Instrs))
 		for j := len(b.Instrs) - 1; j >= 0; j-- {
 			instr := b.Instrs[j]
 			before := make([]uint64, words)
@@ -632,8 +647,38 @@ func (e *fixpointEngine) infoOf(fn *ssa.Function) *fixpointFuncInfo {
 			for _, op := range instr.Operands(nil) {
 				set(before, *op)
 			}
-			info.liveBefore[instr] = before
+			befores[j] = before
 			live = before
+		}
+		// Before the first instruction the state holds what is
+		// live into the block and what its Phis defined.
+		prev := make([]uint64, words)
+		copy(prev, info.liveIn[b.Index])
+		for _, instr := range b.Instrs {
+			phi, isPhi := instr.(*ssa.Phi)
+			if !isPhi {
+				break
+			}
+			set(prev, phi)
+		}
+		for j, instr := range b.Instrs {
+			if _, isPhi := instr.(*ssa.Phi); isPhi {
+				continue
+			}
+			before := befores[j]
+			var dead []ssa.Value
+			for w := range prev {
+				for died := prev[w] &^ before[w]; died != 0; died &= died - 1 {
+					dead = append(dead, values[w*64+bits.TrailingZeros64(died)])
+				}
+			}
+			if dead != nil {
+				info.deadBefore[instr] = dead
+			}
+			copy(prev, before)
+			if v, isValue := instr.(ssa.Value); isValue {
+				set(prev, v)
+			}
 		}
 	}
 	e.infos[fn] = info
@@ -825,10 +870,13 @@ func (e *fixpointEngine) analyzeFunction(fn *ssa.Function) bool {
 		e.analyzedEscapedVersion[fn] = e.makerVersions[fn]
 	}()
 	ins := make([]*domain.State, len(fn.Blocks))
-	edges := make(map[[2]int]*domain.State)
+	// edges holds the state on each edge into a block, by
+	// predecessor position, for its Phis.
+	edges := make([][]*domain.State, len(fn.Blocks))
 	blockWrites := make([]*fixpointWriteSet, len(fn.Blocks))
-	for i := range ins {
+	for i, b := range fn.Blocks {
 		ins[i] = domain.BottomState()
+		edges[i] = make([]*domain.State, len(b.Preds))
 		blockWrites[i] = newFixpointWriteSet()
 	}
 	ins[0] = entry.Clone()
@@ -839,43 +887,50 @@ func (e *fixpointEngine) analyzeFunction(fn *ssa.Function) bool {
 	if fn.Recover != nil {
 		work = append(work, fn.Recover)
 	}
-	queued := make(map[*ssa.BasicBlock]bool)
+	queued := make([]bool, len(fn.Blocks))
 	for _, b := range work {
-		queued[b] = true
+		queued[b.Index] = true
 	}
 	for len(work) > 0 {
 		b := work[len(work)-1]
 		work = work[:len(work)-1]
-		queued[b] = false
+		queued[b.Index] = false
 		if ins[b.Index].Bottom {
 			continue
 		}
 		ctx.block = b
 		ctx.writes = newFixpointWriteSet()
-		_, succStates := ctx.transferBlock(ins[b.Index], edges)
+		succStates := ctx.transferBlock(ins[b.Index], edges)
 		blockWrites[b.Index] = ctx.writes
-		succList := make([]*ssa.BasicBlock, 0, len(succStates))
-		for succ := range succStates {
-			succList = append(succList, succ)
-		}
-		sort.Slice(succList, func(i, j int) bool { return succList[i].Index < succList[j].Index })
-		for _, succ := range succList {
-			st := succStates[succ]
-			key := [2]int{b.Index, succ.Index}
-			edge := edges[key]
-			if edge == nil {
-				edge = domain.BottomState()
-				edges[key] = edge
+		for _, succ := range succStates {
+			st := succ.state
+			pred := 0
+			for i, p := range succ.block.Preds {
+				if p == b {
+					pred = i
+					break
+				}
 			}
-			if edge.JoinInto(&e.Table, st, true) {
+			edge := edges[succ.block.Index][pred]
+			changed := false
+			if edge == nil {
+				// The first state on the edge is the edge
+				// state: joining it into a bottom state
+				// would only clone it.
+				edges[succ.block.Index][pred] = st
+				changed = true
+			} else if edge.JoinInto(&e.Table, st, true) {
+				changed = true
+			}
+			if changed {
 				// The successor is requeued even when its entry
 				// state did not grow: a Phi there takes its
 				// value from the edge states, and an edge that
 				// has only now arrived changes the Phi.
-				ins[succ.Index].JoinInto(&e.Table, st, true)
-				if !queued[succ] {
-					work = append(work, succ)
-					queued[succ] = true
+				ins[succ.block.Index].JoinInto(&e.Table, st, true)
+				if !queued[succ.block.Index] {
+					work = append(work, succ.block)
+					queued[succ.block.Index] = true
 				}
 			}
 		}
