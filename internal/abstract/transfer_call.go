@@ -30,7 +30,7 @@ func (ctx *fixpointContext) transferMakeClosure(st *domain.State, instr *ssa.Mak
 			ctx.transferRecordBindingIdentity(fn.FreeVars[i], binding)
 		}
 		cell := domain.Cell{Obj: obj, Path: "bind" + strconv.Itoa(i)}
-		e.CellTypes[cell] = binding.Type()
+		e.recordCellType(cell, binding.Type())
 		val := ctx.transferValue(st, binding)
 		ctx.transferStoreCell(st, cell, val, binding.Type(), true, false)
 	}

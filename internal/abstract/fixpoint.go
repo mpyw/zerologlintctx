@@ -2,6 +2,7 @@ package abstract
 
 import (
 	"fmt"
+	"go/types"
 	"math/bits"
 	"sort"
 	"strconv"
@@ -45,8 +46,17 @@ type fixpointEngine struct {
 	cellSeen map[domain.Cell]bool
 	// globals is the flow-insensitive join of the global cells
 	// and of the provenance of what they hold, joined into
-	// every entry state.
-	globals *domain.State
+	// every entry state. globalsJoined is its cells joined with
+	// their initial values, as an entry reads them, rebuilt when
+	// globalsStale; globalsVersion counts the rebuilds, and
+	// entryGlobalsVersions the version each entry has joined,
+	// so an entry is not rejoined with globals it already holds
+	// every round.
+	globals              *domain.State
+	globalsJoined        map[domain.Cell]domain.Value
+	globalsStale         bool
+	globalsVersion       int
+	entryGlobalsVersions map[*ssa.Function]int
 	// writtenCells is every cell a function has written, kept
 	// through cell pruning so its summary exit still holds them.
 	writtenCells map[*ssa.Function]map[domain.Cell]bool
@@ -149,6 +159,8 @@ func newFixpointEngine() *fixpointEngine {
 		cellsByObj:              make(map[int][]domain.Cell),
 		cellSeen:                make(map[domain.Cell]bool),
 		globals:                 domain.NewState(),
+		globalsStale:            true,
+		entryGlobalsVersions:    make(map[*ssa.Function]int),
 		summaryVersions:         make(map[*ssa.Function]int),
 		analyzedSummaryVersions: make(map[*ssa.Function]map[*ssa.Function]int),
 		analyzedEscapedVersion:  make(map[*ssa.Function]int),
@@ -176,6 +188,8 @@ func (e *fixpointEngine) fixpointRelease() {
 	e.closureCreations = nil
 	e.deferredSeen = nil
 	e.globals = nil
+	e.globalsJoined = nil
+	e.entryGlobalsVersions = nil
 	e.writtenCells = nil
 	e.cellsByObj = nil
 	e.cellSeen = nil
@@ -389,6 +403,21 @@ func (e *fixpointEngine) registerCell(cell domain.Cell) {
 	e.cellsByObj[cell.Obj] = append(e.cellsByObj[cell.Obj], cell)
 }
 
+// recordCellType records the type of cell. The initial value of
+// a global cell is read from its type where the globals join an
+// entry, so a type recorded for one makes that join stale.
+//
+//declscope:shared // the engine the other stages run on
+func (e *fixpointEngine) recordCellType(cell domain.Cell, typ types.Type) {
+	if e.CellTypes[cell] == typ {
+		return
+	}
+	e.CellTypes[cell] = typ
+	if e.Objects[cell.Obj].Global {
+		e.globalsStale = true
+	}
+}
+
 // markEscaped records that the literal obj escapes: the function
 // that made it is re-analyzed, so its returns join the literal's
 // entry.
@@ -404,31 +433,52 @@ func (e *fixpointEngine) markEscaped(obj int) {
 	}
 }
 
+// globalsJoinedCells is the global cells joined with their
+// initial values, as an entry reads them: what another package
+// stored there is part of what a load reads. It is rebuilt when
+// the global state grew or a global cell's type was recorded,
+// and the version counts the rebuilds.
+//
+//declscope:shared // the engine the other stages run on
+func (e *fixpointEngine) globalsJoinedCells() map[domain.Cell]domain.Value {
+	if !e.globalsStale {
+		return e.globalsJoined
+	}
+	e.globalsStale = false
+	e.globalsVersion++
+	joined := make(map[domain.Cell]domain.Value, len(e.globals.Cells))
+	for cell, val := range e.globals.Cells {
+		v := val.Clone()
+		v.JoinInto(e.InitialCellValue(cell))
+		joined[cell] = v
+	}
+	e.globalsJoined = joined
+	return joined
+}
+
 // joinGlobalsIntoEntries joins the global state into every entry
-// state, and reports whether any entry grew. A global cell joins
-// its initial unknown value too: what another package stored
-// there is part of what a load reads.
+// state, and reports whether any entry grew. An entry that has
+// joined the current globals is not joined again: entry states
+// only grow, and joining the same globals into a grown entry
+// changes nothing the first join did not.
 func (e *fixpointEngine) joinGlobalsIntoEntries() bool {
 	if len(e.globals.Cells) == 0 && len(e.globals.Prov) == 0 {
 		return false
+	}
+	call := &domain.State{
+		Cells:      e.globalsJoinedCells(),
+		Prov:       e.globals.Prov,
+		Concurrent: e.globals.Concurrent,
 	}
 	changed := false
 	for fn, entry := range e.entries {
 		if entry == nil || entry.Bottom {
 			continue
 		}
-		call := domain.NewState()
-		for cell, val := range e.globals.Cells {
-			joined := val.Clone()
-			joined.JoinInto(e.InitialCellValue(cell))
-			call.Cells[cell] = joined
+		if e.entryGlobalsVersions[fn] == e.globalsVersion {
+			continue
 		}
-		for obj, prov := range e.globals.Prov {
-			call.Prov[obj] = prov
-		}
-		for obj := range e.globals.Concurrent {
-			call.Concurrent[obj] = true
-		}
+		e.entryGlobalsVersions[fn] = e.globalsVersion
 		if entry.JoinIntoMust(&e.Table, call, false, false) {
 			e.entryVersions[fn]++
 			changed = true
@@ -450,16 +500,19 @@ func (e *fixpointEngine) contributeGlobals(returnStates []*domain.State) {
 				joined := cur.Clone()
 				if joined.JoinInto(val) {
 					e.globals.Cells[cell] = joined
+					e.globalsStale = true
 				}
 			} else {
 				e.globals.Cells[cell] = val.Clone()
+				e.globalsStale = true
 			}
 			var addProv func(v domain.Value)
 			addProv = func(v domain.Value) {
 				for _, t := range v.Points.Tokens {
 					if t >= 0 {
-						if prov, ok := ret.Prov[int(t)]; ok {
+						if prov, ok := ret.Prov[int(t)]; ok && e.globals.Prov[int(t)]|prov != e.globals.Prov[int(t)] {
 							e.globals.Prov[int(t)] |= prov
+							e.globalsStale = true
 						}
 					}
 				}
@@ -470,8 +523,9 @@ func (e *fixpointEngine) contributeGlobals(returnStates []*domain.State) {
 			addProv(val)
 		}
 		for obj := range ret.Concurrent {
-			if e.Objects[obj].Global {
+			if e.Objects[obj].Global && !e.globals.Concurrent[obj] {
 				e.globals.Concurrent[obj] = true
+				e.globalsStale = true
 			}
 		}
 	}

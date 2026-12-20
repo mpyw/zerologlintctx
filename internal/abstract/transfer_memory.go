@@ -404,7 +404,7 @@ func (ctx *fixpointContext) transferIndexPath(st *domain.State, index ssa.Value)
 // zero joins what the cell held; otherwise it replaces it.
 func (ctx *fixpointContext) transferInitCell(st *domain.State, cell domain.Cell, typ types.Type, site int) {
 	e := ctx.e
-	e.CellTypes[cell] = typ
+	e.recordCellType(cell, typ)
 	zero := e.ZeroValue(typ, site)
 	if e.Objects[cell.Obj].Loop && ctx.transferOtherLiveReference(st, cell.Obj, nil) {
 		ctx.transferStoreCell(st, cell, zero, typ, false, false)
@@ -752,14 +752,14 @@ func (ctx *fixpointContext) transferStoreCell(st *domain.State, cell domain.Cell
 	if !e.KeepType(typ) {
 		return
 	}
-	e.CellTypes[cell] = typ
+	e.recordCellType(cell, typ)
 	e.registerCell(cell)
 	// A write to this cell may reach a guarded fact of another
 	// guard; the store that establishes a fact re-records it
 	// after its own writes (transferStore).
 	e.DropMustCells(st, []domain.Cell{cell}, "")
 	st.DropMustByValue(val)
-	ctx.writes.cells[cell] = true
+	ctx.writes.recordCell(cell)
 	if e.writtenCells[ctx.fn] == nil {
 		e.writtenCells[ctx.fn] = make(map[domain.Cell]bool)
 	}

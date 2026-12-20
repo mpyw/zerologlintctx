@@ -225,7 +225,17 @@ func (e *fixpointEngine) summaryJoinEntry(fn *ssa.Function, st *domain.State, ar
 		entry = domain.BottomState()
 		e.entries[fn] = entry
 	}
-	call := domain.NewState()
+	// The call state is joined into the entry and dropped; it
+	// holds only the maps the join reads, sized for the call.
+	call := &domain.State{
+		Vals:       make(map[ssa.Value]domain.Value, len(fn.Params)+len(fn.FreeVars)),
+		Cells:      make(map[domain.Cell]domain.Value, 64),
+		Prov:       make(map[int]domain.Prov, 16),
+		Concurrent: make(map[int]bool, 16),
+		MustCells:  make(map[string]domain.MustCell, len(st.MustCells)),
+		MustProv:   make(map[string]domain.Prov, len(st.MustProv)),
+		MustAlias:  make(map[string]string, len(st.MustAlias)),
+	}
 	for i, param := range fn.Params {
 		if !e.KeepType(param.Type()) {
 			continue
@@ -291,10 +301,8 @@ func (e *fixpointEngine) summaryJoinEntry(fn *ssa.Function, st *domain.State, ar
 	}
 	// The global state joins every entry, as joinGlobalsIntoEntries
 	// joins it into the entries that already exist.
-	for cell, val := range e.globals.Cells {
-		joined := val.Clone()
-		joined.JoinInto(e.InitialCellValue(cell))
-		call.Cells[cell] = joined
+	for cell, val := range e.globalsJoinedCells() {
+		call.Cells[cell] = val
 	}
 	for obj, prov := range e.globals.Prov {
 		call.Prov[obj] = prov
