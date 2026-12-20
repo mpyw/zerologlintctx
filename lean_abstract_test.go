@@ -37,7 +37,10 @@
 // Where the domains still differ — the Go domain's typed unknown
 // origins, which a load through a pointer parameter materializes
 // and a store weak-writes by type and path, where Prog has the
-// unknown token and cellCover; its strong update of the one object
+// unknown token and cellCover; its guarded must-write facts, which
+// read back through the same choice a store or an in-place Ctx
+// call wrote, where the Lean domain has only the may state; its
+// strong update of the one object
 // a variable holds, where the Lean transfer joins into a provenance
 // that may hold none; and its escaping interference, which joins
 // unknown into what an escaping closure captures — the test holds
@@ -173,7 +176,7 @@ func programAbstractAllowance(mode string) int {
 	case "variables":
 		return 6
 	case "called":
-		return 10
+		return 15
 	case "deferred":
 		return 20
 	case "memory-fields":

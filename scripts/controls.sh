@@ -530,16 +530,16 @@ control "the capped fixpoint fallback is dropped" internal/abstract/check.go \
 # transfers'.
 abstract_variables=(go test -tags leanmodel -count=1 -run 'TestProgramAbstractAgreesWithLean/variables' .)
 abstract_memory=(go test -tags leanmodel -count=1 -run 'TestProgramAbstractAgreesWithLean/memory-fields' .)
-control "a fresh context counts as context in the abstract verdict" internal/abstract/domain.go \
+control "a fresh context counts as context in the abstract verdict" internal/abstract/domain_value.go \
     's/return p != 0 && p&\^domainProvGood == 0/return p != 0 \&\& p\&^(domainProvGood|domainProvFresh) == 0/' \
     "${abstract_variables[@]}"
-control "Logger.Output keeps the context in the abstract domain" internal/abstract/domain.go \
+control "Logger.Output keeps the context in the abstract domain" internal/abstract/domain_value.go \
     's/if keeps&zerologapi\.SourceContext != 0 && p&domainProvContext != 0/if p\&domainProvContext != 0/' \
     "${abstract_variables[@]}"
-control "a store weak-writes no may-alias cell in the abstract domain" internal/abstract/transfer.go \
-    's/\tif weak {\n\t\tkey := domainWeakKey/\tif false \&\& weak {\n\t\tkey := domainWeakKey/' \
+control "a store weak-writes no may-alias cell in the abstract domain" internal/abstract/transfer_memory.go \
+    's/if weak && e\.domainRelevantType(typ) {/if false \&\& weak \&\& e.domainRelevantType(typ) {/' \
     "${abstract_memory[@]}"
-control "no context counts as context in the abstract verdict" internal/abstract/domain.go \
+control "no context counts as context in the abstract verdict" internal/abstract/domain_value.go \
     's/return p != 0 && p&\^domainProvGood == 0/return p != 0 \&\& p\&^(domainProvGood|domainProvNone) == 0/' \
     "${abstract_variables[@]}"
 control --lean "a fresh context counts as context in the Lean abstract verdict" proof/ZerologLintCtx/AbstractExec.lean \
