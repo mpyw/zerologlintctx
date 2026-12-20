@@ -4,8 +4,10 @@ package zerologlintctx
 
 import (
 	"errors"
+	"fmt"
 	"go/ast"
 	"go/token"
+	"os"
 	"sort"
 
 	"golang.org/x/tools/go/analysis"
@@ -79,6 +81,17 @@ func run(pass *analysis.Pass) (any, error) {
 				roots[fn] = true
 			}
 			checker.Analyze(ssaInfo, roots)
+			// A capped fixpoint reports every terminator
+			// rather than judging one silent on a state
+			// below the least fixpoint. A gate run sets
+			// ZLC_ABSTRACT_REQUIRE_UNCAPPED and takes the
+			// cap as a failure instead: the fixture and
+			// oracle runs do, so a broken finiteness
+			// argument fails CI rather than passing as a
+			// fallback.
+			if checker.Capped() && os.Getenv("ZLC_ABSTRACT_REQUIRE_UNCAPPED") != "" {
+				return nil, fmt.Errorf("abstract interpretation hit its round or object cap in %s", pass.Pkg.Path())
+			}
 		}
 		fns := make([]*ssa.Function, 0, len(ctxNames))
 		for fn := range ctxNames {

@@ -329,6 +329,10 @@ func TestOracle(t *testing.T) {
 	// #454 to the runs instead of the current analyzer: the gate
 	// measurement of docs/REDESIGN.md, step 5.
 	if os.Getenv("ZLC_ORACLE_ABSTRACT") != "" {
+		// The round and object caps are failures here, as
+		// in the fixture runs: an oracle rate read from a
+		// capped fixpoint is not the gate measurement.
+		t.Setenv("ZLC_ABSTRACT_REQUIRE_UNCAPPED", "1")
 		if err := zerologlintctx.Analyzer.Flags.Set("abstract", "true"); err != nil {
 			t.Fatal(err)
 		}

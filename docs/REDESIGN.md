@@ -213,9 +213,12 @@ updates, so the least fixpoint is reached by iterating to
 stability. **No widening is needed.** The round cap in the code is
 a guard against a broken finiteness argument, not part of the
 semantics: if it fires, the state is below the fixpoint, so every
-terminator of the package is reported rather than judged silent,
-and the fixture, oracle and corpus runs of the gate must show it
-never fires. A loop is not a special case: the state at the header
+terminator of the package is reported rather than judged silent.
+The fixture and oracle runs take it as a failure instead
+(`ZLC_ABSTRACT_REQUIRE_UNCAPPED`, set by every abstract fixture
+run and by the oracle under `-abstract`), so a broken finiteness
+argument fails CI rather than passing as a fallback; the corpus
+runs must still show it never fires. A loop is not a special case: the state at the header
 is the join of the entry edge and the back edge, iterated.
 
 Strong updates are the one non-monotone part. They are confined to

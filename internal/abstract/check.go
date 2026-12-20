@@ -143,6 +143,16 @@ func (c *Checker) Analyze(info *buildssa.SSA, roots map[*ssa.Function]bool) {
 	c.engine.fixpointRelease()
 }
 
+// Capped reports whether the analysis hit its round cap or
+// its object cap: the state judged is below the least
+// fixpoint, so CheckFunction reports every terminator rather
+// than judging one silent. A gate run treats it as a failure
+// instead, so a broken finiteness argument is loud in CI
+// rather than a silent cap.
+func (c *Checker) Capped() bool {
+	return c.engine.fixpointCapped()
+}
+
 // CheckFunction passes each checkFinding in fn, a function that has
 // ctxName in scope, to report, at most once per position.
 func (c *Checker) CheckFunction(fn *ssa.Function, ctxName string, report func(pos token.Pos, msg string)) {

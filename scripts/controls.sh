@@ -522,6 +522,10 @@ control "the capped fixpoint fallback is dropped" internal/abstract/check.go \
     's/!f\.report && !c\.engine\.fixpointCapped\(\)/!f.report/' \
     go test -count=1 -run TestAbstractCappedFallback .
 
+control "a capped fixpoint is no failure under the gate setting" analyzer.go \
+    's/checker\.Capped\(\)/false/' \
+    go test -count=1 -run TestAbstractCappedFailsWhenRequired .
+
 control "an unknown value cannot be nil in the abstract domain" internal/abstract/transfer_block.go \
     's/ctx\.transferMayBeNil\(val\)/false/' \
     go test -count=1 -run TestAbstractIssues .

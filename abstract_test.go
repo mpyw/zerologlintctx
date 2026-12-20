@@ -16,10 +16,21 @@ import (
 
 // withAbstract runs f with the analyzer's -abstract flag set, and
 // restores it after. The flag is a package-level variable of the
-// analyzer, so tests that set it must not run in parallel.
+// analyzer, so tests that set it must not run in parallel. The
+// round and object caps are failures under it, as in the oracle
+// run: a fixture run that hits a cap has not reached the
+// fixpoint its verdicts are read from.
 //
 //declscope:shared // lean_abstract_test.go runs the analyzer under -abstract by it
 func withAbstract(t *testing.T, f func()) {
+	t.Helper()
+	t.Setenv("ZLC_ABSTRACT_REQUIRE_UNCAPPED", "1")
+	withAbstractFlag(t, f)
+}
+
+// withAbstractFlag is withAbstract without the cap failure, for
+// the capped fallback test, which lowers the cap on purpose.
+func withAbstractFlag(t *testing.T, f func()) {
 	t.Helper()
 	if err := zerologlintctx.Analyzer.Flags.Set("abstract", "true"); err != nil {
 		t.Fatal(err)
@@ -40,8 +51,26 @@ func withAbstract(t *testing.T, f func()) {
 // rather than judged silent on a state below the fixpoint.
 func TestAbstractCappedFallback(t *testing.T) {
 	t.Setenv("ZLC_ABSTRACT_MAX_ROUNDS", "1")
-	withAbstract(t, func() {
+	withAbstractFlag(t, func() {
 		analysistest.Run(t, analysistest.TestData(), zerologlintctx.Analyzer, "zerologabstract/capped")
+	})
+}
+
+// TestAbstractCappedFailsWhenRequired lowers the round cap to
+// one under the gate setting every other abstract fixture and
+// oracle run takes: reaching the cap is an analyzer error, not
+// a fallback verdict.
+func TestAbstractCappedFailsWhenRequired(t *testing.T) {
+	t.Setenv("ZLC_ABSTRACT_MAX_ROUNDS", "1")
+	withAbstract(t, func() {
+		rec := &abstractRecorder{}
+		results := analysistest.Run(rec, analysistest.TestData(), zerologlintctx.Analyzer, "zerologabstract/capped")
+		for _, r := range results {
+			if r.Err != nil {
+				return
+			}
+		}
+		t.Error("the capped analysis did not fail under ZLC_ABSTRACT_REQUIRE_UNCAPPED")
 	})
 }
 
