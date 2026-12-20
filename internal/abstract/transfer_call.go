@@ -642,6 +642,8 @@ func (ctx *fixpointContext) transferCall(st *domainState, instr ssa.Instruction,
 	}
 	st.cells, st.prov, st.concurrent, st.deferred = joined.cells, joined.prov, joined.concurrent, joined.deferred
 	st.mustCells, st.mustProv = joined.mustCells, joined.mustProv
+	st.mustID, st.mustShared = joined.mustID, true
+	joined.mustShared = true
 	st.weakCells, st.weakProv = joined.weakCells, joined.weakProv
 	st.weakID, st.weakShared = joined.weakID, true
 	joined.weakShared = true

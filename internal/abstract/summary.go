@@ -412,6 +412,8 @@ func summaryAccumulate(e *fixpointEngine, old, sum *functionSummary) *functionSu
 		out.exit.mustCells = sum.exit.mustCells
 		out.exit.mustProv = sum.exit.mustProv
 		out.exit.mustAlias = sum.exit.mustAlias
+		out.exit.mustID, out.exit.mustShared = sum.exit.mustID, true
+		sum.exit.mustShared = true
 	}
 	return out
 }

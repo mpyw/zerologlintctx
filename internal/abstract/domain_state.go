@@ -45,6 +45,13 @@ type domainState struct {
 	// and the variable itself guard one fact. It intersects
 	// at joins and clears with the facts.
 	mustAlias map[string]string
+	// mustID identifies the must-write layer, shared between
+	// clones until a write copies it (mustShared), as the weak
+	// layer is: a state clone or a join of states holding one
+	// layer does not copy or re-intersect every fact and alias
+	// the layer holds.
+	mustID     int64
+	mustShared bool
 }
 
 // domainMustResolve is identity resolved through the place
@@ -100,12 +107,20 @@ func (s *domainState) domainSetMustAlias(loadIdentity, identity string) {
 	if loadIdentity == "" || identity == "" {
 		return
 	}
-	if s.mustAlias == nil {
-		s.mustAlias = make(map[string]string)
-	}
 	if loadIdentity == identity {
+		if _, ok := s.mustAlias[loadIdentity]; !ok {
+			return
+		}
+		s.domainMustCopy()
 		delete(s.mustAlias, loadIdentity)
 		return
+	}
+	if s.mustAlias[loadIdentity] == identity {
+		return
+	}
+	s.domainMustCopy()
+	if s.mustAlias == nil {
+		s.mustAlias = make(map[string]string)
 	}
 	s.mustAlias[loadIdentity] = identity
 }
@@ -243,6 +258,7 @@ func (e *fixpointEngine) domainSetMustCell(s *domainState, fn *ssa.Function, val
 		}
 	}
 
+	s.domainMustCopy()
 	e.domainDropMustCells(s, cells, key)
 	if s.mustCells == nil {
 		s.mustCells = make(map[string]domainMustCell)
@@ -277,6 +293,7 @@ func (e *fixpointEngine) domainSetMustProv(s *domainState, fn *ssa.Function, val
 	if len(objs) == 0 {
 		return
 	}
+	s.domainMustCopy()
 	e.domainDropMustProv(s, objs, key)
 	if s.mustProv == nil {
 		s.mustProv = make(map[string]domainProv)
@@ -308,6 +325,7 @@ func (e *fixpointEngine) domainDropMustCells(s *domainState, cells []domainCell,
 				}
 			}
 			if drop {
+				s.domainMustCopy()
 				delete(s.mustCells, key)
 				break
 			}
@@ -374,6 +392,7 @@ func (e *fixpointEngine) domainDropMustProv(s *domainState, objs []int, keep str
 			}
 		}
 		if drop {
+			s.domainMustCopy()
 			delete(s.mustProv, key)
 		}
 	}
@@ -413,11 +432,13 @@ func (s *domainState) domainDropMustByValue(val domainValue) {
 	}
 	for key := range s.mustCells {
 		if holds(key) {
+			s.domainMustCopy()
 			delete(s.mustCells, key)
 		}
 	}
 	for key := range s.mustProv {
 		if holds(key) {
+			s.domainMustCopy()
 			delete(s.mustProv, key)
 		}
 	}
@@ -436,6 +457,31 @@ func (s *domainState) domainClearMust() {
 	s.mustCells = nil
 	s.mustProv = nil
 	s.mustAlias = nil
+	s.mustID = domainWeakNextID.Add(1)
+	s.mustShared = false
+}
+
+// domainMustCopy copies the must-write layer of s for writing,
+// when it is shared with a clone.
+func (s *domainState) domainMustCopy() {
+	if !s.mustShared {
+		return
+	}
+	mustCells := make(map[string]domainMustCell, len(s.mustCells))
+	for key, fact := range s.mustCells {
+		mustCells[key] = fact
+	}
+	mustProv := make(map[string]domainProv, len(s.mustProv))
+	for key, prov := range s.mustProv {
+		mustProv[key] = prov
+	}
+	mustAlias := make(map[string]string, len(s.mustAlias))
+	for key, alias := range s.mustAlias {
+		mustAlias[key] = alias
+	}
+	s.mustCells, s.mustProv, s.mustAlias = mustCells, mustProv, mustAlias
+	s.mustShared = false
+	s.mustID = domainWeakNextID.Add(1)
 }
 
 // domainWeakNextID is the next weak layer identity.
@@ -555,6 +601,7 @@ func domainNewState() *domainState {
 		mustProv:   make(map[string]domainProv),
 		mustAlias:  make(map[string]string),
 		weakID:     domainWeakNextID.Add(1),
+		mustID:     domainWeakNextID.Add(1),
 	}
 }
 
@@ -572,9 +619,6 @@ func (s *domainState) clone() *domainState {
 		prov:       make(map[int]domainProv, len(s.prov)),
 		concurrent: make(map[int]bool, len(s.concurrent)),
 		deferred:   make(map[ssa.Instruction]*deferredSummaryAction, len(s.deferred)),
-		mustCells:  make(map[string]domainMustCell, len(s.mustCells)),
-		mustProv:   make(map[string]domainProv, len(s.mustProv)),
-		mustAlias:  make(map[string]string, len(s.mustAlias)),
 	}
 	for v, val := range s.vals {
 		out.vals[v] = val
@@ -591,15 +635,10 @@ func (s *domainState) clone() *domainState {
 	for instr, d := range s.deferred {
 		out.deferred[instr] = d.clone()
 	}
-	for key, fact := range s.mustCells {
-		out.mustCells[key] = fact
-	}
-	for key, prov := range s.mustProv {
-		out.mustProv[key] = prov
-	}
-	for key, alias := range s.mustAlias {
-		out.mustAlias[key] = alias
-	}
+	out.mustCells, out.mustProv, out.mustAlias = s.mustCells, s.mustProv, s.mustAlias
+	out.mustID = s.mustID
+	out.mustShared = true
+	s.mustShared = true
 	out.weakCells, out.weakProv = s.weakCells, s.weakProv
 	out.weakID = s.weakID
 	out.weakShared = true
@@ -718,10 +757,11 @@ func (s *domainState) joinIntoMust(e *fixpointEngine, o *domainState, pathJoin, 
 	// not a fact of the join, and where both sides wrote, the
 	// value or provenance is their join. This is the same for
 	// a path join and an entry accumulation over calls.
-	if mustIntersect {
+	if mustIntersect && (s.mustID == 0 || s.mustID != o.mustID) {
 		for key, fact := range s.mustCells {
 			other, ok := o.mustCells[key]
 			if !ok {
+				s.domainMustCopy()
 				delete(s.mustCells, key)
 				changed = true
 				continue
@@ -729,6 +769,7 @@ func (s *domainState) joinIntoMust(e *fixpointEngine, o *domainState, pathJoin, 
 			joined := fact.val
 			if joined.joinInto(other.val) {
 				fact.val = joined
+				s.domainMustCopy()
 				s.mustCells[key] = fact
 				changed = true
 			}
@@ -736,17 +777,20 @@ func (s *domainState) joinIntoMust(e *fixpointEngine, o *domainState, pathJoin, 
 		for key, prov := range s.mustProv {
 			other, ok := o.mustProv[key]
 			if !ok {
+				s.domainMustCopy()
 				delete(s.mustProv, key)
 				changed = true
 				continue
 			}
 			if prov|other != prov {
+				s.domainMustCopy()
 				s.mustProv[key] = prov | other
 				changed = true
 			}
 		}
 		for key, alias := range s.mustAlias {
 			if o.mustAlias[key] != alias {
+				s.domainMustCopy()
 				delete(s.mustAlias, key)
 				changed = true
 			}
