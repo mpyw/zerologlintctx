@@ -3,6 +3,7 @@ package abstract
 import (
 	"fmt"
 	"go/types"
+	"sort"
 	"strconv"
 
 	"golang.org/x/tools/go/analysis/passes/buildssa"
@@ -28,16 +29,32 @@ type fixpointEngine struct {
 	deferredJudged   map[ssa.Instruction]bool
 	extraFindings    map[*ssa.Function]map[ssa.Instruction]checkFinding
 	dirty            bool // an entry state grew during this round
-	// escapedVersion counts escaped-literal and creation
-	// changes, for deciding what to re-analyze.
-	escapedVersion int
+	// makerVersions counts, per function, the literals made in
+	// it that have escaped since it was last analyzed: its
+	// returns join their entries, so it is re-analyzed then.
+	makerVersions map[*ssa.Function]int
+	// relevantTypes caches domainRelevantType.
+	relevantTypes map[types.Type]bool
+	// cellsByObj is every cell ever materialized, by object, so
+	// a summary load or a havoc reads one object's cells rather
+	// than scanning the state.
+	cellsByObj map[int][]domainCell
+	cellSeen   map[domainCell]bool
+	// globalObjs is every global object, and globals the
+	// flow-insensitive join of their cells and of the provenance
+	// of what they hold, joined into every entry state.
+	globalObjs []int
+	globals    *domainState
 	// writtenCells is every cell a function has written, kept
 	// through cell pruning so its summary exit still holds them.
 	writtenCells map[*ssa.Function]map[domainCell]bool
 	// rounds is the current summary round; entryWeakIDs the weak
 	// layers already joined into each entry state; unknownValues
-	// caches the generic unknown value by type.
-	rounds int
+	// caches the generic unknown value by type. entryVersions
+	// counts entry-state growth, for deciding what to re-analyze
+	// without cloning and joining the entry to ask.
+	rounds        int
+	entryVersions map[*ssa.Function]int
 	// maxRoundsCap overrides the round cap in tests; zero is the
 	// default.
 	maxRoundsCap  int
@@ -55,15 +72,14 @@ type fixpointEngine struct {
 	funcList []*ssa.Function
 	//declscope:private
 	infos map[*ssa.Function]*fixpointFuncInfo
-	// analyzedEntries is the entry state each function was last
-	// analyzed with; a function whose entry is unchanged and
-	// that no changed summary reaches is not re-analyzed.
+	// analyzedEntryVersions is the entry version each function
+	// was last analyzed with; a function whose entry is
+	// unchanged and that no changed summary reaches is not
+	// re-analyzed.
 	//
 	//declscope:private
-	analyzedEntries map[*ssa.Function]*domainState
+	analyzedEntryVersions map[*ssa.Function]int
 	//
-	//declscope:private
-	summaryDirty bool
 	// summaryVersions counts summary changes per function, and
 	// analyzedSummaryVersions the versions a function applied at
 	// its last analysis.
@@ -96,7 +112,13 @@ func newFixpointEngine() *fixpointEngine {
 		deferredSeen:            make(map[ssa.Instruction]*summaryDeferredSeen),
 		deferredJudged:          make(map[ssa.Instruction]bool),
 		extraFindings:           make(map[*ssa.Function]map[ssa.Instruction]checkFinding),
-		analyzedEntries:         make(map[*ssa.Function]*domainState),
+		analyzedEntryVersions:   make(map[*ssa.Function]int),
+		entryVersions:           make(map[*ssa.Function]int),
+		makerVersions:           make(map[*ssa.Function]int),
+		relevantTypes:           make(map[types.Type]bool),
+		cellsByObj:              make(map[int][]domainCell),
+		cellSeen:                make(map[domainCell]bool),
+		globals:                 domainNewState(),
 		summaryVersions:         make(map[*ssa.Function]int),
 		analyzedSummaryVersions: make(map[*ssa.Function]map[*ssa.Function]int),
 		analyzedEscapedVersion:  make(map[*ssa.Function]int),
@@ -106,17 +128,30 @@ func newFixpointEngine() *fixpointEngine {
 	}
 }
 
-// analyze runs the fixpoint over the functions of the package:
-// summaries and entry states grow until a round changes nothing.
+// analyze runs the fixpoint over the functions reachable from
+// roots, the functions with a context in scope, plus init: a
+// declared function enters when a reachable function calls it or
+// takes its value, and its entry is the join of its calls and,
+// when it escapes, of an unknown caller. Summaries and entry
+// states grow until a round changes nothing.
 //
-//declscope:shared // check.go use it across the abstract interpretation
-func (e *fixpointEngine) analyze(info *buildssa.SSA) {
-	for _, fn := range info.SrcFuncs {
-		e.ensureFunc(fn)
-	}
+//declscope:shared // check.go uses it across the abstract interpretation
+func (e *fixpointEngine) analyze(info *buildssa.SSA, roots map[*ssa.Function]bool) {
 	if info.Pkg != nil {
-		if init := info.Pkg.Func("init"); init != nil {
+		if init := info.Pkg.Func("init"); init != nil && len(init.Blocks) > 0 {
 			e.ensureFunc(init)
+			e.summarySeedUnknown(init, domainNewState())
+		}
+	}
+	rootList := make([]*ssa.Function, 0, len(roots))
+	for fn := range roots {
+		rootList = append(rootList, fn)
+	}
+	sort.Slice(rootList, func(i, j int) bool { return rootList[i].Pos() < rootList[j].Pos() })
+	for _, fn := range rootList {
+		e.ensureFunc(fn)
+		if fn.Parent() == nil {
+			e.summarySeedUnknown(fn, domainNewState())
 		}
 	}
 	maxRounds := 100
@@ -126,38 +161,39 @@ func (e *fixpointEngine) analyze(info *buildssa.SSA) {
 	for {
 		for e.rounds = 0; e.rounds < maxRounds; e.rounds++ {
 			e.dirty = false
-			e.summaryDirty = false
 			// funcList grows as closures and wrappers are found.
 			for i := 0; i < len(e.funcList); i++ {
 				fn := e.funcList[i]
-				if last, ok := e.analyzedEntries[fn]; ok &&
-					e.analyzedEscapedVersion[fn] == e.escapedVersion {
+				if version, ok := e.analyzedEntryVersions[fn]; ok &&
+					version == e.entryVersions[fn] &&
+					e.analyzedEscapedVersion[fn] == e.makerVersions[fn] {
 					entry := e.entries[fn]
 					if entry == nil || entry.bottom || len(fn.Blocks) == 0 {
 						continue
 					}
 					stale := false
-					for callee, version := range e.analyzedSummaryVersions[fn] {
-						if e.summaryVersions[callee] != version {
+					for callee, applied := range e.analyzedSummaryVersions[fn] {
+						if e.summaryVersions[callee] != applied {
 							stale = true
 							break
 						}
 					}
 					if !stale {
-						probe := last.clone()
-						if !probe.joinInto(e, entry, false) {
-							continue
-						}
+						continue
 					}
 				}
+				// The versions analyzed are those at the start:
+				// an entry that grows during the analysis, as a
+				// recursive call joins it, is analyzed next round.
+				entryVersion := e.entryVersions[fn]
 				if e.analyzeFunction(fn) {
 					e.dirty = true
-					e.summaryDirty = true
 					e.summaryVersions[fn]++
 				}
-				if entry := e.entries[fn]; entry != nil && !entry.bottom {
-					e.analyzedEntries[fn] = entry.clone()
-				}
+				e.analyzedEntryVersions[fn] = entryVersion
+			}
+			if e.joinGlobalsIntoEntries() {
+				e.dirty = true
 			}
 			if !e.dirty {
 				break
@@ -272,9 +308,6 @@ func (e *fixpointEngine) ensureFunc(fn *ssa.Function) {
 	}
 	e.funcs[fn] = true
 	e.funcList = append(e.funcList, fn)
-	if fn.Parent() == nil && (fn.Object() != nil || fn.Name() == "init") {
-		e.summarySeedUnknown(fn, domainNewState())
-	}
 	for _, anon := range fn.AnonFuncs {
 		e.ensureFunc(anon)
 	}
@@ -308,33 +341,142 @@ func (e *fixpointEngine) siteObj(instr ssa.Instruction, kind domainObjectKind, t
 // concrete instance for the whole run.
 //
 //declscope:shared // domain.go, transfer.go use it across the abstract interpretation
-func (e *fixpointEngine) originObj(origin string, typ types.Type, single bool, fn *ssa.Function) int {
+func (e *fixpointEngine) originObj(origin string, typ types.Type, single bool, fn *ssa.Function, depth int) int {
 	if origin == "" {
 		return e.newObj("unknown:"+domainTypeString(typ), domainObject{
-			kind: domainObjectUnknown, typ: typ, loop: true, unknown: true,
+			kind: domainObjectUnknown, typ: typ, loop: true, unknown: true, generic: true,
 			defaultProv: domainProvUnknown,
 		})
 	}
-	if _, ok := e.objByKey["origin:"+origin+":"+domainTypeString(typ)]; !ok && len(e.objects) >= 4000 {
+	if _, ok := e.objByKey["origin:"+origin+":"+domainTypeString(typ)]; !ok && len(e.objects) >= 100000 {
 		// Past the object cap a new origin is the generic
-		// unknown object of its type: the state bound of
-		// docs/REDESIGN.md.
-		return e.originObj("", typ, false, nil)
+		// unknown object of its type, and the run is capped:
+		// every terminator is reported rather than judged on
+		// a state the cap cut. The cap is a guard, like the
+		// round cap; origins are bounded by sites, parameters,
+		// calls and bounded-depth materialized cells.
+		e.capped = true
+		return e.originObj("", typ, false, nil, 0)
 	}
 	return e.newObj("origin:"+origin+":"+domainTypeString(typ), domainObject{
 		kind: domainObjectUnknown, typ: typ, siteFn: fn, unknown: true, single: single,
-		defaultProv: domainProvUnknown,
+		depth: depth, defaultProv: domainProvUnknown,
 	})
+}
+
+// registerCell records cell in the per-object registry, once.
+//
+//declscope:shared // summary.go, transfer.go use it across the abstract interpretation
+func (e *fixpointEngine) registerCell(cell domainCell) {
+	if e.cellSeen[cell] {
+		return
+	}
+	e.cellSeen[cell] = true
+	e.cellsByObj[cell.obj] = append(e.cellsByObj[cell.obj], cell)
+}
+
+// markEscaped records that the literal obj escapes: the function
+// that made it is re-analyzed, so its returns join the literal's
+// entry.
+//
+//declscope:shared // transfer.go uses it across the abstract interpretation
+func (e *fixpointEngine) markEscaped(obj int) {
+	if e.escaped[obj] {
+		return
+	}
+	e.escaped[obj] = true
+	if maker := e.objects[obj].siteFn; maker != nil {
+		e.makerVersions[maker]++
+	}
+}
+
+// joinGlobalsIntoEntries joins the global state into every entry
+// state, and reports whether any entry grew. A global cell joins
+// its initial unknown value too: what another package stored
+// there is part of what a load reads.
+func (e *fixpointEngine) joinGlobalsIntoEntries() bool {
+	if len(e.globals.cells) == 0 && len(e.globals.prov) == 0 {
+		return false
+	}
+	changed := false
+	for fn, entry := range e.entries {
+		if entry == nil || entry.bottom {
+			continue
+		}
+		call := domainNewState()
+		for cell, val := range e.globals.cells {
+			joined := val.clone()
+			joined.joinInto(e.domainInitialCellValue(cell))
+			call.cells[cell] = joined
+		}
+		for obj, prov := range e.globals.prov {
+			call.prov[obj] = prov
+		}
+		for obj := range e.globals.concurrent {
+			call.concurrent[obj] = true
+		}
+		if entry.joinInto(e, call, false) {
+			e.entryVersions[fn]++
+			changed = true
+		}
+	}
+	return changed
+}
+
+// contributeGlobals joins what a function's returns hold in
+// global cells, and the provenance of what those cells hold,
+// into the global state.
+func (e *fixpointEngine) contributeGlobals(returnStates []*domainState) {
+	for _, ret := range returnStates {
+		for cell, val := range ret.cells {
+			if !e.objects[cell.obj].global {
+				continue
+			}
+			if cur, ok := e.globals.cells[cell]; ok {
+				joined := cur.clone()
+				if joined.joinInto(val) {
+					e.globals.cells[cell] = joined
+				}
+			} else {
+				e.globals.cells[cell] = val.clone()
+			}
+			var addProv func(v domainValue)
+			addProv = func(v domainValue) {
+				for _, t := range v.tokens {
+					if t >= 0 {
+						if prov, ok := ret.prov[t]; ok {
+							e.globals.prov[t] |= prov
+						}
+					}
+				}
+				for _, f := range v.fields {
+					addProv(*f)
+				}
+			}
+			addProv(val)
+		}
+		for obj := range ret.concurrent {
+			if e.objects[obj].global {
+				e.globals.concurrent[obj] = true
+			}
+		}
+	}
 }
 
 // globalObj is the domainObject a global variable sits in.
 //
 //declscope:shared // transfer.go use it across the abstract interpretation
 func (e *fixpointEngine) globalObj(g *ssa.Global) int {
-	return e.newObj(fmt.Sprintf("global:%p", g), domainObject{
+	key := fmt.Sprintf("global:%p", g)
+	if id, ok := e.objByKey[key]; ok {
+		return id
+	}
+	id := e.newObj(key, domainObject{
 		kind: domainObjectCell, typ: g.Type(), loop: true, global: true,
 		defaultProv: domainProvUnknown,
 	})
+	e.globalObjs = append(e.globalObjs, id)
+	return id
 }
 
 // addrObj is the address of the cell at path in base.
@@ -552,10 +694,43 @@ type fixpointWriteSet struct {
 	cells map[domainCell]bool
 	//declscope:shared // transfer.go records the writes of a block in it
 	prov map[int]bool
+	// weakCells and weakProv are the weak writes of the block,
+	// by key and writer: a summary's exit weak layer holds only
+	// the weak writes its function made.
+	//
+	//declscope:shared // summary.go, transfer.go record weak writes in it
+	weakCells map[domainWeakKey]map[int]bool
+	//
+	//declscope:shared // summary.go, transfer.go record weak writes in it
+	weakProv map[string]map[int]bool
 }
 
 func newFixpointWriteSet() *fixpointWriteSet {
-	return &fixpointWriteSet{cells: make(map[domainCell]bool), prov: make(map[int]bool)}
+	return &fixpointWriteSet{
+		cells: make(map[domainCell]bool), prov: make(map[int]bool),
+		weakCells: make(map[domainWeakKey]map[int]bool),
+		weakProv:  make(map[string]map[int]bool),
+	}
+}
+
+// recordWeakCell records a weak cell write of the block.
+//
+//declscope:shared // summary.go, transfer.go use it across the abstract interpretation
+func (w *fixpointWriteSet) recordWeakCell(key domainWeakKey, writer int) {
+	if w.weakCells[key] == nil {
+		w.weakCells[key] = make(map[int]bool)
+	}
+	w.weakCells[key][writer] = true
+}
+
+// recordWeakProv records a weak provenance write of the block.
+//
+//declscope:shared // summary.go, transfer.go use it across the abstract interpretation
+func (w *fixpointWriteSet) recordWeakProv(typeKey string, writer int) {
+	if w.weakProv[typeKey] == nil {
+		w.weakProv[typeKey] = make(map[int]bool)
+	}
+	w.weakProv[typeKey][writer] = true
 }
 
 func (w *fixpointWriteSet) union(o *fixpointWriteSet) {
@@ -564,6 +739,16 @@ func (w *fixpointWriteSet) union(o *fixpointWriteSet) {
 	}
 	for obj := range o.prov {
 		w.prov[obj] = true
+	}
+	for key, writers := range o.weakCells {
+		for writer := range writers {
+			w.recordWeakCell(key, writer)
+		}
+	}
+	for typeKey, writers := range o.weakProv {
+		for writer := range writers {
+			w.recordWeakProv(typeKey, writer)
+		}
 	}
 }
 
@@ -619,7 +804,7 @@ func (e *fixpointEngine) analyzeFunction(fn *ssa.Function) bool {
 			versions[callee] = e.summaryVersions[callee]
 		}
 		e.analyzedSummaryVersions[fn] = versions
-		e.analyzedEscapedVersion[fn] = e.escapedVersion
+		e.analyzedEscapedVersion[fn] = e.makerVersions[fn]
 	}()
 	ins := make([]*domainState, len(fn.Blocks))
 	outs := make([]*domainState, len(fn.Blocks))
@@ -655,7 +840,13 @@ func (e *fixpointEngine) analyzeFunction(fn *ssa.Function) bool {
 		if out != nil {
 			outs[b.Index] = out
 		}
-		for succ, st := range succStates {
+		succList := make([]*ssa.BasicBlock, 0, len(succStates))
+		for succ := range succStates {
+			succList = append(succList, succ)
+		}
+		sort.Slice(succList, func(i, j int) bool { return succList[i].Index < succList[j].Index })
+		for _, succ := range succList {
+			st := succStates[succ]
 			key := [2]int{b.Index, succ.Index}
 			edge := edges[key]
 			if edge == nil {
@@ -687,6 +878,7 @@ func (e *fixpointEngine) analyzeFunction(fn *ssa.Function) bool {
 	}
 	e.findings[fn] = ctx.findings
 
+	e.contributeGlobals(ctx.returnStates)
 	sum := ctx.summarize(ins, blockWrites)
 	old := e.summaries[fn]
 	e.summaries[fn] = sum
@@ -814,11 +1006,29 @@ func (ctx *fixpointContext) summarize(ins []*domainState, blockWrites []*fixpoin
 		for obj := range exit.concurrent {
 			filtered.concurrent[obj] = true
 		}
-		filtered.weakCells = exit.weakCells
-		filtered.weakProv = exit.weakProv
-		filtered.weakID = exit.weakID
-		filtered.weakShared = true
-		exit.weakShared = true
+		// The exit weak layer holds only the weak writes this
+		// function made, not the layer it inherited from its
+		// entry: applying a summary joins its writes, and the
+		// inherited layer is already in the caller, or reaches
+		// it through the entry joins.
+		weak := newFixpointWriteSet()
+		for _, w := range blockWrites {
+			weak.union(w)
+		}
+		for key, writers := range weak.weakCells {
+			for writer := range writers {
+				if val, ok := exit.weakCells[key][writer]; ok {
+					filtered.domainWeakCellWrite(key, writer, val)
+				}
+			}
+		}
+		for typeKey, writers := range weak.weakProv {
+			for writer := range writers {
+				if prov, ok := exit.weakProv[typeKey][writer]; ok {
+					filtered.domainWeakProvWrite(typeKey, writer, prov)
+				}
+			}
+		}
 		exit = filtered
 	}
 	sum.exit = exit

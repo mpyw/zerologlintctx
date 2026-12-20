@@ -325,6 +325,19 @@ func oracleRun(t *testing.T, dir string) map[string]oracleSite {
 //
 // It prints the miss and false-report rates of each shape.
 func TestOracle(t *testing.T) {
+	// ZLC_ORACLE_ABSTRACT=1 holds the abstract interpretation of
+	// #454 to the runs instead of the current analyzer: the gate
+	// measurement of docs/REDESIGN.md, step 5.
+	if os.Getenv("ZLC_ORACLE_ABSTRACT") != "" {
+		if err := zerologlintctx.Analyzer.Flags.Set("abstract", "true"); err != nil {
+			t.Fatal(err)
+		}
+		defer func() {
+			if err := zerologlintctx.Analyzer.Flags.Set("abstract", "false"); err != nil {
+				t.Fatal(err)
+			}
+		}()
+	}
 	used := map[string]bool{}
 	var table []string
 	shapes := oracleShapes()

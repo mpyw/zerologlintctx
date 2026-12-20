@@ -4,7 +4,6 @@ import (
 	"fmt"
 	"go/token"
 	"go/types"
-	"strings"
 
 	"golang.org/x/tools/go/ssa"
 )
@@ -132,6 +131,7 @@ func (ctx *fixpointContext) applySummary(st *domainState, fn *ssa.Function, excl
 		if val, ok := sum.exit.cells[cell]; ok && !cell.isSummary() &&
 			ctx.transferExactObjectReachable(st, cell.obj, reachable, exclude...) {
 			st.cells[cell] = val
+			e.registerCell(cell)
 		}
 	}
 	for obj := range sum.mayProv {
@@ -145,11 +145,13 @@ func (ctx *fixpointContext) applySummary(st *domainState, fn *ssa.Function, excl
 	for key, writers := range sum.exit.weakCells {
 		for writer, val := range writers {
 			st.domainWeakCellWrite(key, writer, val)
+			ctx.writes.recordWeakCell(key, writer)
 		}
 	}
 	for typeKey, writers := range sum.exit.weakProv {
 		for writer, prov := range writers {
 			st.domainWeakProvWrite(typeKey, writer, prov)
+			ctx.writes.recordWeakProv(typeKey, writer)
 		}
 	}
 	for obj := range sum.exit.concurrent {
@@ -165,6 +167,7 @@ func (ctx *fixpointContext) applySummary(st *domainState, fn *ssa.Function, excl
 //
 //declscope:shared // transfer.go use it across the abstract interpretation
 func (e *fixpointEngine) summaryJoinCell(st *domainState, cell domainCell, val domainValue) {
+	e.registerCell(cell)
 	if cur, ok := st.cells[cell]; ok {
 		joined := cur
 		joined.joinInto(val)
@@ -184,7 +187,7 @@ func (e *fixpointEngine) summaryJoinCell(st *domainState, cell domainCell, val d
 // is what made entry states grow package-wide on the corpus. It
 // reports whether the entry state grew.
 //
-//declscope:shared // transfer.go use it across the abstract interpretation
+//declscope:shared // transfer.go uses it across the abstract interpretation
 func (e *fixpointEngine) summaryJoinEntry(fn *ssa.Function, st *domainState, args, bindings []domainValue) bool {
 	entry := e.entries[fn]
 	if entry == nil {
@@ -193,6 +196,9 @@ func (e *fixpointEngine) summaryJoinEntry(fn *ssa.Function, st *domainState, arg
 	}
 	call := domainNewState()
 	for i, param := range fn.Params {
+		if !e.domainKeepType(param.Type()) {
+			continue
+		}
 		if i < len(args) {
 			call.vals[param] = args[i]
 		} else {
@@ -200,6 +206,9 @@ func (e *fixpointEngine) summaryJoinEntry(fn *ssa.Function, st *domainState, arg
 		}
 	}
 	for i, free := range fn.FreeVars {
+		if !e.domainKeepType(free.Type()) {
+			continue
+		}
 		if i < len(bindings) {
 			call.vals[free] = bindings[i]
 		} else {
@@ -209,105 +218,49 @@ func (e *fixpointEngine) summaryJoinEntry(fn *ssa.Function, st *domainState, arg
 	roots := make([]domainValue, 0, len(args)+len(bindings))
 	roots = append(roots, args...)
 	roots = append(roots, bindings...)
-	reachable := e.transferReachableObjects(st, roots, false, nil, 3)
-	// An entry state holds a bounded reachable graph: past the
-	// cap a load materializes the unknown value and joins the
-	// weak writes, as docs/REDESIGN.md states.
-	if len(entry.cells) < 512 && e.rounds < 3 {
-		for cell, val := range st.cells {
-			if !reachable[cell.obj] {
-				continue
-			}
-			// Only the shallow graph crosses a call: base
-			// and first-field cells, globals, and zerolog
-			// cells. Deeper cells materialize as unknown
-			// in the callee and join the weak writes.
-			if cell.path != "" && strings.Contains(cell.path, ".") &&
-				!e.objects[cell.obj].global &&
-				!summaryWeakZerologType(domainTypeString(e.cellTypes[cell])) {
-				continue
-			}
-			call.cells[cell] = val
-		}
-		for obj, p := range st.prov {
-			if reachable[obj] {
-				call.prov[obj] = p
-			}
-		}
-		for obj := range st.concurrent {
-			if reachable[obj] {
-				call.concurrent[obj] = true
-			}
-		}
-	}
-	// The weak writes fn can join are those of the types it can
-	// name: the reachable objects' types, their field and
-	// element types (a load in fn materializes those), and the
-	// zerolog types. Copying the whole weak layer into every
-	// entry is what made entry states grow package-wide.
-	weakTypes := make(map[string]bool)
+	reachable := e.transferReachableObjects(st, roots, false, nil, 0)
 	for obj := range reachable {
-		o := e.objects[obj]
-		weakTypes[o.typeKey] = true
-		if o.typ != nil {
-			switch u := o.typ.Underlying().(type) {
-			case *types.Pointer:
-				weakTypes[domainTypeString(u.Elem())] = true
-				if domainIsComposite(u.Elem()) {
-					for _, ft := range domainFieldTypes(u.Elem()) {
-						weakTypes[domainTypeString(ft)] = true
-					}
-				}
-			case *types.Slice:
-				weakTypes[domainTypeString(u.Elem())] = true
-			case *types.Map:
-				weakTypes[domainTypeString(u.Elem())] = true
-			case *types.Chan:
-				weakTypes[domainTypeString(u.Elem())] = true
-			}
-			if domainIsComposite(o.typ) {
-				for _, ft := range domainFieldTypes(o.typ) {
-					weakTypes[domainTypeString(ft)] = true
-				}
+		for _, cell := range e.cellsByObj[obj] {
+			if val, ok := st.cells[cell]; ok {
+				call.cells[cell] = val
 			}
 		}
-	}
-	if e.entryWeakIDs[fn][st.weakID] {
-		return entry.joinInto(e, call, false)
-	}
-	if e.entryWeakIDs[fn] == nil {
-		e.entryWeakIDs[fn] = make(map[int64]bool)
-	}
-	e.entryWeakIDs[fn][st.weakID] = true
-	for key, writers := range st.weakCells {
-		if e.rounds >= 3 && !summaryWeakZerologType(key.typeKey) {
-			continue
+		if prov, ok := st.prov[obj]; ok {
+			call.prov[obj] = prov
 		}
-		if !weakTypes[key.typeKey] && !summaryWeakZerologType(key.typeKey) {
-			continue
-		}
-		for writer, val := range writers {
-			call.domainWeakCellWrite(key, writer, val)
+		if st.concurrent[obj] {
+			call.concurrent[obj] = true
 		}
 	}
-	for typeKey, writers := range st.weakProv {
-		if e.rounds >= 3 && !summaryWeakZerologType(typeKey) {
-			continue
-		}
-		if !weakTypes[typeKey] && !summaryWeakZerologType(typeKey) {
-			continue
-		}
-		for writer, prov := range writers {
-			call.domainWeakProvWrite(typeKey, writer, prov)
-		}
+	// The global state joins every entry, as joinGlobalsIntoEntries
+	// joins it into the entries that already exist.
+	for cell, val := range e.globals.cells {
+		joined := val.clone()
+		joined.joinInto(e.domainInitialCellValue(cell))
+		call.cells[cell] = joined
 	}
-	return entry.joinInto(e, call, false)
-}
-
-// summaryWeakZerologType reports whether a weak key's type is a
-// zerolog type, whose weak writes every entry keeps.
-func summaryWeakZerologType(typeKey string) bool {
-	return strings.Contains(typeKey, "github.com/rs/zerolog.")
+	for obj, prov := range e.globals.prov {
+		call.prov[obj] = prov
+	}
+	// The weak layer crosses the call whole: a load in fn joins
+	// the weak writes of its aliases, whichever function wrote
+	// them. It is shared, not copied, and a layer already joined
+	// into this entry is not joined again.
+	if !e.entryWeakIDs[fn][st.weakID] {
+		if e.entryWeakIDs[fn] == nil {
+			e.entryWeakIDs[fn] = make(map[int64]bool)
+		}
+		e.entryWeakIDs[fn][st.weakID] = true
+		call.weakCells, call.weakProv = st.weakCells, st.weakProv
+		call.weakID, call.weakShared = st.weakID, true
+		st.weakShared = true
+	}
+	if entry.joinInto(e, call, false) {
+		e.entryVersions[fn]++
+		e.dirty = true
+		return true
+	}
+	return false
 }
 
 // summarySeedUnknown joins an unknown entry into fn: unknown parameters

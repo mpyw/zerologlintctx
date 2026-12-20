@@ -742,6 +742,82 @@ decisions above does not go into the prototype.
   bounds can also silence a report whose context provenance
   they join into an alias; the shadow measurement reads both.
 
+### Step 5 decisions
+
+Step 4 measured the price of the state bounds above, and it is
+not only performance. The shadow diff is not reproducible:
+repeated runs of the same commit give 187 and 333 `good` false
+positives, because which weak writers and keys survive their
+caps, which origins survive the object cap, and whether an entry
+state is copied at all (`rounds < 3`, a cell cap) all depend on
+map iteration order. A bound whose effect depends on iteration
+order is not a precision bound that can be measured, so step 5
+removes the order-dependent bounds and buys the state size back
+with two slicings that do not depend on order. The transfer
+rules themselves do not change; what changes is which values,
+cells and functions the state holds at all.
+
+- **Relevance.** A type is relevant when a value of it may carry
+  what the verdict reads: a zerolog Event, Logger or Context, a
+  context (its freshness), a func value (its summary writes), an
+  interface (it may hold any of those), or a composite, pointer,
+  slice, map or channel that may hold a relevant value. The
+  state holds no token, cell, weak write or provenance for an
+  irrelevant type; a basic value is kept only as a constant, for
+  branch and index folding, in its own cell and with no weak
+  write. This is closed under containment, so a relevant object
+  kept alive only through an irrelevant value cannot exist: the
+  container that holds it is relevant by construction, except
+  through `unsafe`, whose conversions retype to an unknown
+  origin as before. Havoc, weak writes and provenance writes
+  likewise reach only relevant objects, and provenance only
+  zerolog-typed ones.
+- **Demand.** Only functions reachable from a function with a
+  context in scope (the roots the checker reports from), plus
+  `init`, are analyzed. A declared function enters the analysis
+  when a reachable function calls it, takes its value, or a
+  literal of it escapes; its entry is the join of its calls and,
+  when it escapes, of an unknown caller. Seeding every declared
+  function unknown, as step 3 did, both costs the corpus (every
+  package with one context analyzes every function in it) and
+  pollutes the summaries reachable functions apply, with entries
+  no caller in the package gives. A terminator in a function no
+  root reaches is not reported by the current analyzer either,
+  so demand changes no verdict there; what it must not lose is a
+  callee a root reaches through a func value, an escaped literal
+  or a global, which the call, escape and global rules below
+  cover. Interface invokes stay unseen calls, as before.
+- **Globals.** The cells of global objects, and the provenance
+  of what they hold, join flow-insensitively into every entry
+  state, iterated with the summaries: a Logger stored in a
+  global by `init` or by another function is what a load in a
+  root reads, joined with the unknown value it may hold from
+  outside the package. Before step 5 no entry state held another
+  function's global writes at all.
+- **Materialized origins have a depth.** The unknown value a
+  load of an unknown or global cell materializes is an origin
+  one deeper than the cell's object; past a small depth, and for
+  the generic unknown object, it is the generic unknown object
+  of its type. Without this, `p = p.next` in a loop materializes
+  a new origin object per iteration of the transfer and the
+  state never stabilizes: the object cap was what stopped it,
+  in iteration order. With it, origins are bounded by sites,
+  parameters, calls and bounded-depth cells, and the object cap
+  is a guard that the corpus must show never fires, like the
+  round cap.
+- **Bounds that remain.** A value naming more than a cap of
+  objects collapses to the unknown token, keeping `nil`, and
+  the collapse is sticky: a collapsed value stays collapsed
+  under join, so the result does not depend on the order tokens
+  arrived. The weak writers and keys, the entry copy and cell
+  pruning of step 4 are gone: relevance and demand are what
+  bound the state, and a summary's exit weak layer holds only
+  the weak writes that function made, not the layer it inherited
+  from its entry. Iteration order is sorted wherever a strong
+  update, a first report or a queue order could otherwise reach
+  the verdict, so the shadow and corpus numbers are reproducible
+  run to run; that reproducibility is itself a gate measurement.
+
 ## Migration
 
 The current analyzer keeps shipping until the new one earns the

@@ -6,6 +6,9 @@ import (
 	"errors"
 	"go/ast"
 	"go/token"
+	"sort"
+
+	"golang.org/x/tools/go/ssa"
 
 	"golang.org/x/tools/go/analysis"
 	"golang.org/x/tools/go/analysis/passes/buildssa"
@@ -71,10 +74,20 @@ func run(pass *analysis.Pass) (any, error) {
 	if analyzerAbstractFlag {
 		checker := abstract.NewChecker()
 		ctxNames := chain.ContextNames(ssaInfo)
-		if len(ctxNames) > 0 {
-			checker.Analyze(ssaInfo)
+		if len(ctxNames) > 0 && abstract.PackageMayLog(ssaInfo) {
+			roots := make(map[*ssa.Function]bool, len(ctxNames))
+			for fn := range ctxNames {
+				roots[fn] = true
+			}
+			checker.Analyze(ssaInfo, roots)
 		}
-		for fn, ctxName := range ctxNames {
+		fns := make([]*ssa.Function, 0, len(ctxNames))
+		for fn := range ctxNames {
+			fns = append(fns, fn)
+		}
+		sort.Slice(fns, func(i, j int) bool { return fns[i].Pos() < fns[j].Pos() })
+		for _, fn := range fns {
+			ctxName := ctxNames[fn]
 			ignores, ok := ignoresByFile[unadjustedFilename(pass.Fset, fn.Pos())]
 			if !ok {
 				continue // Not in a checked file, or no position at all

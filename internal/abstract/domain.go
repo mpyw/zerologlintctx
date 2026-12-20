@@ -134,6 +134,11 @@ type domainValue struct {
 	constStr string
 	constInt int64
 	hasConst bool
+	// collapsed reports whether the token set named more objects
+	// than the cap and collapsed to the unknown token. It is
+	// sticky under join, so which objects arrived first does not
+	// reach the verdict.
+	collapsed bool
 	//
 	//declscope:private
 	bottom bool
@@ -166,10 +171,16 @@ func (v domainValue) hasToken(t int) bool {
 //
 //declscope:shared // transfer.go use it across the abstract interpretation
 func (v *domainValue) addToken(t int) {
+	if v.collapsed {
+		if t == domainTokenNil && !v.hasToken(t) {
+			v.tokens = []int{domainTokenNil, domainTokenUnknown}
+		}
+		return
+	}
 	if v.hasToken(t) {
 		return
 	}
-	if t >= 0 && len(v.tokens) >= 64 && !v.hasToken(domainTokenUnknown) {
+	if t >= 0 && len(v.tokens) >= 64 {
 		// A value naming more objects than the cap collapses
 		// to the unknown token, keeping nil: the state bound
 		// of docs/REDESIGN.md.
@@ -178,6 +189,7 @@ func (v *domainValue) addToken(t int) {
 			tokens = []int{domainTokenNil, domainTokenUnknown}
 		}
 		v.tokens = tokens
+		v.collapsed = true
 		return
 	}
 	tokens := make([]int, 0, len(v.tokens)+1)
@@ -225,6 +237,15 @@ func (v *domainValue) joinInto(o domainValue) bool {
 		return true
 	}
 	changed := false
+	if o.collapsed && !v.collapsed {
+		v.collapsed = true
+		tokens := []int{domainTokenUnknown}
+		if v.hasToken(domainTokenNil) || o.hasToken(domainTokenNil) {
+			tokens = []int{domainTokenNil, domainTokenUnknown}
+		}
+		v.tokens = tokens
+		changed = true
+	}
 	for _, t := range o.tokens {
 		if !v.hasToken(t) {
 			v.addToken(t)
@@ -277,7 +298,7 @@ func domainBottomValue() domainValue {
 //
 //declscope:shared // summary.go, transfer.go use it across the abstract interpretation
 func (v domainValue) equal(o domainValue) bool {
-	if v.bottom != o.bottom || v.fresh != o.fresh || v.hasConst != o.hasConst || v.constStr != o.constStr ||
+	if v.bottom != o.bottom || v.collapsed != o.collapsed || v.fresh != o.fresh || v.hasConst != o.hasConst || v.constStr != o.constStr ||
 		len(v.tokens) != len(o.tokens) || len(v.fields) != len(o.fields) {
 		return false
 	}
@@ -348,7 +369,14 @@ type domainObject struct {
 	// writes cover its aliases. An origin that summarizes many
 	// instances is not single, and a strong update on it needs
 	// the site conditions.
-	single      bool
+	single bool
+	// depth is how many materialized cells an unknown origin is
+	// from the parameter, global or call it started at. Past a
+	// small depth a materialized origin is the generic unknown
+	// object, so p = p.next in a loop does not make a new origin
+	// per iteration.
+	depth       int
+	generic     bool   // the generic unknown object of its type
 	addrBase    int    // for domainObjectAddr: the domainObject whose cell it addresses
 	addrPath    string // for domainObjectAddr: the cell path in addrBase
 	defaultProv domainProv
@@ -406,41 +434,6 @@ type domainWeakKey struct {
 	path    string
 }
 
-// domainWeakSummaryWriter is the writer the weak writes of one key
-// collapse into past domainWeakWriterCap writers. Its writes are
-// joined by every load, including the writer's own object: the cap
-// is a precision bound, stated in the step-4 decisions of
-// docs/REDESIGN.md.
-//
-//declscope:shared // transfer.go reads it across the abstract interpretation
-const domainWeakSummaryWriter = -3
-
-// domainWeakWriterCap is how many writers of one weak key, or of
-// one type's weak provenance writes, are kept apart.
-const domainWeakWriterCap = 4
-
-// domainWeakKeyCap is how many weak keys one state keeps apart.
-// Past it, a weak write collapses into the summary key of its
-// type, whose writes every load of that type joins: a precision
-// bound like domainWeakWriterCap, stated in the step-4 decisions
-// of docs/REDESIGN.md. Without it the weak layer of a package
-// with many struct types grows past memory on the corpus.
-const domainWeakKeyCap = 128
-
-// domainWeakZerologType reports whether a weak key's type is a
-// zerolog type, whose writers are kept apart past the cap: a
-// summary writer joining context provenance into every alias is
-// a miss, not a false positive.
-func domainWeakZerologType(typeKey string) bool {
-	return strings.Contains(typeKey, "github.com/rs/zerolog.")
-}
-
-// domainWeakSummaryPath is the path of the summary weak key of a
-// type.
-//
-//declscope:shared // transfer.go reads it across the abstract interpretation
-const domainWeakSummaryPath = "*weak*"
-
 // domainState is the abstract state at a program point.
 //
 //declscope:shared // check.go, fixpoint.go, summary.go, transfer.go use it across the abstract interpretation
@@ -497,24 +490,7 @@ func (s *domainState) domainWeakCopy() {
 //
 //declscope:shared // summary.go, transfer.go use it across the abstract interpretation
 func (s *domainState) domainWeakCellWrite(key domainWeakKey, writer int, val domainValue) bool {
-	if len(val.fields) > 8 {
-		// A wide composite weak value collapses to unknown:
-		// joining its fields into every alias load is the
-		// other half of the weak layer's growth.
-		val = domainTokenValue(domainTokenUnknown)
-	}
-	if _, ok := s.weakCells[key]; !ok && len(s.weakCells) >= domainWeakKeyCap {
-		key = domainWeakKey{typeKey: key.typeKey, path: domainWeakSummaryPath}
-	}
 	writers := s.weakCells[key]
-	writerCap := domainWeakWriterCap
-	if domainWeakZerologType(key.typeKey) {
-		writerCap = 64
-	}
-	if _, ok := writers[writer]; !ok && writer != domainWeakSummaryWriter &&
-		len(writers) >= writerCap {
-		writer = domainWeakSummaryWriter
-	}
 	if cur, ok := writers[writer]; ok {
 		joined := cur
 		if !joined.joinInto(val) {
@@ -546,17 +522,8 @@ func (s *domainState) domainWeakProvWrite(typeKey string, writer int, prov domai
 	if prov == 0 {
 		return false
 	}
-	writers := s.weakProv[typeKey]
-	writerCap := domainWeakWriterCap
-	if domainWeakZerologType(typeKey) {
-		writerCap = 64
-	}
-	if _, ok := writers[writer]; !ok && writer != domainWeakSummaryWriter &&
-		len(writers) >= writerCap {
-		writer = domainWeakSummaryWriter
-	}
-	if writers[writer]|prov == writers[writer] && writers != nil {
-		if _, ok := writers[writer]; ok {
+	if writers := s.weakProv[typeKey]; writers != nil {
+		if _, ok := writers[writer]; ok && writers[writer]|prov == writers[writer] {
 			return false
 		}
 	}
@@ -564,7 +531,7 @@ func (s *domainState) domainWeakProvWrite(typeKey string, writer int, prov domai
 	if s.weakProv == nil {
 		s.weakProv = make(map[string]map[int]domainProv)
 	}
-	writers = s.weakProv[typeKey]
+	writers := s.weakProv[typeKey]
 	if writers == nil {
 		writers = make(map[int]domainProv)
 		s.weakProv[typeKey] = writers
@@ -725,6 +692,13 @@ func (s *domainState) joinInto(e *fixpointEngine, o *domainState, pathJoin bool)
 	if s.weakID != 0 && s.weakID == o.weakID {
 		return changed
 	}
+	if len(s.weakCells) == 0 && len(s.weakProv) == 0 &&
+		(len(o.weakCells) > 0 || len(o.weakProv) > 0) {
+		s.weakCells, s.weakProv = o.weakCells, o.weakProv
+		s.weakID, s.weakShared = o.weakID, true
+		o.weakShared = true
+		return true
+	}
 	for key, writers := range o.weakCells {
 		for writer, val := range writers {
 			if s.domainWeakCellWrite(key, writer, val) {
@@ -771,7 +745,7 @@ func (e *fixpointEngine) domainProvOf(s *domainState, obj int) domainProv {
 		if writer == obj {
 			continue
 		}
-		if writer != domainWeakSummaryWriter && !e.objects[writer].domainMayAliasClass() &&
+		if !e.objects[writer].domainMayAliasClass() &&
 			!e.objects[obj].domainMayAliasClass() {
 			continue
 		}
@@ -806,8 +780,7 @@ func (e *fixpointEngine) domainInitialCellValue(cell domainCell) domainValue {
 		return domainBottomValue()
 	}
 	if obj.unknown || obj.global {
-		return e.domainUnknownOriginValue(typ,
-			fmt.Sprintf("cell:%d:%s", cell.obj, cell.path), false, nil)
+		return e.domainMaterializedValue(typ, cell)
 	}
 	return domainBottomValue()
 }
@@ -821,6 +794,114 @@ func (e *fixpointEngine) domainInitialProv(obj int) domainProv {
 		return object.defaultProv
 	}
 	return 0
+}
+
+// domainRelevantType reports whether a value of type t may carry
+// what the verdict reads: a zerolog value, a context, a func value
+// whose summary writes, an interface that may hold any of those,
+// or a composite or container that may hold a relevant value.
+// The state holds no token, cell, weak write or provenance for an
+// irrelevant type (the relevance slicing of docs/REDESIGN.md,
+// step 5); a basic value is kept only as a constant.
+//
+//declscope:shared // fixpoint.go, summary.go, transfer.go use it across the abstract interpretation
+func (e *fixpointEngine) domainRelevantType(t types.Type) bool {
+	if t == nil {
+		return false
+	}
+	if v, ok := e.relevantTypes[t]; ok {
+		return v
+	}
+	v, tainted := e.domainRelevantTypeIn(t, make(map[types.Type]bool))
+	if !tainted {
+		if e.relevantTypes == nil {
+			e.relevantTypes = make(map[types.Type]bool)
+		}
+		e.relevantTypes[t] = v
+	}
+	return v
+}
+
+// domainRelevantTypeIn is domainRelevantType under the types
+// already being decided in active: a cycle through a recursive
+// type contributes nothing by itself, and a result that depended
+// on that is tainted and not cached, since the ancestor may yet
+// turn out relevant through another field.
+func (e *fixpointEngine) domainRelevantTypeIn(t types.Type, active map[types.Type]bool) (bool, bool) {
+	if zerologapi.TypeOf(t) != zerologapi.TypeNone || zerologapi.IsContextType(t) {
+		return true, false
+	}
+	if v, ok := e.relevantTypes[t]; ok {
+		return v, false
+	}
+	if active[t] {
+		return false, true
+	}
+	active[t] = true
+	defer delete(active, t)
+	anyOf := func(ts []types.Type) (bool, bool) {
+		tainted := false
+		for _, ft := range ts {
+			v, tt := e.domainRelevantTypeIn(ft, active)
+			tainted = tainted || tt
+			if v {
+				return true, tainted
+			}
+		}
+		return false, tainted
+	}
+	switch u := t.Underlying().(type) {
+	case *types.Basic:
+		return u.Kind() == types.UnsafePointer, false
+	case *types.Pointer:
+		return e.domainRelevantTypeIn(u.Elem(), active)
+	case *types.Slice:
+		return e.domainRelevantTypeIn(u.Elem(), active)
+	case *types.Map:
+		return e.domainRelevantTypeIn(u.Elem(), active)
+	case *types.Chan:
+		return e.domainRelevantTypeIn(u.Elem(), active)
+	case *types.Array:
+		return e.domainRelevantTypeIn(u.Elem(), active)
+	case *types.Interface, *types.Signature:
+		// An interface may hold a zerolog value or a func
+		// literal; a func value's summary may write what it
+		// captured, whatever its signature says.
+		return true, false
+	case *types.Struct:
+		fields := make([]types.Type, u.NumFields())
+		for i := range fields {
+			fields[i] = u.Field(i).Type()
+		}
+		return anyOf(fields)
+	case *types.Tuple:
+		fields := make([]types.Type, u.Len())
+		for i := range fields {
+			fields[i] = u.At(i).Type()
+		}
+		return anyOf(fields)
+	}
+	return false, false
+}
+
+// domainBasicType reports whether t is a basic type whose value
+// the state keeps as a constant, for branch and index folding.
+//
+//declscope:shared // transfer.go uses it across the abstract interpretation
+func domainBasicType(t types.Type) bool {
+	if t == nil {
+		return false
+	}
+	basic, ok := t.Underlying().(*types.Basic)
+	return ok && basic.Kind() != types.UnsafePointer
+}
+
+// domainKeepType reports whether the state holds a value of type
+// t at all: a relevant type, or a basic type as a constant.
+//
+//declscope:shared // summary.go, transfer.go use it across the abstract interpretation
+func (e *fixpointEngine) domainKeepType(t types.Type) bool {
+	return domainBasicType(t) || e.domainRelevantType(t)
 }
 
 // domainTypeString names a type with package paths, for unknown objects.
@@ -904,24 +985,36 @@ func (e *fixpointEngine) domainUnknownValue(t types.Type) domainValue {
 //
 //declscope:shared // summary.go, transfer.go use it across the abstract interpretation
 func (e *fixpointEngine) domainUnknownOriginValue(t types.Type, origin string, single bool, fn *ssa.Function) domainValue {
+	return e.domainUnknownOriginDepth(t, origin, single, fn, 0)
+}
+
+// domainUnknownOriginDepth is domainUnknownOriginValue for an
+// origin depth materialized cells from its root.
+func (e *fixpointEngine) domainUnknownOriginDepth(t types.Type, origin string, single bool, fn *ssa.Function, depth int) domainValue {
 	if t == nil {
 		return domainTokenValue(domainTokenUnknown)
 	}
 	if domainIsComposite(t) {
 		v := domainValue{fields: make(map[int]*domainValue)}
 		for i, ft := range domainFieldTypes(t) {
+			if !e.domainKeepType(ft) {
+				continue
+			}
 			fieldOrigin := ""
 			if origin != "" {
 				fieldOrigin = origin + "/" + strconv.Itoa(i)
 			}
-			f := e.domainUnknownOriginValue(ft, fieldOrigin, single, fn)
+			f := e.domainUnknownOriginDepth(ft, fieldOrigin, single, fn, depth)
 			v.fields[i] = &f
 		}
 		return v
 	}
+	if !e.domainRelevantType(t) {
+		return domainValue{}
+	}
 	switch t.Underlying().(type) {
 	case *types.Pointer, *types.Interface, *types.Slice, *types.Map, *types.Chan:
-		v := domainTokenValue(e.originObj(origin, t, single, fn))
+		v := domainTokenValue(e.originObj(origin, t, single, fn, depth))
 		if zerologapi.IsContextType(t) {
 			v.fresh = domainOtherOnly
 		}
@@ -930,9 +1023,26 @@ func (e *fixpointEngine) domainUnknownOriginValue(t types.Type, origin string, s
 		return domainTokenValue(domainTokenUnknown)
 	}
 	if zerologapi.TypeOf(t) != zerologapi.TypeNone {
-		return domainTokenValue(e.originObj(origin, t, single, fn))
+		return domainTokenValue(e.originObj(origin, t, single, fn, depth))
 	}
 	return domainValue{}
+}
+
+// domainMaterializedValue is the unknown value a load of cell
+// first materializes, for an unknown or global object: the origin
+// of that cell, one deeper than its object. Past the depth bound,
+// and for the generic unknown object, it is the generic unknown
+// object of the type, so a recursive type does not make a new
+// origin per load in a loop.
+//
+//declscope:shared // transfer.go uses it across the abstract interpretation
+func (e *fixpointEngine) domainMaterializedValue(t types.Type, cell domainCell) domainValue {
+	obj := e.objects[cell.obj]
+	if obj.depth >= 2 || obj.generic {
+		return e.domainUnknownValue(t)
+	}
+	return e.domainUnknownOriginDepth(t,
+		fmt.Sprintf("cell:%d:%s", cell.obj, cell.path), false, nil, obj.depth+1)
 }
 
 // domainZeroValue is the zero value of type t. A zerolog value in it holds
@@ -959,6 +1069,9 @@ func (e *fixpointEngine) domainZeroValue(t types.Type, site int) domainValue {
 	if domainIsComposite(t) {
 		v := domainValue{fields: make(map[int]*domainValue)}
 		for i, ft := range domainFieldTypes(t) {
+			if !e.domainKeepType(ft) {
+				continue
+			}
 			fsite := -1
 			if site >= 0 {
 				fsite = e.addrObj(site, strconv.Itoa(i), ft)
@@ -967,6 +1080,9 @@ func (e *fixpointEngine) domainZeroValue(t types.Type, site int) domainValue {
 			v.fields[i] = &f
 		}
 		return v
+	}
+	if !e.domainRelevantType(t) {
+		return domainValue{}
 	}
 	switch t.Underlying().(type) {
 	case *types.Pointer, *types.Interface, *types.Signature,

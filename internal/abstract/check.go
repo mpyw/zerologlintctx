@@ -6,8 +6,10 @@ import (
 	"go/token"
 	"go/types"
 	"os"
+	"sort"
 	"strconv"
 	"strings"
+	"time"
 
 	"golang.org/x/tools/go/analysis/passes/buildssa"
 	"golang.org/x/tools/go/ssa"
@@ -53,9 +55,90 @@ func NewChecker() *Checker {
 	return c
 }
 
-// Analyze runs the analysis over the package of info.
-func (c *Checker) Analyze(info *buildssa.SSA) {
-	c.engine.analyze(info)
+// PackageMayLog reports whether any function of the package may
+// run a zerolog terminator or direct log call, directly, through
+// an interface invoke, or through a func value: a package that
+// cannot is not analyzed at all, however many contexts it has in
+// scope. A synthetic wrapper is read through to the method it
+// wraps.
+func PackageMayLog(info *buildssa.SSA) bool {
+	seen := make(map[*ssa.Function]bool)
+	var scan func(fn *ssa.Function) bool
+	scan = func(fn *ssa.Function) bool {
+		if fn == nil || seen[fn] {
+			return false
+		}
+		seen[fn] = true
+		for _, anon := range fn.AnonFuncs {
+			if scan(anon) {
+				return true
+			}
+		}
+		for _, block := range fn.Blocks {
+			for _, instr := range block.Instrs {
+				if closure, isClosure := instr.(*ssa.MakeClosure); isClosure {
+					if fn, isFn := closure.Fn.(*ssa.Function); isFn && fn.Synthetic != "" && scan(fn) {
+						return true
+					}
+				}
+				call, isCall := instr.(ssa.CallInstruction)
+				if !isCall {
+					continue
+				}
+				cc := call.Common()
+				if cc.IsInvoke() {
+					return true
+				}
+				callee := cc.StaticCallee()
+				if callee == nil {
+					// A call through a value logs only
+					// where the literal it runs is: in
+					// this package, scanned as an anon
+					// function, or in another, where
+					// its terminator is not reported
+					// here.
+					continue
+				}
+				if tf, isFunc := callee.Object().(*types.Func); isFunc {
+					if zerologapi.Classify(tf).Kind != zerologapi.KindOther ||
+						transferIsZerologFunc(tf) {
+						return true
+					}
+				}
+				if callee.Synthetic != "" && scan(callee) {
+					return true
+				}
+			}
+		}
+		return false
+	}
+	for _, fn := range info.SrcFuncs {
+		if scan(fn) {
+			return true
+		}
+	}
+	if info.Pkg != nil {
+		return scan(info.Pkg.Func("init"))
+	}
+	return false
+}
+
+// Analyze runs the analysis over the package of info, from roots:
+// the functions with a context in scope, which CheckFunction
+// reports from. Only functions reachable from a root, plus init,
+// are analyzed.
+func (c *Checker) Analyze(info *buildssa.SSA, roots map[*ssa.Function]bool) {
+	start := time.Now()
+	c.engine.analyze(info, roots)
+	if os.Getenv("ZLC_ABSTRACT_DEBUG") != "" {
+		pkg := ""
+		if info.Pkg != nil && info.Pkg.Pkg != nil {
+			pkg = info.Pkg.Pkg.Path()
+		}
+		fmt.Fprintf(os.Stderr, "abstract %s funcs=%d objects=%d rounds=%d capped=%v %s\n",
+			pkg, len(c.engine.funcList), len(c.engine.objects),
+			c.engine.rounds, c.engine.capped, time.Since(start).Round(time.Millisecond))
+	}
 }
 
 // CheckFunction passes each checkFinding in fn, a function that has
@@ -78,7 +161,17 @@ func (c *Checker) CheckFunction(fn *ssa.Function, ctxName string, report func(po
 			}
 		}
 	}
+	callees := make([]*ssa.Function, 0, len(reachable))
 	for callee := range reachable {
+		callees = append(callees, callee)
+	}
+	sort.Slice(callees, func(i, j int) bool {
+		if callees[i].Pos() != callees[j].Pos() {
+			return callees[i].Pos() < callees[j].Pos()
+		}
+		return callees[i].String() < callees[j].String()
+	})
+	for _, callee := range callees {
 		if callee != fn && checkHasContextValue(callee) {
 			// It is checked in its own scope, under its own
 			// context name.
@@ -94,7 +187,12 @@ func (c *Checker) CheckFunction(fn *ssa.Function, ctxName string, report func(po
 			}
 			findings[instr] = f
 		}
+		ordered := make([]checkFinding, 0, len(findings))
 		for _, f := range findings {
+			ordered = append(ordered, f)
+		}
+		sort.Slice(ordered, func(i, j int) bool { return ordered[i].pos < ordered[j].pos })
+		for _, f := range ordered {
 			// A capped fixpoint has not reached the least
 			// fixpoint: its state is below it, so a silent
 			// verdict there can be a miss. Report every
