@@ -1,6 +1,7 @@
 package abstract
 
 import (
+	"fmt"
 	"go/token"
 	"go/types"
 
@@ -89,12 +90,22 @@ func summaryCloneValues(vs []domainValue) []domainValue {
 }
 
 // applySummary applies the summary of fn at a call in state st: its
-// may-writes join into st, its must-writes replace, and its return
-// value is the result. The entry state of fn has already been
-// joined with st by the caller (see summaryJoinEntry).
+// may-writes join into st, its must-writes replace where the cell
+// or object is exact in the caller, and its return value is the
+// result. The weak writes of the exit state join by writer, as a
+// write of the caller would: joining a summary's may-writes
+// without their may-alias cells would leave a load of an alias
+// silent on a write it may have taken. A must-write of a cell
+// that may alias the argument but is not exact here — another
+// instance of a returned holder is live — only joins, however
+// exact its path is. exclude names the call's argument values,
+// whose references are the instance the summary wrote. The entry
+// state of fn has already been joined with st by the caller (see
+// summaryJoinEntry).
 //
 //declscope:shared // transfer.go use it across the abstract interpretation
-func (e *fixpointEngine) applySummary(st *domainState, fn *ssa.Function) domainValue {
+func (ctx *fixpointContext) applySummary(st *domainState, fn *ssa.Function, exclude []ssa.Value) domainValue {
+	e := ctx.e
 	sum := e.summaries[fn]
 	if sum == nil || sum.exit == nil || sum.exit.bottom {
 		// No return seen yet: the result is bottom, so the
@@ -110,15 +121,28 @@ func (e *fixpointEngine) applySummary(st *domainState, fn *ssa.Function) domainV
 		}
 	}
 	for cell := range sum.mustCells {
-		if val, ok := sum.exit.cells[cell]; ok {
-			st.cells[cell] = val.clone()
+		if val, ok := sum.exit.cells[cell]; ok &&
+			ctx.transferExactCell(st, cell, exclude...) {
+			st.cells[cell] = val
 		}
 	}
 	for obj := range sum.mayProv {
-		st.prov[obj] = e.domainProvOf(st, obj) | e.domainProvOf(sum.exit, obj)
+		st.prov[obj] = e.domainOwnProvOf(st, obj) | e.domainOwnProvOf(sum.exit, obj)
 	}
 	for obj := range sum.mustProv {
-		st.prov[obj] = e.domainProvOf(sum.exit, obj)
+		if ctx.transferExactObject(st, obj, exclude...) {
+			st.prov[obj] = e.domainOwnProvOf(sum.exit, obj)
+		}
+	}
+	for key, writers := range sum.exit.weakCells {
+		for writer, val := range writers {
+			st.domainWeakCellWrite(key, writer, val)
+		}
+	}
+	for typeKey, writers := range sum.exit.weakProv {
+		for writer, prov := range writers {
+			st.domainWeakProvWrite(typeKey, writer, prov)
+		}
 	}
 	for obj := range sum.exit.concurrent {
 		st.concurrent[obj] = true
@@ -134,18 +158,23 @@ func (e *fixpointEngine) applySummary(st *domainState, fn *ssa.Function) domainV
 //declscope:shared // transfer.go use it across the abstract interpretation
 func (e *fixpointEngine) summaryJoinCell(st *domainState, cell domainCell, val domainValue) {
 	if cur, ok := st.cells[cell]; ok {
-		joined := cur.clone()
+		joined := cur
 		joined.joinInto(val)
 		st.cells[cell] = joined
 	} else {
-		st.cells[cell] = val.clone()
+		st.cells[cell] = val
 	}
 }
 
 // summaryJoinEntry joins a call of fn into its entry state: the arguments
-// and bindings as its parameters and free variables, and the cells,
-// provenances and concurrent objects of st. It reports whether the
-// entry state grew.
+// and bindings as its parameters and free variables, and what fn
+// can reach of st — the cells, provenances and concurrent objects
+// reachable from the arguments, the bindings and globals, and the
+// weak writes, which a load in fn joins whether or not the writer
+// is reachable. A cell of a caller-local object the arguments do
+// not reach is not copied in: fn cannot name it, and copying it
+// is what made entry states grow package-wide on the corpus. It
+// reports whether the entry state grew.
 //
 //declscope:shared // transfer.go use it across the abstract interpretation
 func (e *fixpointEngine) summaryJoinEntry(fn *ssa.Function, st *domainState, args, bindings []domainValue) bool {
@@ -157,29 +186,52 @@ func (e *fixpointEngine) summaryJoinEntry(fn *ssa.Function, st *domainState, arg
 	call := domainNewState()
 	for i, param := range fn.Params {
 		if i < len(args) {
-			call.vals[param] = args[i].clone()
+			call.vals[param] = args[i]
 		} else {
-			call.vals[param] = e.domainUnknownValue(param.Type())
+			call.vals[param] = e.domainUnknownOriginValue(param.Type(), fmt.Sprintf("param:%p", param), true, fn)
 		}
 	}
 	for i, free := range fn.FreeVars {
 		if i < len(bindings) {
-			call.vals[free] = bindings[i].clone()
+			call.vals[free] = bindings[i]
 		} else {
-			call.vals[free] = e.domainUnknownValue(free.Type())
+			call.vals[free] = e.domainUnknownOriginValue(free.Type(), fmt.Sprintf("param:%p", free), true, fn)
 		}
 	}
+	roots := make([]domainValue, 0, len(args)+len(bindings))
+	roots = append(roots, args...)
+	roots = append(roots, bindings...)
+	reachable := e.transferReachableObjects(st, roots, false, nil)
 	for cell, val := range st.cells {
-		call.cells[cell] = val.clone()
+		if reachable[cell.obj] {
+			call.cells[cell] = val
+		}
 	}
 	for obj, p := range st.prov {
-		call.prov[obj] = p
+		if reachable[obj] {
+			call.prov[obj] = p
+		}
 	}
 	for obj := range st.concurrent {
-		call.concurrent[obj] = true
+		if reachable[obj] {
+			call.concurrent[obj] = true
+		}
 	}
-	changed := entry.joinInto(call)
-	return changed
+	for key, writers := range st.weakCells {
+		copied := make(map[int]domainValue, len(writers))
+		for writer, val := range writers {
+			copied[writer] = val
+		}
+		call.weakCells[key] = copied
+	}
+	for typeKey, writers := range st.weakProv {
+		copied := make(map[int]domainProv, len(writers))
+		for writer, prov := range writers {
+			copied[writer] = prov
+		}
+		call.weakProv[typeKey] = copied
+	}
+	return entry.joinInto(e, call, false)
 }
 
 // summarySeedUnknown joins an unknown entry into fn: unknown parameters
@@ -190,7 +242,7 @@ func (e *fixpointEngine) summaryJoinEntry(fn *ssa.Function, st *domainState, arg
 func (e *fixpointEngine) summarySeedUnknown(fn *ssa.Function, st *domainState) bool {
 	args := make([]domainValue, len(fn.Params))
 	for i, param := range fn.Params {
-		args[i] = e.domainUnknownValue(param.Type())
+		args[i] = e.domainUnknownOriginValue(param.Type(), fmt.Sprintf("param:%p", param), true, fn)
 	}
 	bindings := make([]domainValue, len(fn.FreeVars))
 	for i, free := range fn.FreeVars {
@@ -200,7 +252,7 @@ func (e *fixpointEngine) summarySeedUnknown(fn *ssa.Function, st *domainState) b
 		if val, ok := st.vals[free]; ok {
 			bindings[i] = val.clone()
 		} else {
-			bindings[i] = e.domainUnknownValue(free.Type())
+			bindings[i] = e.domainUnknownOriginValue(free.Type(), fmt.Sprintf("param:%p", free), true, fn)
 		}
 	}
 	return e.summaryJoinEntry(fn, st, args, bindings)
@@ -222,7 +274,7 @@ func summaryResultType(fn *ssa.Function) types.Type {
 // summaryEqual reports whether two summaries are the same.
 //
 //declscope:shared // fixpoint.go use it across the abstract interpretation
-func summaryEqual(a, b *functionSummary) bool {
+func summaryEqual(e *fixpointEngine, a, b *functionSummary) bool {
 	if a == nil || b == nil {
 		return a == b
 	}
@@ -254,5 +306,5 @@ func summaryEqual(a, b *functionSummary) bool {
 	if a.exit.bottom || b.exit.bottom {
 		return a.exit.bottom == b.exit.bottom
 	}
-	return a.exit.equal(b.exit)
+	return a.exit.equal(e, b.exit)
 }

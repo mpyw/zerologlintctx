@@ -120,11 +120,14 @@ const (
 
 // domainValue is an abstract value: a set of tokens, the freshness of a
 // context value, the fields of a struct, array or tuple value, and a
-// constant when every run gives the same one.
+// constant when every run gives the same one. The token set is a
+// sorted slice, shared between copies: a join that grows it makes a
+// new slice, and a join that grows a field copies the field map, so
+// a value can be copied by copying the struct.
 //
 //declscope:shared // check.go, fixpoint.go, summary.go, transfer.go use it across the abstract interpretation
 type domainValue struct {
-	tokens   map[int]bool
+	tokens   []int
 	fresh    uint8
 	fields   map[int]*domainValue
 	constStr string
@@ -135,62 +138,120 @@ type domainValue struct {
 	bottom bool
 }
 
-// clone returns a deep copy of v.
+// clone returns a copy of v. The token slice and the field map are
+// shared; joinInto copies either before it grows it.
 //
 //declscope:shared // fixpoint.go, summary.go, transfer.go use it across the abstract interpretation
 func (v domainValue) clone() domainValue {
-	out := domainValue{bottom: v.bottom, fresh: v.fresh, constStr: v.constStr, constInt: v.constInt, hasConst: v.hasConst}
-	if v.tokens != nil {
-		out.tokens = make(map[int]bool, len(v.tokens))
-		for t := range v.tokens {
-			out.tokens[t] = true
-		}
-	}
-	if v.fields != nil {
-		out.fields = make(map[int]*domainValue, len(v.fields))
-		for i, f := range v.fields {
-			c := f.clone()
-			out.fields[i] = &c
-		}
-	}
-	return out
+	return v
 }
 
-// joinInto joins o into v, in place. v must be a clone the caller
-// owns, or a value no other state shares.
+// hasToken reports whether v may hold token t.
+//
+//declscope:shared // transfer.go use it across the abstract interpretation
+func (v domainValue) hasToken(t int) bool {
+	for _, token := range v.tokens {
+		if token == t {
+			return true
+		}
+		if token > t {
+			return false
+		}
+	}
+	return false
+}
+
+// addToken adds token t to v, in place on a copy the caller owns.
+//
+//declscope:shared // transfer.go use it across the abstract interpretation
+func (v *domainValue) addToken(t int) {
+	if v.hasToken(t) {
+		return
+	}
+	tokens := make([]int, 0, len(v.tokens)+1)
+	inserted := false
+	for _, token := range v.tokens {
+		if !inserted && t < token {
+			tokens = append(tokens, t)
+			inserted = true
+		}
+		tokens = append(tokens, token)
+	}
+	if !inserted {
+		tokens = append(tokens, t)
+	}
+	v.tokens = tokens
+}
+
+// withoutToken is v with token t removed.
+//
+//declscope:shared // transfer.go use it across the abstract interpretation
+func (v domainValue) withoutToken(t int) domainValue {
+	if !v.hasToken(t) {
+		return v
+	}
+	tokens := make([]int, 0, len(v.tokens)-1)
+	for _, token := range v.tokens {
+		if token != t {
+			tokens = append(tokens, token)
+		}
+	}
+	v.tokens = tokens
+	return v
+}
+
+// joinInto joins o into v, in place on a copy the caller owns, and
+// reports whether v changed.
 //
 //declscope:shared // fixpoint.go, summary.go, transfer.go use it across the abstract interpretation
-func (v *domainValue) joinInto(o domainValue) {
+func (v *domainValue) joinInto(o domainValue) bool {
 	if o.bottom {
-		return
+		return false
 	}
 	if v.bottom {
-		*v = o.clone()
-		return
+		*v = o
+		return true
 	}
-	if len(o.tokens) > 0 {
-		if v.tokens == nil {
-			v.tokens = make(map[int]bool, len(o.tokens))
-		}
-		for t := range o.tokens {
-			v.tokens[t] = true
+	changed := false
+	for _, t := range o.tokens {
+		if !v.hasToken(t) {
+			v.addToken(t)
+			changed = true
 		}
 	}
-	v.fresh |= o.fresh
+	if v.fresh|o.fresh != v.fresh {
+		v.fresh |= o.fresh
+		changed = true
+	}
 	for i, f := range o.fields {
-		if v.fields == nil {
-			v.fields = make(map[int]*domainValue)
+		cur, ok := v.fields[i]
+		if !ok {
+			fields := make(map[int]*domainValue, len(v.fields)+1)
+			for j, g := range v.fields {
+				fields[j] = g
+			}
+			c := *f
+			fields[i] = &c
+			v.fields = fields
+			changed = true
+			continue
 		}
-		if cur, ok := v.fields[i]; ok {
-			cur.joinInto(*f)
-		} else {
-			c := f.clone()
-			v.fields[i] = &c
+		joined := *cur
+		if joined.joinInto(*f) {
+			fields := make(map[int]*domainValue, len(v.fields))
+			for j, g := range v.fields {
+				fields[j] = g
+			}
+			fields[i] = &joined
+			v.fields = fields
+			changed = true
 		}
 	}
 	if v.hasConst && (!o.hasConst || o.constStr != v.constStr) {
 		v.hasConst, v.constStr, v.constInt = false, "", 0
+		changed = true
 	}
+	return changed
 }
 
 // domainBottomValue is the value no run gives: the identity of join.
@@ -208,8 +269,8 @@ func (v domainValue) equal(o domainValue) bool {
 		len(v.tokens) != len(o.tokens) || len(v.fields) != len(o.fields) {
 		return false
 	}
-	for t := range v.tokens {
-		if !o.tokens[t] {
+	for i, t := range v.tokens {
+		if o.tokens[i] != t {
 			return false
 		}
 	}
@@ -226,7 +287,7 @@ func (v domainValue) equal(o domainValue) bool {
 //
 //declscope:shared // transfer.go use it across the abstract interpretation
 func domainTokenValue(t int) domainValue {
-	return domainValue{tokens: map[int]bool{t: true}}
+	return domainValue{tokens: []int{t}}
 }
 
 // domainObjectKind is what an abstract object stands for.
@@ -246,20 +307,48 @@ const (
 )
 
 // domainObject is an abstract object: the concrete objects one allocation
-// site makes, one unknown object of a type, a global, or the address
-// of a cell.
+// site makes, the unknown object of one origin, a global, or the
+// address of a cell. Two different objects of one type may alias
+// when at least one of them is unknown, a global counting as
+// unknown; two sites never do. A write to one weak-writes the
+// cells and provenance of the others it may alias, kept by writer
+// in the state (domainWeakKey), and a load or a provenance read
+// joins them.
 //
-//declscope:shared // check.go, fixpoint.go, transfer.go use it across the abstract interpretation
+//declscope:shared // check.go, fixpoint.go, summary.go, transfer.go use it across the abstract interpretation
 type domainObject struct {
-	kind        domainObjectKind
-	typ         types.Type
-	fn          *ssa.Function // for domainObjectFunc
-	loop        bool          // its site is in a loop, or it summarizes many cells
-	unknown     bool          // one unknown object of its type
-	global      bool
+	kind domainObjectKind
+	typ  types.Type
+	// typeKey names typ with package paths, for may-alias and the
+	// weak writes kept by type.
+	typeKey string
+	fn      *ssa.Function // for domainObjectFunc
+	// siteFn is the function its site or origin is in, or nil for a
+	// global and the generic unknown object of a type. A site of
+	// another function summarizes the instances other calls made.
+	siteFn  *ssa.Function
+	loop    bool // its site is in a loop, or it summarizes many cells
+	unknown bool // the unknown object of one origin
+	global  bool
+	// single reports whether an unknown object is one concrete
+	// instance for the whole run, as a parameter is: a store
+	// through it overwrites that instance's cell, and the weak
+	// writes cover its aliases. An origin that summarizes many
+	// instances is not single, and a strong update on it needs
+	// the site conditions.
+	single      bool
 	addrBase    int    // for domainObjectAddr: the domainObject whose cell it addresses
 	addrPath    string // for domainObjectAddr: the cell path in addrBase
 	defaultProv domainProv
+}
+
+// domainMayAliasClass reports whether o is of unknown class for
+// may-alias: an unknown object, or a global a parameter may point
+// at.
+//
+//declscope:shared // summary.go, transfer.go use it across the abstract interpretation
+func (o domainObject) domainMayAliasClass() bool {
+	return o.unknown || o.global
 }
 
 // domainCell is a place that holds an abstract value: a field or element
@@ -292,6 +381,32 @@ func domainFieldPath(path string, sel string) string {
 	return path + "." + sel
 }
 
+// domainWeakKey names the cells a weak write reaches: the same path
+// in every object of one type. The writes are kept by writer
+// object, so a load joins every writer but its own object, and a
+// known-site writer only when the cell read is an unknown object's:
+// that is the may-alias fan-out with the unmaterialized alias cells
+// left unmaterialized, and nothing dropped.
+//
+//declscope:shared // summary.go, transfer.go use it across the abstract interpretation
+type domainWeakKey struct {
+	typeKey string
+	path    string
+}
+
+// domainWeakSummaryWriter is the writer the weak writes of one key
+// collapse into past domainWeakWriterCap writers. Its writes are
+// joined by every load, including the writer's own object: the cap
+// is a precision bound, stated in the step-4 decisions of
+// docs/REDESIGN.md.
+//
+//declscope:shared // transfer.go reads it across the abstract interpretation
+const domainWeakSummaryWriter = -3
+
+// domainWeakWriterCap is how many writers of one weak key, or of
+// one type's weak provenance writes, are kept apart.
+const domainWeakWriterCap = 16
+
 // domainState is the abstract state at a program point.
 //
 //declscope:shared // check.go, fixpoint.go, summary.go, transfer.go use it across the abstract interpretation
@@ -302,6 +417,68 @@ type domainState struct {
 	prov       map[int]domainProv
 	concurrent map[int]bool // objects a goroutine or escaping closure may write
 	deferred   map[ssa.Instruction]*deferredSummaryAction
+	// weakCells is the weak writes to cells, by key and writer.
+	weakCells map[domainWeakKey]map[int]domainValue
+	// weakProv is the weak provenance writes, by object type and
+	// writer.
+	weakProv map[string]map[int]domainProv
+}
+
+// domainWeakCellWrite weak-writes val into the cells key names, by
+// writer, and reports whether the state changed.
+//
+//declscope:shared // summary.go, transfer.go use it across the abstract interpretation
+func (s *domainState) domainWeakCellWrite(key domainWeakKey, writer int, val domainValue) bool {
+	if s.weakCells == nil {
+		s.weakCells = make(map[domainWeakKey]map[int]domainValue)
+	}
+	writers := s.weakCells[key]
+	if writers == nil {
+		writers = make(map[int]domainValue)
+		s.weakCells[key] = writers
+	}
+	if _, ok := writers[writer]; !ok && writer != domainWeakSummaryWriter &&
+		len(writers) >= domainWeakWriterCap {
+		writer = domainWeakSummaryWriter
+	}
+	if cur, ok := writers[writer]; ok {
+		joined := cur
+		if joined.joinInto(val) {
+			writers[writer] = joined
+			return true
+		}
+		return false
+	}
+	writers[writer] = val
+	return true
+}
+
+// domainWeakProvWrite weak-writes prov into the provenance of the
+// objects of typeKey, by writer, and reports whether the state
+// changed.
+//
+//declscope:shared // summary.go, transfer.go use it across the abstract interpretation
+func (s *domainState) domainWeakProvWrite(typeKey string, writer int, prov domainProv) bool {
+	if prov == 0 {
+		return false
+	}
+	if s.weakProv == nil {
+		s.weakProv = make(map[string]map[int]domainProv)
+	}
+	writers := s.weakProv[typeKey]
+	if writers == nil {
+		writers = make(map[int]domainProv)
+		s.weakProv[typeKey] = writers
+	}
+	if _, ok := writers[writer]; !ok && writer != domainWeakSummaryWriter &&
+		len(writers) >= domainWeakWriterCap {
+		writer = domainWeakSummaryWriter
+	}
+	if writers[writer]|prov != writers[writer] {
+		writers[writer] |= prov
+		return true
+	}
+	return false
 }
 
 // domainBottomState is the state no run reaches.
@@ -321,10 +498,13 @@ func domainNewState() *domainState {
 		prov:       make(map[int]domainProv),
 		concurrent: make(map[int]bool),
 		deferred:   make(map[ssa.Instruction]*deferredSummaryAction),
+		weakCells:  make(map[domainWeakKey]map[int]domainValue),
+		weakProv:   make(map[string]map[int]domainProv),
 	}
 }
 
-// clone returns a deep copy of s.
+// clone returns a copy of s. The values are copied by struct; a
+// join copies a token slice or field map before it grows either.
 //
 //declscope:shared // fixpoint.go, summary.go, transfer.go use it across the abstract interpretation
 func (s *domainState) clone() *domainState {
@@ -333,10 +513,10 @@ func (s *domainState) clone() *domainState {
 	}
 	out := domainNewState()
 	for v, val := range s.vals {
-		out.vals[v] = val.clone()
+		out.vals[v] = val
 	}
 	for c, val := range s.cells {
-		out.cells[c] = val.clone()
+		out.cells[c] = val
 	}
 	for o, p := range s.prov {
 		out.prov[o] = p
@@ -347,13 +527,36 @@ func (s *domainState) clone() *domainState {
 	for instr, d := range s.deferred {
 		out.deferred[instr] = d.clone()
 	}
+	for key, writers := range s.weakCells {
+		copied := make(map[int]domainValue, len(writers))
+		for writer, val := range writers {
+			copied[writer] = val
+		}
+		out.weakCells[key] = copied
+	}
+	for typeKey, writers := range s.weakProv {
+		copied := make(map[int]domainProv, len(writers))
+		for writer, prov := range writers {
+			copied[writer] = prov
+		}
+		out.weakProv[typeKey] = copied
+	}
 	return out
 }
 
 // joinInto joins o into s, in place, and reports whether s changed.
+// A path join is the merge of two paths: a cell or provenance
+// present on one side and absent on the other joins its initial
+// value there, when the object is unknown or global — a store or
+// a Ctx call on one branch only does not erase what the cell held
+// on the other. A site object keeps what the side that made it
+// gives it: its absence is the path, or the iteration, where it
+// was not made yet, and the Phi that reads it holds nil there. An entry join is accumulation over calls, not a path
+// merge, and joins no initial value: a cell absent from one call
+// is one that call cannot reach.
 //
 //declscope:shared // fixpoint.go, summary.go, transfer.go use it across the abstract interpretation
-func (s *domainState) joinInto(o *domainState) bool {
+func (s *domainState) joinInto(e *fixpointEngine, o *domainState, pathJoin bool) bool {
 	if o.bottom {
 		return false
 	}
@@ -364,34 +567,60 @@ func (s *domainState) joinInto(o *domainState) bool {
 	changed := false
 	for v, val := range o.vals {
 		if cur, ok := s.vals[v]; ok {
-			joined := cur.clone()
-			joined.joinInto(val)
-			if !joined.equal(cur) {
+			joined := cur
+			if joined.joinInto(val) {
 				s.vals[v] = joined
 				changed = true
 			}
 		} else {
-			s.vals[v] = val.clone()
+			s.vals[v] = val
 			changed = true
 		}
 	}
 	for c, val := range o.cells {
 		if cur, ok := s.cells[c]; ok {
-			joined := cur.clone()
-			joined.joinInto(val)
-			if !joined.equal(cur) {
+			joined := cur
+			if joined.joinInto(val) {
 				s.cells[c] = joined
 				changed = true
 			}
 		} else {
-			s.cells[c] = val.clone()
+			joined := val
+			if pathJoin {
+				joined.joinInto(e.domainInitialCellValue(c))
+			}
+			s.cells[c] = joined
 			changed = true
 		}
 	}
+	if pathJoin {
+		for c, val := range s.cells {
+			if _, ok := o.cells[c]; !ok {
+				joined := val
+				if joined.joinInto(e.domainInitialCellValue(c)) {
+					s.cells[c] = joined
+					changed = true
+				}
+			}
+		}
+	}
 	for obj, p := range o.prov {
+		if _, ok := s.prov[obj]; !ok && pathJoin {
+			p |= e.domainInitialProv(obj)
+		}
 		if s.prov[obj]|p != s.prov[obj] {
 			s.prov[obj] |= p
 			changed = true
+		}
+	}
+	if pathJoin {
+		for obj, p := range s.prov {
+			if _, ok := o.prov[obj]; !ok {
+				if joined := p | e.domainInitialProv(obj); joined != p {
+					s.prov[obj] = joined
+					changed = true
+				}
+			}
 		}
 	}
 	for obj := range o.concurrent {
@@ -410,29 +639,102 @@ func (s *domainState) joinInto(o *domainState) bool {
 			changed = true
 		}
 	}
+	for key, writers := range o.weakCells {
+		for writer, val := range writers {
+			if s.domainWeakCellWrite(key, writer, val) {
+				changed = true
+			}
+		}
+	}
+	for typeKey, writers := range o.weakProv {
+		for writer, prov := range writers {
+			if s.domainWeakProvWrite(typeKey, writer, prov) {
+				changed = true
+			}
+		}
+	}
 	return changed
 }
 
 // equal reports whether s and o are the same state.
 //
 //declscope:shared // summary.go, transfer.go use it across the abstract interpretation
-func (s *domainState) equal(o *domainState) bool {
+func (s *domainState) equal(e *fixpointEngine, o *domainState) bool {
 	if s.bottom || o.bottom {
 		return s.bottom == o.bottom
 	}
 	probe := s.clone()
-	return !probe.joinInto(o) && len(s.vals) == len(o.vals) &&
-		len(s.cells) == len(o.cells) && len(s.prov) == len(o.prov)
+	return !probe.joinInto(e, o, false) && len(s.vals) == len(o.vals) &&
+		len(s.cells) == len(o.cells) && len(s.prov) == len(o.prov) &&
+		len(s.weakCells) == len(o.weakCells) && len(s.weakProv) == len(o.weakProv)
 }
 
-// domainProvOf is the provenance of obj in s, or its default.
+// domainProvOf is the provenance of obj in s: its own, or its
+// default, joined with the weak provenance writes of its type by
+// every writer but itself, a known-site writer counting only when
+// obj is of unknown class. That join is the may-alias fan-out of
+// an in-place write, read where the provenance is read.
 //
 //declscope:shared // check.go, summary.go, transfer.go use it across the abstract interpretation
 func (e *fixpointEngine) domainProvOf(s *domainState, obj int) domainProv {
+	prov := e.objects[obj].defaultProv
+	if p, ok := s.prov[obj]; ok && p != 0 {
+		prov = p
+	}
+	for writer, written := range s.weakProv[e.objects[obj].typeKey] {
+		if writer == obj {
+			continue
+		}
+		if writer != domainWeakSummaryWriter && !e.objects[writer].domainMayAliasClass() &&
+			!e.objects[obj].domainMayAliasClass() {
+			continue
+		}
+		prov |= written
+	}
+	return prov
+}
+
+// domainOwnProvOf is the provenance of obj in s without the weak
+// writes of its aliases: what a strong update replaces, keeping
+// what it keeps of the object's own state.
+//
+//declscope:shared // transfer.go use it across the abstract interpretation
+func (e *fixpointEngine) domainOwnProvOf(s *domainState, obj int) domainProv {
 	if p, ok := s.prov[obj]; ok && p != 0 {
 		return p
 	}
 	return e.objects[obj].defaultProv
+}
+
+// domainInitialCellValue is what a cell holds before any store the
+// analysis saw, for a path join: an unknown value for an unknown
+// or global object, and bottom for a site, whose absence on a
+// path is the path where it was not made.
+func (e *fixpointEngine) domainInitialCellValue(cell domainCell) domainValue {
+	obj := e.objects[cell.obj]
+	typ := e.cellTypes[cell]
+	if typ == nil {
+		if obj.unknown || obj.global {
+			return domainTokenValue(domainTokenUnknown)
+		}
+		return domainBottomValue()
+	}
+	if obj.unknown || obj.global {
+		return e.domainUnknownOriginValue(typ,
+			fmt.Sprintf("cell:%d:%s", cell.obj, cell.path), false, nil)
+	}
+	return domainBottomValue()
+}
+
+// domainInitialProv is the provenance an object holds before any
+// write the analysis saw, for a path join, as
+// domainInitialCellValue says of a cell.
+func (e *fixpointEngine) domainInitialProv(obj int) domainProv {
+	object := e.objects[obj]
+	if object.unknown || object.global {
+		return object.defaultProv
+	}
+	return 0
 }
 
 // domainTypeString names a type with package paths, for unknown objects.
@@ -489,36 +791,51 @@ func domainFieldTypes(t types.Type) []types.Type {
 	return nil
 }
 
-// domainUnknownValue is a value of type t the analysis cannot see.
+// domainUnknownValue is a value of type t the analysis cannot see,
+// with no origin it can name: the generic unknown object of its
+// type, summarizing many instances.
 //
 //declscope:shared // summary.go, transfer.go use it across the abstract interpretation
 func (e *fixpointEngine) domainUnknownValue(t types.Type) domainValue {
+	return e.domainUnknownOriginValue(t, "", false, nil)
+}
+
+// domainUnknownOriginValue is a value of type t from the unknown
+// origin origin names, in the function fn: one unknown object of
+// that origin and type. single says the origin is one concrete
+// instance for the whole run, as a parameter is. An empty origin
+// is the generic unknown object of the type. The fields of a
+// composite value are origins under it, field by field.
+//
+//declscope:shared // summary.go, transfer.go use it across the abstract interpretation
+func (e *fixpointEngine) domainUnknownOriginValue(t types.Type, origin string, single bool, fn *ssa.Function) domainValue {
 	if t == nil {
-		return domainValue{tokens: map[int]bool{domainTokenUnknown: true}}
+		return domainTokenValue(domainTokenUnknown)
 	}
 	if domainIsComposite(t) {
 		v := domainValue{fields: make(map[int]*domainValue)}
 		for i, ft := range domainFieldTypes(t) {
-			f := e.domainUnknownValue(ft)
+			fieldOrigin := ""
+			if origin != "" {
+				fieldOrigin = origin + "/" + strconv.Itoa(i)
+			}
+			f := e.domainUnknownOriginValue(ft, fieldOrigin, single, fn)
 			v.fields[i] = &f
 		}
 		return v
 	}
 	switch t.Underlying().(type) {
 	case *types.Pointer, *types.Interface, *types.Slice, *types.Map, *types.Chan:
-		// One unknown object of the type: two parameters of the
-		// same pointer type may be equal, and a field written
-		// through one is read through the other (#453).
-		v := domainTokenValue(e.unknownObj(t))
+		v := domainTokenValue(e.originObj(origin, t, single, fn))
 		if zerologapi.IsContextType(t) {
 			v.fresh = domainOtherOnly
 		}
 		return v
 	case *types.Signature:
-		return domainValue{tokens: map[int]bool{domainTokenUnknown: true}}
+		return domainTokenValue(domainTokenUnknown)
 	}
 	if zerologapi.TypeOf(t) != zerologapi.TypeNone {
-		return domainTokenValue(e.unknownObj(t))
+		return domainTokenValue(e.originObj(origin, t, single, fn))
 	}
 	return domainValue{}
 }

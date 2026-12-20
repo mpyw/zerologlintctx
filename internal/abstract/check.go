@@ -160,7 +160,7 @@ func (e *fixpointEngine) checkVerdict(recv domainValue, st *domainState) bool {
 	if len(recv.tokens) == 0 {
 		return true
 	}
-	for t := range recv.tokens {
+	for _, t := range recv.tokens {
 		switch t {
 		case domainTokenNil:
 		case domainTokenUnknown:

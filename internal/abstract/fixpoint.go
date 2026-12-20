@@ -41,6 +41,8 @@ type fixpointEngine struct {
 	rounds int
 	//declscope:private
 	capped bool
+	// identityAncestors caches transferIdentityAncestors by value.
+	identityAncestors map[ssa.Value]map[ssa.Value]bool
 }
 
 //declscope:shared // check.go use it across the abstract interpretation
@@ -106,6 +108,31 @@ func (e *fixpointEngine) analyze(info *buildssa.SSA) {
 // the panic path. It reports whether anything was seeded.
 func (e *fixpointEngine) seedUnreached() bool {
 	seeded := false
+	// A literal the SSA builder eliminated as dead — assigned
+	// and never called — has no creation to seed from: seed it
+	// as an unknown caller would call it.
+	for _, fn := range e.funcList {
+		if fn.Parent() == nil {
+			continue
+		}
+		if entry, ok := e.entries[fn]; ok && entry != nil && !entry.bottom {
+			continue
+		}
+		made := false
+		for obj := range e.closureCreations {
+			if e.objects[obj].fn == fn {
+				made = true
+				break
+			}
+		}
+		if made {
+			continue
+		}
+		e.recordCallEdge(fn.Parent(), fn)
+		if e.summarySeedUnknown(fn, domainNewState()) {
+			seeded = true
+		}
+	}
 	for obj, creation := range e.closureCreations {
 		fn := e.objects[obj].fn
 		if fn == nil || e.escaped[obj] {
@@ -186,6 +213,7 @@ func (e *fixpointEngine) newObj(key string, obj domainObject) int {
 	if id, ok := e.objByKey[key]; ok {
 		return id
 	}
+	obj.typeKey = domainTypeString(obj.typ)
 	id := len(e.objects)
 	e.objects = append(e.objects, obj)
 	e.objByKey[key] = id
@@ -197,16 +225,26 @@ func (e *fixpointEngine) newObj(key string, obj domainObject) int {
 //declscope:shared // transfer.go use it across the abstract interpretation
 func (e *fixpointEngine) siteObj(instr ssa.Instruction, kind domainObjectKind, typ types.Type, loop bool) int {
 	return e.newObj(domainSiteKey(instr), domainObject{
-		kind: kind, typ: typ, loop: loop, defaultProv: domainProvNone,
+		kind: kind, typ: typ, siteFn: instr.Parent(), loop: loop, defaultProv: domainProvNone,
 	})
 }
 
-// unknownObj is the one unknown object of its type.
+// originObj is the unknown object of one origin and type: a
+// parameter, one unseen call, one load of an unknown cell. An
+// empty origin is the generic unknown object of the type,
+// summarizing many instances. single says the origin is one
+// concrete instance for the whole run.
 //
 //declscope:shared // domain.go, transfer.go use it across the abstract interpretation
-func (e *fixpointEngine) unknownObj(typ types.Type) int {
-	return e.newObj("unknown:"+domainTypeString(typ), domainObject{
-		kind: domainObjectUnknown, typ: typ, loop: true, unknown: true,
+func (e *fixpointEngine) originObj(origin string, typ types.Type, single bool, fn *ssa.Function) int {
+	if origin == "" {
+		return e.newObj("unknown:"+domainTypeString(typ), domainObject{
+			kind: domainObjectUnknown, typ: typ, loop: true, unknown: true,
+			defaultProv: domainProvUnknown,
+		})
+	}
+	return e.newObj("origin:"+origin+":"+domainTypeString(typ), domainObject{
+		kind: domainObjectUnknown, typ: typ, siteFn: fn, unknown: true, single: single,
 		defaultProv: domainProvUnknown,
 	})
 }
@@ -227,8 +265,8 @@ func (e *fixpointEngine) globalObj(g *ssa.Global) int {
 func (e *fixpointEngine) addrObj(base int, path string, typ types.Type) int {
 	baseObj := e.objects[base]
 	return e.newObj(fmt.Sprintf("addr:%d:%s", base, path), domainObject{
-		kind: domainObjectAddr, typ: typ, loop: baseObj.loop,
-		unknown: baseObj.unknown, global: baseObj.global,
+		kind: domainObjectAddr, typ: typ, siteFn: baseObj.siteFn, loop: baseObj.loop,
+		unknown: baseObj.unknown, global: baseObj.global, single: baseObj.single,
 		addrBase: base, addrPath: path, defaultProv: domainProvNone,
 	})
 }
@@ -239,7 +277,8 @@ func (e *fixpointEngine) addrObj(base int, path string, typ types.Type) int {
 func (e *fixpointEngine) funcObj(fn *ssa.Function) int {
 	e.ensureFunc(fn)
 	return e.newObj(fmt.Sprintf("func:%p", fn), domainObject{
-		kind: domainObjectFunc, typ: fn.Type(), fn: fn, defaultProv: domainProvNone,
+		kind: domainObjectFunc, typ: fn.Type(), fn: fn, siteFn: fn.Parent(),
+		defaultProv: domainProvNone,
 	})
 }
 
@@ -249,7 +288,7 @@ func (e *fixpointEngine) funcObj(fn *ssa.Function) int {
 func (e *fixpointEngine) closureObj(instr ssa.Instruction, fn *ssa.Function, loop bool) int {
 	e.ensureFunc(fn)
 	return e.newObj(domainSiteKey(instr), domainObject{
-		kind: domainObjectFunc, typ: fn.Type(), fn: fn, loop: loop,
+		kind: domainObjectFunc, typ: fn.Type(), fn: fn, siteFn: instr.Parent(), loop: loop,
 		defaultProv: domainProvNone,
 	})
 }
@@ -477,7 +516,7 @@ type fixpointContext struct {
 type fixpointGoCheck struct {
 	instr  ssa.Instruction
 	direct bool
-	recv   domainValue
+	plan   transferCallPlan
 	st     *domainState
 }
 
@@ -503,7 +542,7 @@ func (e *fixpointEngine) analyzeFunction(fn *ssa.Function) bool {
 	}
 	ins[0] = entry.clone()
 	if fn.Recover != nil {
-		ins[fn.Recover.Index].joinInto(entry)
+		ins[fn.Recover.Index].joinInto(e, entry, false)
 	}
 	work := []*ssa.BasicBlock{fn.Blocks[0]}
 	if fn.Recover != nil {
@@ -534,12 +573,12 @@ func (e *fixpointEngine) analyzeFunction(fn *ssa.Function) bool {
 				edge = domainBottomState()
 				edges[key] = edge
 			}
-			if edge.joinInto(st) {
+			if edge.joinInto(e, st, true) {
 				// The successor is requeued even when its entry
 				// state did not grow: a Phi there takes its
 				// value from the edge states, and an edge that
 				// has only now arrived changes the Phi.
-				ins[succ.Index].joinInto(st)
+				ins[succ.Index].joinInto(e, st, true)
 				if !queued[succ] {
 					work = append(work, succ)
 					queued[succ] = true
@@ -549,9 +588,9 @@ func (e *fixpointEngine) analyzeFunction(fn *ssa.Function) bool {
 	}
 	// Findings of a go terminator, judged at the returns too.
 	for _, check := range ctx.goChecks {
-		report := e.checkVerdict(check.recv, check.st)
+		report := ctx.transferVerdictRecv(check.plan, check.st, true)
 		for _, ret := range ctx.returnStates {
-			if e.checkVerdict(check.recv, ret) {
+			if ctx.transferVerdictRecv(check.plan, ret, true) {
 				report = true
 			}
 		}
@@ -562,13 +601,12 @@ func (e *fixpointEngine) analyzeFunction(fn *ssa.Function) bool {
 	sum := ctx.summarize(ins, blockWrites)
 	old := e.summaries[fn]
 	e.summaries[fn] = sum
-	return !summaryEqual(old, sum)
+	return !summaryEqual(e, old, sum)
 }
 
 // summarize builds the summary of fn from the states and writes of
 // its last analysis.
 func (ctx *fixpointContext) summarize(ins []*domainState, blockWrites []*fixpointWriteSet) *functionSummary {
-	e := ctx.e
 	sum := &functionSummary{
 		ret: ctx.ret, hasRet: ctx.hasRet,
 		mayCells: make(map[domainCell]bool), mustCells: make(map[domainCell]bool),
@@ -666,7 +704,7 @@ func (ctx *fixpointContext) summarize(ins []*domainState, blockWrites []*fixpoin
 	// The exit state, kept to what the function may write.
 	exit := domainBottomState()
 	for _, ret := range ctx.returnStates {
-		exit.joinInto(ret)
+		exit.joinInto(ctx.e, ret, true)
 	}
 	if !exit.bottom {
 		filtered := domainNewState()
@@ -683,9 +721,10 @@ func (ctx *fixpointContext) summarize(ins []*domainState, blockWrites []*fixpoin
 		for obj := range exit.concurrent {
 			filtered.concurrent[obj] = true
 		}
+		filtered.weakCells = exit.weakCells
+		filtered.weakProv = exit.weakProv
 		exit = filtered
 	}
 	sum.exit = exit
-	_ = e
 	return sum
 }

@@ -541,7 +541,11 @@ them:
   is judged in the join of the `go` point and the returns, since
   the goroutine may run at either. A closure that escapes is
   judged in the join of its creation point and the returns of the
-  function that makes it, with unknown parameters.
+  function that makes it, with unknown parameters. A deferred or
+  goroutine terminator whose receiver was loaded from an address
+  is judged on what that address holds at the judgment point,
+  not on the value loaded at registration: the plan keeps the
+  address, and the verdict reloads it.
 
 ### Step 4 decisions
 
@@ -594,7 +598,15 @@ decisions above does not go into the prototype.
   cell, joined with the weak writes that reached it; that is what
   makes `*b.p = …; b.p.Info()` silent (the store is strong on its
   own cell, below) while #453 still reports (the store through
-  `q` weak-writes the cell `p` reads).
+  `q` weak-writes the cell `p` reads). A load of a summary
+  element cell joins the constant-index element cells of the
+  same object and their weak writes: a `copy` or a range reads
+  the summary cell, and what a store at a constant index put
+  there is part of what it reads. A sub-slice is a view
+  object of its base at a constant offset where the low bound is
+  constant, so an element store through the view and a load
+  through the base meet in the base cell; a computed low bound
+  makes the view's element cells the summary cell.
 - **How the weak writes are kept.** The state does not materialize
   a cell per may-alias object. It keeps, per object type and cell
   path, the weak writes by writer object, and a load joins the
