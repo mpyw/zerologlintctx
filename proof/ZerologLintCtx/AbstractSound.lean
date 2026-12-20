@@ -2226,6 +2226,21 @@ def StrongAObj (p : Prog) : AObj → Prop
   | .site x => strongObject p x = true
   | .unknown _ _ => True
 
+/-- A frame's origin is the entry that made it: a call of the body
+just before the return point, an escaping body, or a deferred body
+at a return of the function. -/
+def FrameOriginValid (p : Prog) (f : CFrame) : Prop :=
+  f.origin.entry ∈ closureEntries p ∧
+  match f.origin with
+  | .callFn e => ∃ x i : Nat, f.idx = i + 1 ∧
+      (instrsOf p f.blk)[i]? = some x ∧
+      p.ops[x]? = some (.callFn e)
+  | .esc e => p.escaping e = true
+  | .pop e => p.succsOf f.blk = [] ∧
+      f.idx = (instrsOf p f.blk).length ∧
+      ∃ b i x : Nat, (instrsOf p b)[i]? = some x ∧
+        p.ops[x]? = some (.deferFn e)
+
 /-- The invariant of a run state, at the least fixpoint state of
 its point. -/
 structure Inv (p : Prog) (s : CState) where
@@ -2319,6 +2334,14 @@ structure Inv (p : Prog) (s : CState) where
   framePersist : ∀ f ∈ s.frames, ∀ v, f.defs v →
     a.defs v ∧ ∀ t, (abstractStates p (f.blk, f.idx)).vals v t →
       a.vals v t
+  /-- Each frame's origin is valid, the run is in the top frame's
+  body, and each frame below the top returns into the body of the
+  frame below it. -/
+  frameOriginValid : ∀ f ∈ s.frames, FrameOriginValid p f
+  topBody : ∀ f rest, s.frames = f :: rest →
+    s.blk ∈ bodyBlocks p f.origin.entry
+  stackBody : ∀ f g rest, s.frames = f :: g :: rest →
+    f.blk ∈ bodyBlocks p g.origin.entry
   /-- Executed points are behind the run, and a site identity was
   allocated at an executed point. -/
   execBefore : ∀ pt, ghost.exec pt → Before p pt s
@@ -3421,6 +3444,9 @@ def Inv.initial {p : Prog} {s : CState} (hwf : p.wf = true)
       deferShape := ?_
       frameVals := ?_
       framePersist := ?_
+      frameOriginValid := ?_
+      topBody := ?_
+      stackBody := ?_
       execBefore := fun _ h => h.elim
       allocExec := ?_
       latestRel := fun _ _ h => by simp at h
@@ -3574,6 +3600,15 @@ def Inv.initial {p : Prog} {s : CState} (hwf : p.wf = true)
     rw [hframes] at hf
     cases hf
   · intro f hf
+    rw [hframes] at hf
+    cases hf
+  · intro f hf
+    rw [hframes] at hf
+    cases hf
+  · intro f rest hf
+    rw [hframes] at hf
+    cases hf
+  · intro f g rest hf
     rw [hframes] at hf
     cases hf
   · intro x inst ho
@@ -5857,6 +5892,11 @@ theorem Inv.transport {p : Prog} {s s' : CState} (h : Inv p s)
     (hframePersist : ∀ f ∈ s'.frames, ∀ v, f.defs v →
       a'.defs v ∧ ∀ t, (abstractStates p (f.blk, f.idx)).vals v t →
         a'.vals v t)
+    (hframeOriginValid : ∀ f ∈ s'.frames, FrameOriginValid p f)
+    (htopBody : ∀ f rest, s'.frames = f :: rest →
+      s'.blk ∈ bodyBlocks p f.origin.entry)
+    (hstackBody : ∀ f g rest, s'.frames = f :: g :: rest →
+      f.blk ∈ bodyBlocks p g.origin.entry)
     (hexecBefore : ∀ pt, ghost'.exec pt → Before p pt s')
     (hallocExec : ∀ x inst, h.R inst (.site x) →
       ∃ pt, ghost'.exec pt ∧ (instrsOf p pt.1)[pt.2]? = some x)
@@ -5979,6 +6019,9 @@ theorem Inv.transport {p : Prog} {s s' : CState} (h : Inv p s)
             deferShape := hdeferShape
             frameVals := hframeVals
             framePersist := hframePersist
+            frameOriginValid := hframeOriginValid
+            topBody := htopBody
+            stackBody := hstackBody
             execBefore := hexecBefore
             allocExec := hallocExec
             latestRel := hlatestRel

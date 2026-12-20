@@ -1572,6 +1572,23 @@ inductive CVal where
 /-- A concrete cell: an instance, and the selections from it. -/
 abbrev CCell := Nat × List CSel
 
+/-- How a closure body was entered, which is where its writes join
+the flow at the return: after its call, at every point for an
+escaping body, or at a return of the function for a deferred body.
+The frame records it so the proof reads the component the return
+joins from the run, not from a guess at the return point. -/
+inductive FrameOrigin where
+  | callFn (e : Nat)
+  | esc (e : Nat)
+  | pop (e : Nat)
+  deriving DecidableEq, Repr
+
+/-- The entry block of the body a frame was entered for. -/
+def FrameOrigin.entry : FrameOrigin → Nat
+  | .callFn e => e
+  | .esc e => e
+  | .pop e => e
+
 /-- Where a run goes on when the closure it is in returns: the point,
 the block it was entered from, and the environment and definitions of
 the frame, which the body's own definitions do not leak into. The heap
@@ -1582,6 +1599,7 @@ structure CFrame where
   prev : Nat
   env : Nat → CVal
   defs : Nat → Prop
+  origin : FrameOrigin
 
 /-- Where a run is: the point, the block it came from, the value and
 definedness of each instruction, the context state of each object that
@@ -1865,7 +1883,8 @@ inductive CStep (p : Prog) : CState → CState → Prop where
       CStep p s
         ({ s with
            blk := e, idx := 0, prev := s.blk, env, defs,
-           frames := ⟨s.blk, s.idx + 1, s.prev, s.env, s.defs⟩ :: s.frames })
+           frames := ⟨s.blk, s.idx + 1, s.prev, s.env, s.defs, .callFn e⟩ ::
+             s.frames })
   | deferFn {s : CState} {x e m : Nat} {env : Nat → CVal}
       {defs : Nat → Prop} :
       (instrsOf p s.blk)[s.idx]? = some x →
@@ -1918,7 +1937,8 @@ inductive CStep (p : Prog) : CState → CState → Prop where
       CStep p s
         ({ s with
            blk := e, idx := 0, prev := s.blk, env, defs,
-           frames := [⟨s.blk, s.idx, s.prev, s.env, s.defs⟩], defers := rest })
+           frames := [⟨s.blk, s.idx, s.prev, s.env, s.defs, .pop e⟩],
+           defers := rest })
   | escRun {s : CState} {m e : Nat} {env : Nat → CVal}
       {defs : Nat → Prop} :
       s.defs m → p.ops[m]? = some (.mkClosure e) →
@@ -1926,7 +1946,8 @@ inductive CStep (p : Prog) : CState → CState → Prop where
       CStep p s
         ({ s with
            blk := e, idx := 0, prev := s.blk, env, defs,
-           frames := ⟨s.blk, s.idx, s.prev, s.env, s.defs⟩ :: s.frames })
+           frames := ⟨s.blk, s.idx, s.prev, s.env, s.defs, .esc e⟩ ::
+             s.frames })
 
 /-- Where a run starts: the entry block, nothing defined but the
 pointer parameters, each holding the address of an instance the caller
