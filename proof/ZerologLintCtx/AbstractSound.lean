@@ -2217,6 +2217,15 @@ structure Inv (p : Prog) (s : CState) where
   /-- At an instruction, the invariant state is the point's. -/
   alphaPoint : ∀ x, (instrsOf p s.blk)[s.idx]? = some x →
     a = abstractStates p (s.blk, s.idx)
+  /-- The invariant state is below the point's, except at a return
+  a deferred body has just run at, where it is below the point's
+  joined with the closure bodies' exits. -/
+  a_le : a.le (abstractStates p (s.blk, s.idx)) ∨
+    ((instrsOf p s.blk)[s.idx]? = none ∧ p.succsOf s.blk = [] ∧
+      s.frames = [] ∧ s.defers ≠ [] ∧
+      a.le ((abstractStates p (s.blk, s.idx)).join
+        (exitsJoin p (abstractStates p)
+          ((closureEntries p).flatMap (bodyBlocks p)))))
   /-- The point is in the program. -/
   pointValid : s.blk < p.blocks.length ∧
     s.idx ≤ (instrsOf p s.blk).length
@@ -3304,6 +3313,7 @@ def Inv.initial {p : Prog} {s : CState} (hwf : p.wf = true)
       a := abstractStates p (0, 0)
       alpha := ?_
       alphaPoint := fun _ _ => by rw [hpt]
+      a_le := Or.inl (by rw [hpt]; exact AState.le_refl _)
       pointValid := ?_
       aliasComplete := ?_
       unknownUnique := ?_
@@ -3645,7 +3655,7 @@ theorem ReachTok.mono {a a' : AState} (hle : a.le a') {t : Token}
     exact .cell ih (hle.2.1 _ _ hcells)
 
 theorem SilentExcept.of_le {a a' : AState} {T T' : AVal} {aobj : AObj}
-    (hle : a.le a') (hsub : ∀ t, T t → T' t)
+    (hle : ∀ o q, a.prov o q → a'.prov o q) (hsub : ∀ t, T t → T' t)
     (hprov : ∀ o, T (.obj o) → ∃ q, a.prov o q)
     (h : SilentExcept a' T' aobj) : SilentExcept a T aobj := by
   intro t ht
@@ -3654,21 +3664,21 @@ theorem SilentExcept.of_le {a a' : AState} {T T' : AVal} {aobj : AObj}
   · refine Or.inr ?_
     cases t with
     | obj o =>
-      exact tokenSilent_of_le (fun q hq => hle.2.2.1 o q hq)
+      exact tokenSilent_of_le (fun q hq => hle o q hq)
         (hprov o ht) hsil
     | nil => exact hsil
     | unknown => cases hsil
     | addr c => cases hsil
 
 theorem SilentCapable.of_le {a a' : AState} {T T' : AVal}
-    (hle : a.le a') (hsub : ∀ t, T t → T' t)
+    (hle : ∀ o q, a.prov o q → a'.prov o q) (hsub : ∀ t, T t → T' t)
     (hprov : ∀ o, T (.obj o) → ∃ q, a.prov o q)
     (h : SilentCapable a' T') : SilentCapable a T := by
   intro t ht
   have hsil := h t (hsub t ht)
   cases t with
   | obj o =>
-    exact tokenSilent_of_le (fun q hq => hle.2.2.1 o q hq)
+    exact tokenSilent_of_le (fun q hq => hle o q hq)
       (hprov o ht) hsil
   | nil => exact hsil
   | unknown => cases hsil
@@ -5477,7 +5487,7 @@ exception still makes fine, the holder holding its latest
 instance. -/
 
 theorem Inv.holderFine_of_le {p : Prog} {s : CState} (h : Inv p s)
-    {a' : AState} (hle : h.a.le a')
+    {a' : AState} (hle : ∀ o q, h.a.prov o q → a'.prov o q)
     (hprov : ∀ w T, Holder p h.R s h.a w T → ∀ except,
       SilentExcept a' T except → ∀ o, T (.obj o) → ∃ q, h.a.prov o q)
     {w : CVal} {T T' : AVal} (hholder : Holder p h.R s h.a w T)
@@ -5506,7 +5516,7 @@ theorem Inv.holderFine_of_le {p : Prog} {s : CState} (h : Inv p s)
         · exact Or.inr halias
       · intro hsil'
         exact hnotsil (tokenSilent_of_le
-          (fun q hq => hle.2.2.1 except q hq)
+          (fun q hq => hle except q hq)
           (hprov w T hholder except (hsil.subset hsub) except
             htokexcept) hsil')
   | nil =>
@@ -5522,7 +5532,8 @@ theorem Inv.holderFine_of_le {p : Prog} {s : CState} (h : Inv p s)
     · cases hsil'
 
 theorem Inv.exceptionLatest_of_le {p : Prog} {s : CState}
-    (h : Inv p s) {a' : AState} (hle : h.a.le a')
+    (h : Inv p s) {a' : AState}
+    (hle : ∀ o q, h.a.prov o q → a'.prov o q)
     (hprov : ∀ w T, Holder p h.R s h.a w T → ∀ except,
       SilentExcept a' T except → ∀ o, T (.obj o) → ∃ q, h.a.prov o q)
     {w : CVal} {T T' : AVal} (hholder : Holder p h.R s h.a w T)
@@ -5598,9 +5609,9 @@ theorem Inv.holderReach_of_le {p : Prog} {s : CState} (h : Inv p s)
   · have hkind0 : SilentCapable h.a T ∨
         (∃ aobj, SilentExcept h.a T aobj) ∨ AddressOnly T := by
       rcases hkind with hkind | ⟨aobj, hkind⟩ | hkind
-      · refine Or.inl (SilentCapable.of_le hle hsub ?_ hkind)
+      · refine Or.inl (SilentCapable.of_le hle.2.2.1 hsub ?_ hkind)
         exact hprov w T hholder (Or.inl (hkind.subset hsub))
-      · refine Or.inr (Or.inl ⟨aobj, SilentExcept.of_le hle hsub ?_
+      · refine Or.inr (Or.inl ⟨aobj, SilentExcept.of_le hle.2.2.1 hsub ?_
           hkind⟩)
         exact hprov w T hholder
           (Or.inr (Or.inl ⟨aobj, hkind.subset hsub⟩))
@@ -5630,11 +5641,18 @@ sequential step whose transfer writes no provenance or cell does
 too. -/
 
 theorem Inv.transport {p : Prog} {s s' : CState} (h : Inv p s)
-    {ghost' : Ghost} {a' : AState} (hle : h.a.le a')
+    {ghost' : Ghost} {a' : AState}
+    (hle : ∀ o q, h.a.prov o q → a'.prov o q)
     (hheap : ∀ o, LoggedFineObj s' o ↔ LoggedFineObj s o)
     (hiv : s'.iv = s.iv)
     (halphaPoint : ∀ x, (instrsOf p s'.blk)[s'.idx]? = some x →
       a' = abstractStates p (s'.blk, s'.idx))
+    (ha_le : a'.le (abstractStates p (s'.blk, s'.idx)) ∨
+      ((instrsOf p s'.blk)[s'.idx]? = none ∧ p.succsOf s'.blk = [] ∧
+        s'.frames = [] ∧ s'.defers ≠ [] ∧
+        a'.le ((abstractStates p (s'.blk, s'.idx)).join
+          (exitsJoin p (abstractStates p)
+            ((closureEntries p).flatMap (bodyBlocks p))))))
     (hpointValid : s'.blk < p.blocks.length ∧
       s'.idx ≤ (instrsOf p s'.blk).length)
     (hrootRel : ∀ r known inst, p.ops[r]? = some (.root known) →
@@ -5681,8 +5699,10 @@ theorem Inv.transport {p : Prog} {s s' : CState} (h : Inv p s)
     (horigin : ∀ w T', Holder p h.R s' a' w T' →
       ∃ T, Holder p h.R s h.a w T ∧ (∀ t, T t → T' t) ∧
         (∃ tok, T tok ∧ ValToken p h.R s.iv w tok) ∧
-        (∀ t, T' t → (∀ u, T u → u ≠ t) →
-          ReachTok a' t ∨ t = .unknown ∨ t = .nil) ∧
+        (∀ a₁ : AState,
+          (SilentCapable a₁ T' ∨ (∃ except, SilentExcept a₁ T' except) ∨
+            AddressOnly T') →
+          ∀ t, T' t → ReachTok a' t ∨ t = .unknown ∨ t = .nil) ∧
         (∀ a₁ : AState,
           (SilentCapable a₁ T' ∨ (∃ except, SilentExcept a₁ T' except) ∨
             AddressOnly T') →
@@ -5754,6 +5774,7 @@ theorem Inv.transport {p : Prog} {s s' : CState} (h : Inv p s)
             alpha := ⟨halphaVals, halphaDefs, ?_, halphaAddress,
               halphaRoot⟩
             alphaPoint := halphaPoint
+            a_le := ha_le
             pointValid := hpointValid
             aliasComplete := h.aliasComplete
             unknownUnique := h.unknownUnique
@@ -5802,9 +5823,7 @@ theorem Inv.transport {p : Prog} {s s' : CState} (h : Inv p s)
   · intro w T' hholder' hkind t ht
     obtain ⟨T, hholder, hsub, htokexists, hreach, -, -⟩ :=
       horigin w T' hholder'
-    refine h.holderReach_of_le hle ?_ hholder hsub hkind hreach ht
-    intro w₀ T₀ hholder₀ hkind₀ o ht₀
-    exact h.provTokens w₀ T₀ hholder₀ a' hkind₀ o ht₀
+    exact hreach a' hkind t ht
 
 
 
