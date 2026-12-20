@@ -331,6 +331,13 @@ func (v domainValue) clone() domainValue {
 	return v
 }
 
+// isBottom reports whether v is the value no run gives.
+//
+//declscope:shared // the abstract domain, read by every other stage
+func (v domainValue) isBottom() bool {
+	return v.bottom
+}
+
 // hasToken reports whether v may hold token t.
 //
 //declscope:shared // the abstract domain, read by every other stage

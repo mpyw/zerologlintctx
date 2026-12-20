@@ -782,7 +782,11 @@ cells and functions the state holds at all.
   kept alive only through an irrelevant value cannot exist: the
   container that holds it is relevant by construction, except
   through `unsafe`, whose conversions retype to an unknown
-  origin as before. Havoc, weak writes and provenance writes
+  origin as before. A value of an irrelevant type converted to a
+  relevant nil-able type — a concrete error pointer boxed in
+  `error` — retypes to an unknown origin too: it holds no token
+  of its own, and joining the empty value with a nil return made
+  the error branch of the caller unreachable. Havoc, weak writes and provenance writes
   likewise reach only relevant objects, and provenance only
   zerolog-typed ones.
 - **Demand.** Only functions reachable from a function with a

@@ -9,6 +9,7 @@ import (
 	"go/token"
 	"go/types"
 	"strconv"
+	"strings"
 
 	"golang.org/x/tools/go/ssa"
 
@@ -323,6 +324,19 @@ func (ctx *fixpointContext) transferRecvAddrOf(st *domainState, plan *transferCa
 	plan.recvType = load.Type()
 }
 
+// transferDeclaredSynthetic reports whether fn is a declared
+// function or method, as opposed to a synthetic wrapper: the SSA
+// builder marks a declared function it made from type information
+// "from type information", and one it made on demand for a method
+// of an imported type "from type information (on demand)". The
+// second was taken for a wrapper, whose body is never built, so a
+// terminator on an event from zerolog/log was an unseen call and
+// never judged (topaz requestID).
+func transferDeclaredSynthetic(fn *ssa.Function) bool {
+	return fn.Synthetic == "" ||
+		strings.HasPrefix(fn.Synthetic, "from type information")
+}
+
 // transferResolveCall resolves a call to one or more plans: a call through
 // a value that may hold several func literals is one plan each.
 func (ctx *fixpointContext) transferResolveCall(st *domainState, cc *ssa.CallCommon) []transferCallPlan {
@@ -370,7 +384,7 @@ func (ctx *fixpointContext) transferResolveCall(st *domainState, cc *ssa.CallCom
 		// wrapper, not the first argument of the call: it is
 		// resolved by the wrapper plan below, not as a
 		// declared zerolog call.
-		if tf, isFunc := fn.Object().(*types.Func); isFunc && (fn.Synthetic == "" || fn.Synthetic == "from type information") {
+		if tf, isFunc := fn.Object().(*types.Func); isFunc && transferDeclaredSynthetic(fn) {
 			if plan, ok := ctx.transferDeclaredPlan(st, cc, fn, tf, args, result); ok {
 				return []transferCallPlan{plan}
 			}
@@ -387,6 +401,15 @@ func (ctx *fixpointContext) transferResolveCall(st *domainState, cc *ssa.CallCom
 		}
 		if plan, ok := ctx.transferWrapperPlan(st, cc, fn, bindings, args, result); ok {
 			return []transferCallPlan{plan}
+		}
+		if !ctx.transferKnownCallee(fn) {
+			// A wrapper of a function of another package is
+			// an unseen call, as the function itself is: its
+			// summary is never built, and applying it gave a
+			// bottom result, which joined with a nil return
+			// made the caller's error branch unreachable
+			// (topaz parseAuthHeader, through AsertoError.Msg).
+			return []transferCallPlan{{kind: transferCallUnseen, args: args, result: result}}
 		}
 		e.ensureFunc(fn)
 		return []transferCallPlan{{kind: transferCallKnown, fn: fn, bindings: bindings, args: args, result: result}}
@@ -405,6 +428,8 @@ func (ctx *fixpointContext) transferResolveCall(st *domainState, cc *ssa.CallCom
 			bindings := ctx.transferBindingsOf(st, int(t))
 			if plan, ok := ctx.transferWrapperPlan(st, cc, fn, bindings, args, result); ok {
 				plans = append(plans, plan)
+			} else if !ctx.transferKnownCallee(fn) {
+				unseen = true
 			} else {
 				e.ensureFunc(fn)
 				plans = append(plans, transferCallPlan{
@@ -422,6 +447,18 @@ func (ctx *fixpointContext) transferResolveCall(st *domainState, cc *ssa.CallCom
 		plans = append(plans, transferCallPlan{kind: transferCallUnseen, args: args, result: result})
 	}
 	return plans
+}
+
+// transferKnownCallee reports whether fn is a function the
+// analysis summarizes: a literal, or a declared function or
+// wrapper of the package being analyzed with a body to read. A
+// function of another package is an unseen call.
+func (ctx *fixpointContext) transferKnownCallee(fn *ssa.Function) bool {
+	if fn.Parent() != nil {
+		return true
+	}
+	return fn.Pkg != nil && ctx.fn.Pkg != nil && fn.Pkg == ctx.fn.Pkg &&
+		len(fn.Blocks) > 0
 }
 
 // transferDeclaredPlan resolves a call of a declared function or method.
@@ -495,7 +532,7 @@ func transferIsSyncPool(t types.Type) bool {
 // and for a wrapper of a function of the package, which are taken
 // by functionSummary.
 func (ctx *fixpointContext) transferWrapperPlan(st *domainState, cc *ssa.CallCommon, fn *ssa.Function, bindings, args []domainValue, result types.Type) (transferCallPlan, bool) {
-	if fn == nil || (fn.Synthetic == "" || fn.Synthetic == "from type information") {
+	if fn == nil || transferDeclaredSynthetic(fn) {
 		return transferCallPlan{}, false
 	}
 	for _, b := range fn.Blocks {

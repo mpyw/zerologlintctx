@@ -508,7 +508,23 @@ func (ctx *fixpointContext) transferUnknownResult(instr ssa.Instruction, typ typ
 // between objects of one type and a weak write is never keyed by a
 // type the object is not of.
 func (ctx *fixpointContext) transferRetypeValue(instr ssa.Instruction, val domainValue, typ types.Type) domainValue {
-	if len(val.points.tokens) == 0 || domainIsComposite(typ) {
+	if len(val.points.tokens) == 0 {
+		// A value of an irrelevant type holds no token, but
+		// boxed in an interface it is a value the nil check
+		// reads: an error returned as a concrete pointer on
+		// one path and nil on another joined to nil alone,
+		// and the error branch was unreachable. Read as a
+		// relevant nil-able type, it is unknown.
+		if !val.isBottom() && len(val.fields) == 0 && ctx.e.domainRelevantType(typ) {
+			switch typ.Underlying().(type) {
+			case *types.Interface, *types.Pointer, *types.Slice,
+				*types.Map, *types.Chan, *types.Signature:
+				return ctx.transferUnknownResult(instr, typ)
+			}
+		}
+		return val
+	}
+	if domainIsComposite(typ) {
 		return val
 	}
 	out := domainValue{fresh: val.fresh, fields: val.fields}

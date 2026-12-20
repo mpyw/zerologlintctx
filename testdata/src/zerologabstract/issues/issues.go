@@ -7,9 +7,11 @@ package issues
 
 import (
 	"context"
+	"regexp"
 	"sync"
 
 	"github.com/rs/zerolog"
+	"github.com/rs/zerolog/log"
 )
 
 // ===== #431: a fresh Ctx call on a Phi that is one edge of the receiver =====
@@ -464,4 +466,59 @@ func corpusGlobalPlainThenHelper(ctx context.Context, l zerolog.Logger) {
 	corpusGlobalHolder6.log = l
 	corpusNoWriteHelper()
 	corpusGlobalHolder6.log.Info().Msg("global plain, after helper") // want `zerolog call chain missing .Ctx\(ctx\)`
+}
+
+// A concrete error pointer is an irrelevant type and holds no
+// token, but boxed in error it is what the caller's nil check
+// reads: joining the empty value with the nil return made the
+// error branch unreachable, and the log there silent (topaz
+// parseAuthHeader).
+type corpusError struct{}
+
+func (e *corpusError) Error() string { return "corpus" }
+
+func corpusParse(cond bool) error {
+	if cond {
+		return &corpusError{}
+	}
+	return nil
+}
+
+func corpusBoxedError(ctx context.Context, log zerolog.Logger, cond bool) {
+	if err := corpusParse(cond); err != nil {
+		log.Info().Err(err).Msg("boxed error") // want `zerolog call chain missing .Ctx\(ctx\)`
+	}
+}
+
+// A method of another package, called through its wrapper, is an
+// unseen call: applying a summary that is never built gave a
+// bottom result, and the branch on it was unreachable.
+var corpusRegexp = regexp.MustCompile("x")
+
+func corpusExternalMethod(ctx context.Context, log zerolog.Logger, cond bool) {
+	var v any
+	if cond {
+		v = corpusRegexp.Copy()
+	}
+	if v != nil {
+		log.Info().Msg("external method") // want `zerolog call chain missing .Ctx\(ctx\)`
+	}
+}
+
+// A terminator on an event from the global logger is judged: the
+// SSA builder makes the Event methods on demand, and taking them
+// for synthetic wrappers made the call unseen.
+func corpusGlobalLog(ctx context.Context, err error) {
+	log.Debug().Err(err).Msg("global log") // want `zerolog call chain missing .Ctx\(ctx\)`
+}
+
+func corpusExternalBoundMethod(ctx context.Context, log zerolog.Logger, cond bool) {
+	copyRegexp := corpusRegexp.Copy
+	var v any
+	if cond {
+		v = copyRegexp()
+	}
+	if v != nil {
+		log.Info().Msg("external bound method") // want `zerolog call chain missing .Ctx\(ctx\)`
+	}
 }

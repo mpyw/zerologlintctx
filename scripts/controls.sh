@@ -542,6 +542,12 @@ control "must-write facts do not cross into a callee entry in the abstract domai
     's/call\.mustCells\[key\] = fact/delete(call.mustCells, key)/' \
     go test -count=1 -run TestAbstractIssues .
 
+control "a boxed irrelevant value holds no token in the abstract domain" internal/abstract/transfer_block.go \
+    's/return ctx\.transferUnknownResult\(instr, typ\)/return val/' \
+    go test -count=1 -run TestAbstractIssues .
+
+
+
 # The abstract interpretation against the Lean domain
 # (lean_abstract_test.go): a bug in a Go transfer or in the Lean
 # finite iteration widens a verdict difference past the budget the
