@@ -52,10 +52,16 @@ type domainState struct {
 //
 //declscope:shared // the abstract domain, read by every other stage
 func (s *domainState) domainMustResolve(identity string) string {
-	seen := make(map[string]bool)
+	if len(s.mustAlias) == 0 {
+		return identity
+	}
+	var seen map[string]bool
 	for {
 		if seen[identity] {
 			return identity
+		}
+		if seen == nil {
+			seen = make(map[string]bool)
 		}
 		seen[identity] = true
 		if next, ok := s.mustAlias[identity]; ok && next != identity {
@@ -64,12 +70,18 @@ func (s *domainState) domainMustResolve(identity string) string {
 		}
 		// A place alias substitutes as a prefix: a field
 		// load through a copy of a struct is a field load
-		// through the struct it was copied from.
+		// through the struct it was copied from. The place
+		// ends where a field or index step begins, so the
+		// prefixes to try are the identity cut at each such
+		// step, longest first: the most specific place that
+		// holds an alias is the copy the load went through.
 		substituted := false
-		for place, alias := range s.mustAlias {
-			if len(identity) > len(place) && identity[:len(place)] == place &&
-				(identity[len(place)] == '.' || identity[len(place)] == '[') {
-				identity = alias + identity[len(place):]
+		for i := len(identity) - 1; i > 0; i-- {
+			if identity[i] != '.' && identity[i] != '[' {
+				continue
+			}
+			if alias, ok := s.mustAlias[identity[:i]]; ok {
+				identity = alias + identity[i:]
 				substituted = true
 				break
 			}
