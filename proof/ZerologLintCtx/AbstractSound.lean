@@ -11973,4 +11973,532 @@ theorem Inv.step_litCall {p : Prog} (hwf : p.wf = true)
     · exact absurd rfl hrparam
   · exact h.exceptionGhost_seqExec rfl
 
+/-- A captured root is a root. -/
+theorem capturedBy_root {p : Prog} {e v : Nat}
+    (h : capturedBy p e v = true) :
+    ∃ known, p.ops[v]? = some (.root known) := by
+  unfold capturedBy at h
+  rw [List.any_eq_true] at h
+  obtain ⟨b, -, hb⟩ := h
+  rw [List.any_eq_true] at hb
+  obtain ⟨x, -, hx⟩ := hb
+  cases hop : p.ops[x]? with
+  | none => simp only [hop] at hx; cases hx
+  | some op =>
+    cases op with
+    | load a =>
+      simp only [hop] at hx
+      cases hplace : p.place a with
+      | none => simp only [hplace] at hx; cases hx
+      | some P =>
+        simp only [hplace, Option.any_some] at hx
+        have hroot : P.root = v := by
+          simpa using hx
+        obtain ⟨r, path⟩ := P
+        simp only [] at hroot
+        subst hroot
+        exact place_root_op hplace
+    | store a w =>
+      simp only [hop] at hx
+      cases hplace : p.place a with
+      | none => simp only [hplace] at hx; cases hx
+      | some P =>
+        simp only [hplace, Option.any_some] at hx
+        have hroot : P.root = v := by
+          simpa using hx
+        obtain ⟨r, path⟩ := P
+        simp only [] at hroot
+        subst hroot
+        exact place_root_op hplace
+    | _ => simp only [hop] at hx; cases hx
+
+/-- Making a closure preserves the invariant: the snapshot holds the
+captured roots at their current addresses, and the closure value
+itself is no concrete object. -/
+theorem Inv.step_mkClosure {p : Prog} (hwf : p.wf = true)
+    (hshape : Shape p) {s : CState} (h : Inv p s) {x e : Nat}
+    (hx : (instrsOf p s.blk)[s.idx]? = some x)
+    (hop : p.ops[x]? = some (.mkClosure e)) :
+    ∃ h' : Inv p { s with
+        idx := s.idx + 1,
+        env := fun y => if y = x then
+          .closure e
+            (fun v => if capturedBy p e v then s.env v else .nil)
+            (fun v => capturedBy p e v = true ∧ s.defs v)
+          else s.env y,
+        defs := fun y => s.defs y ∨ y = x },
+      h'.R = h.R ∧ h'.ghost = h.ghost.seqExec (s.blk, s.idx) ∧
+      h'.a = abstractStates p (s.blk, s.idx + 1) := by
+  have ha_eq : h.a = abstractStates p (s.blk, s.idx) := by
+    rcases h.alphaPoint with heq | ⟨hnone, -, -, -, -⟩
+    · exact heq
+    · rw [hx] at hnone
+      cases hnone
+  have htransfer : transfer p (abstractStates p (s.blk, s.idx)) x =
+      (abstractStates p (s.blk, s.idx)).setVal x
+        (fun t => t = .obj (.site x)) := by
+    unfold transfer
+    rw [hop]
+  refine h.transport_sequential hwf hshape hx rfl rfl rfl rfl ?_ ?_ ?_
+    ?_ ?_ ?_ ?_ ?_ ?_ ?_ ?_ ?_ ?_ ?_ ?_ ?_ ?_ ?_ ?_ ?_ ?_
+  · exact h.deferShape
+  · intro d hd
+    exact Or.inl hd
+  · intro v hv
+    exact Or.inl hv
+  · intro v hv
+    rcases hv with hv | rfl
+    · exact Or.inl hv
+    · exact Or.inr (Or.inl rfl)
+  · intro v hvx _
+    simp only [hvx, if_false]
+  · refine prov_le_next_of_transfer hx ?_ ha_eq ?_
+    · intro ei r fresh hcall
+      rw [hop] at hcall
+      cases hcall
+    · intro o q hq
+      rw [htransfer]
+      unfold AState.setVal
+      rw [← ha_eq]
+      exact hq
+  · intro o
+    constructor <;> intro hfine <;> exact hfine
+  · refine provAll_next_of_transfer hx ?_ ha_eq h.provAll
+    intro ei r fresh hcall
+    rw [hop] at hcall
+    cases hcall
+  · intro m e' hm hdefs
+    by_cases hmx : m = x
+    · subst hmx
+      have he : e' = e := by
+        rw [hm] at hop
+        cases hop
+        rfl
+      subst he
+      refine ⟨_, _, by dsimp only; rw [if_pos rfl], fun v hv => ?_⟩
+      obtain ⟨hcap, hdefs_v⟩ := hv
+      obtain ⟨known, hr⟩ := capturedBy_root hcap
+      obtain ⟨inst, henv, hR⟩ := h.root_addr hwf hr hdefs_v
+      refine ⟨hcap, Or.inl hdefs_v, known, inst, hr, ?_, hR⟩
+      simp only [hcap, if_true]
+      exact henv
+    · rcases hdefs with hdefs | rfl
+      · obtain ⟨env, defs, henv, hshape'⟩ :=
+          h.snapShape m e' hm hdefs
+        refine ⟨env, defs, ?_, fun v hv => ?_⟩
+        · simp only [hmx, if_false]
+          exact henv
+        · obtain ⟨hcap, hdefsv, known, inst, hr, henvv, hR⟩ :=
+            hshape' v hv
+          exact ⟨hcap, Or.inl hdefsv, known, inst, hr, henvv, hR⟩
+      · exact absurd rfl hmx
+  · intro _
+    constructor
+    · intro b k hcon
+      rw [hop] at hcon
+      cases hcon
+    · intro b ix hcon
+      rw [hop] at hcon
+      cases hcon
+  · intro r known inst hr hdefs henv
+    have hrx : r ≠ x := by
+      intro hcon
+      subst hcon
+      rw [hop] at hr
+      cases hr
+    rcases hdefs with hdefs | rfl
+    · apply h.rootRel r known inst hr hdefs
+      simp only [hrx, if_false] at henv
+      exact henv
+    · exact absurd rfl hrx
+  · intro v hvnew _
+    rcases hvnew with rfl | ⟨param, arg, hlit, rfl⟩
+    · refine ⟨.obj (.site v), ?_,
+        sequential_vals_le_abstractStates hx ?_⟩
+      · simp only [if_true]
+        unfold ValToken
+        exact hop
+      · rw [htransfer]
+        unfold AState.setVal
+        simp
+    · rw [hop] at hlit
+      cases hlit
+  · intro v hvnew
+    apply sequential_defs_le_abstractStates hx
+    rw [htransfer]
+    unfold AState.setVal
+    rcases hvnew with rfl | ⟨param, arg, hlit, rfl⟩
+    · exact Or.inr rfl
+    · rw [hop] at hlit
+      cases hlit
+  · intro w T hholder hcase
+    rcases hcase with ⟨v, hvnew, hdefs, hw, hT⟩ |
+      ⟨m, e', env, defs, v, known, rfl, hdefs, hm, henv, hdefs',
+        hr, hw, hT⟩ |
+      ⟨cc, inst, path, hT, hR, hpath, hcell, hload⟩
+    · rcases hvnew with rfl | ⟨param, arg, hlit, rfl⟩
+      · refine Or.inr ⟨?_, ?_⟩
+        · intro except hsil o bobj hw' htok hval
+          rw [hw] at hw'
+          simp only [if_true] at hw'
+          cases hw'
+        · intro except hsil hnotsil htok o hw' hval hstrong
+          rw [hw] at hw'
+          simp only [if_true] at hw'
+          cases hw'
+      · rw [hop] at hlit
+        cases hlit
+    · rw [hop] at hm
+      cases hm
+      simp only [if_true] at henv
+      cases henv
+      obtain ⟨hcap, hdefs_v⟩ := hdefs'
+      refine Or.inl ⟨h.a.vals v, ?_, ?_, ?_⟩
+      · rw [hw]
+        simp only [hcap, if_true]
+        exact Holder.env hdefs_v
+          (operandOK_derived (by
+            unfold isDerivedOp
+            simp only [hr]))
+      · intro t ht
+        rw [hT]
+        have ht' : t = .addr ⟨rootObj v known, []⟩ := by
+          have hk := h.vals_kind hwf ht
+          unfold TokenKind at hk
+          simp only [hr] at hk
+          exact hk
+        subst ht'
+        apply (closed_abstractStates p (e, 0)).1
+        show derivedVals p (abstractStates p (e, 0)) v _
+        unfold derivedVals rootObj
+        cases known <;> simp [hr]
+      · obtain ⟨tok, ht, ha⟩ := h.alpha.1 v hdefs_v
+        refine ⟨tok, ha, ?_⟩
+        rw [hw]
+        simp only [hcap, if_true]
+        exact ht
+    · have hload_old : LoadableCell p h.R s inst cc := by
+        obtain ⟨r, known, hr, hdefs, henv, hRr, hobj⟩ := hload
+        have hrx : r ≠ x := by
+          intro hcon
+          subst hcon
+          rw [hop] at hr
+          cases hr
+        rcases hdefs with hdefs | rfl
+        · refine ⟨r, known, hr, hdefs, ?_, hRr, hobj⟩
+          simp only [hrx, if_false] at henv
+          exact henv
+        · exact absurd rfl hrx
+      refine Or.inl ⟨h.a.cells cc,
+        Holder.cell hR hpath hcell hload_old, ?_, ?_⟩
+      · intro t ht
+        rw [hT]
+        apply sequential_cells_le_abstractStates hx
+        rw [htransfer]
+        unfold AState.setVal
+        rw [← ha_eq]
+        exact ht
+      · exact h.holder_token_exists
+          (Holder.cell hR hpath hcell hload_old)
+  · refine h.alphaAddress_of_cells_mono
+      (s' := _) rfl rfl ?_ ?_
+    · refine cells_le_next_of_transfer hx ha_eq ?_
+      intro c t ht
+      rw [htransfer]
+      unfold AState.setVal
+      rw [← ha_eq]
+      exact ht
+    · intro w T hholder inst path hw
+      cases hholder with
+      | env hdefs hok =>
+        rename_i v
+        have hvx : v ≠ x := by
+          intro hcon
+          subst hcon
+          simp only [if_true] at hw
+          cases hw
+        rcases hdefs with hdefs | rfl
+        · refine ⟨h.a.vals v, ?_, fun t ht =>
+            sequential_vals_le_abstractStates hx (by
+              rw [htransfer]
+              unfold AState.setVal
+              simp only [hvx, if_false]
+              rw [← ha_eq]
+              exact ht)⟩
+          simp only [hvx, if_false]
+          exact Holder.env hdefs hok
+        · exact absurd rfl hvx
+      | cell hR hpath hcell hload =>
+        rename_i cc inst₀ path₀
+        have hload_old : LoadableCell p h.R s inst₀ cc := by
+          obtain ⟨r, known, hr, hdefs, henv, hRr, hobj⟩ := hload
+          have hrx : r ≠ x := by
+            intro hcon
+            subst hcon
+            rw [hop] at hr
+            cases hr
+          rcases hdefs with hdefs | rfl
+          · refine ⟨r, known, hr, hdefs, ?_, hRr, hobj⟩
+            simp only [hrx, if_false] at henv
+            exact henv
+          · exact absurd rfl hrx
+        exact ⟨h.a.cells cc, Holder.cell hR hpath hcell hload_old,
+          fun t ht => sequential_cells_le_abstractStates hx (by
+            rw [htransfer]
+            unfold AState.setVal
+            rw [← ha_eq]
+            exact ht)⟩
+      | frame hf hdefs hok =>
+        rename_i f v
+        exact ⟨_, Holder.frame hf hdefs hok, fun t ht => ht⟩
+      | defer hd hdefs hr =>
+        rename_i d v known
+        exact ⟨_, Holder.defer hd hdefs hr, fun t ht => ht⟩
+      | snap hdefs hm henv hdefs' hr =>
+        rename_i m e' v env defs known
+        by_cases hmx : m = x
+        · subst hmx
+          rw [hop] at hm
+          cases hm
+          simp only [if_true] at henv
+          cases henv
+          obtain ⟨hcap, hdefs_v⟩ := hdefs'
+          refine ⟨h.a.vals v, ?_, ?_⟩
+          · simp only [hcap, if_true]
+            exact Holder.env hdefs_v
+              (operandOK_derived (by
+                unfold isDerivedOp
+                simp only [hr]))
+          · intro t ht
+            have ht' : t = .addr ⟨rootObj v known, []⟩ := by
+              have hk := h.vals_kind hwf ht
+              unfold TokenKind at hk
+              simp only [hr] at hk
+              exact hk
+            subst ht'
+            apply (closed_abstractStates p (e, 0)).1
+            show derivedVals p (abstractStates p (e, 0)) v _
+            unfold derivedVals rootObj
+            cases known <;> simp [hr]
+        · rcases hdefs with hdefs | rfl
+          · have henv_old : s.env m = .closure e' env defs := by
+              simp only [hmx, if_false] at henv
+              exact henv
+            exact ⟨_, Holder.snap hdefs hm henv_old hdefs' hr,
+              fun t ht => ht⟩
+          · exact absurd rfl hmx
+  · refine h.alphaRoot_of_cells_mono
+      (s' := _) rfl rfl ?_ ?_
+    · refine cells_le_next_of_transfer hx ha_eq ?_
+      intro c t ht
+      rw [htransfer]
+      unfold AState.setVal
+      rw [← ha_eq]
+      exact ht
+    · intro r known inst hr hdefs henv
+      have hrx : r ≠ x := by
+        intro hcon
+        subst hcon
+        rw [hop] at hr
+        cases hr
+      rcases hdefs with hdefs | rfl
+      · refine Or.inl ⟨hdefs, ?_⟩
+        simp only [hrx, if_false] at henv
+        exact henv
+      · exact absurd rfl hrx
+  · exact h.execBefore_seqExec rfl rfl rfl
+  · exact h.allocExec_seqExec
+  · intro y inst hlatest
+    exact h.latestRel y inst hlatest
+  · intro r y hchain hstrong hdefs o henv
+    obtain ⟨ei, recv, fresh, hcall⟩ := chainOrigin_call hchain
+    have hrx : r ≠ x := by
+      intro hcon
+      subst hcon
+      rw [hop] at hcall
+      cases hcall
+    rcases hdefs with hdefs | rfl
+    · apply h.chainLatest r y hchain hstrong hdefs o
+      simp only [hrx, if_false] at henv
+      exact henv
+    · exact absurd rfl hrx
+  · exact h.exceptionGhost_seqExec rfl
+
+/-- Deferring a closure preserves the invariant: the deferred
+snapshot is the closure's snapshot, already held by the closure
+value. -/
+theorem Inv.step_deferFn {p : Prog} (hwf : p.wf = true)
+    (hshape : Shape p) {s : CState} (h : Inv p s)
+    {x e m : Nat} {env : Nat → CVal} {defs : Nat → Prop}
+    (hx : (instrsOf p s.blk)[s.idx]? = some x)
+    (hop : p.ops[x]? = some (.deferFn e))
+    (hdefs_m : s.defs m)
+    (hm : p.ops[m]? = some (.mkClosure e))
+    (henv_m : s.env m = .closure e env defs) :
+    ∃ h' : Inv p { s with
+        idx := s.idx + 1,
+        defers := (e, env, defs) :: s.defers },
+      h'.R = h.R ∧ h'.ghost = h.ghost.seqExec (s.blk, s.idx) ∧
+      h'.a = abstractStates p (s.blk, s.idx + 1) := by
+  have ha_eq : h.a = abstractStates p (s.blk, s.idx) := by
+    rcases h.alphaPoint with heq | ⟨hnone, -, -, -, -⟩
+    · exact heq
+    · rw [hx] at hnone
+      cases hnone
+  have htransfer : transfer p (abstractStates p (s.blk, s.idx)) x =
+      { abstractStates p (s.blk, s.idx) with
+        defs := fun y =>
+          (abstractStates p (s.blk, s.idx)).defs y ∨ y = x } := by
+    unfold transfer
+    rw [hop]
+  have hmx : m ≠ x := by
+    intro hcon
+    subst hcon
+    rw [hop] at hm
+    cases hm
+  refine h.transport_sequential hwf hshape hx rfl rfl rfl rfl ?_ ?_ ?_
+    ?_ ?_ ?_ ?_ ?_ ?_ ?_ ?_ ?_ ?_ ?_ ?_ ?_ ?_ ?_ ?_ ?_ ?_
+  · intro d hd
+    rcases List.mem_cons.mp hd with rfl | hd_old
+    · obtain ⟨env', defs', henv', hshape'⟩ :=
+        h.snapShape m e hm hdefs_m
+      rw [henv_m] at henv'
+      cases henv'
+      refine ⟨m, hm, ⟨s.blk, s.idx, x, hx, hop⟩, ?_⟩
+      intro v hv
+      obtain ⟨hcap, -, known, inst, hr, henv_v, hR⟩ :=
+        hshape' v hv
+      exact ⟨hcap, known, inst, hr, henv_v, hR⟩
+    · exact h.deferShape d hd_old
+  · intro d hd
+    rcases List.mem_cons.mp hd with rfl | hd_old
+    · exact Or.inr ⟨m, hmx, hm, hdefs_m, henv_m⟩
+    · exact Or.inl hd_old
+  · intro v hv
+    exact hv
+  · intro v hv
+    exact Or.inl hv
+  · intro v hvx _
+    rfl
+  · refine prov_le_next_of_transfer hx ?_ ha_eq ?_
+    · intro ei r fresh hcall
+      rw [hop] at hcall
+      cases hcall
+    · intro o q hq
+      rw [htransfer]
+      rw [← ha_eq]
+      exact hq
+  · intro o
+    constructor <;> intro hfine <;> exact hfine
+  · refine provAll_next_of_transfer hx ?_ ha_eq h.provAll
+    intro ei r fresh hcall
+    rw [hop] at hcall
+    cases hcall
+  · intro m' e' hm' hdefs
+    exact h.snapShape m' e' hm' hdefs
+  · intro _
+    constructor
+    · intro b k hcon
+      rw [hop] at hcon
+      cases hcon
+    · intro b ix hcon
+      rw [hop] at hcon
+      cases hcon
+  · intro r known inst hr hdefs henv
+    exact h.rootRel r known inst hr hdefs henv
+  · intro v hvnew hdefs
+    rcases hvnew with rfl | ⟨param, arg, hlit, rfl⟩
+    · obtain ⟨t, ht, ha⟩ := h.alpha.1 v hdefs
+      refine ⟨t, ht, sequential_vals_le_abstractStates hx ?_⟩
+      rw [htransfer, ← ha_eq]
+      exact ha
+    · rw [hop] at hlit
+      cases hlit
+  · intro v hvnew
+    apply sequential_defs_le_abstractStates hx
+    rw [htransfer]
+    rcases hvnew with rfl | ⟨param, arg, hlit, rfl⟩
+    · exact Or.inr rfl
+    · rw [hop] at hlit
+      cases hlit
+  · intro w T hholder hcase
+    rcases hcase with ⟨v, hvnew, hdefs, hw, hT⟩ |
+      ⟨m', e', env', defs', v, known, rfl, hdefs, hm', henv,
+        hdefs', hr, hw, hT⟩ |
+      ⟨cc, inst, path, hT, hR, hpath, hcell, hload⟩
+    · rcases hvnew with rfl | ⟨param, arg, hlit, rfl⟩
+      · obtain ⟨tok, ht, ha⟩ := h.alpha.1 v hdefs
+        refine Or.inl ⟨h.a.vals v, ?_, ?_, tok, ha, ?_⟩
+        · rw [hw]
+          exact Holder.env hdefs (operandOK_of_mem_instr hshape h.pointValid.1 (List.mem_of_getElem? hx))
+        · intro t ht'
+          rw [hT]
+          apply sequential_vals_le_abstractStates hx
+          rw [htransfer, ← ha_eq]
+          exact ht'
+        · rw [hw]
+          exact ht
+      · rw [hop] at hlit
+        cases hlit
+    · rw [hop] at hm'
+      cases hm'
+    · refine Or.inl ⟨h.a.cells cc,
+        Holder.cell hR hpath hcell hload, ?_, ?_⟩
+      · intro t ht
+        rw [hT]
+        apply sequential_cells_le_abstractStates hx
+        rw [htransfer, ← ha_eq]
+        exact ht
+      · exact h.holder_token_exists
+          (Holder.cell hR hpath hcell hload)
+  · refine h.alphaAddress_of_cells_mono
+      (s' := _) rfl rfl ?_ ?_
+    · refine cells_le_next_of_transfer hx ha_eq ?_
+      intro c t ht
+      rw [htransfer, ← ha_eq]
+      exact ht
+    · intro w T hholder inst path hw
+      cases hholder with
+      | env hdefs hok =>
+        rename_i v
+        refine ⟨h.a.vals v, ?_, fun t ht =>
+          sequential_vals_le_abstractStates hx (by
+            rw [htransfer, ← ha_eq]
+            exact ht)⟩
+        exact Holder.env hdefs hok
+      | cell hR hpath hcell hload =>
+        rename_i cc inst₀ path₀
+        exact ⟨h.a.cells cc, Holder.cell hR hpath hcell hload,
+          fun t ht => sequential_cells_le_abstractStates hx (by
+            rw [htransfer, ← ha_eq]
+            exact ht)⟩
+      | frame hf hdefs hok =>
+        rename_i f v
+        exact ⟨_, Holder.frame hf hdefs hok, fun t ht => ht⟩
+      | defer hd hdefs hr =>
+        rename_i d v known
+        rcases List.mem_cons.mp hd with rfl | hd_old
+        · exact ⟨_, Holder.snap hdefs_m hm henv_m hdefs hr,
+            fun t ht => ht⟩
+        · exact ⟨_, Holder.defer hd_old hdefs hr, fun t ht => ht⟩
+      | snap hdefs hm' henv hdefs' hr =>
+        rename_i m' e' v env' defs' known
+        exact ⟨_, Holder.snap hdefs hm' henv hdefs' hr,
+          fun t ht => ht⟩
+  · refine h.alphaRoot_of_cells_mono
+      (s' := _) rfl rfl ?_ ?_
+    · refine cells_le_next_of_transfer hx ha_eq ?_
+      intro c t ht
+      rw [htransfer, ← ha_eq]
+      exact ht
+    · intro r known inst hr hdefs henv
+      exact Or.inl ⟨hdefs, henv⟩
+  · exact h.execBefore_seqExec rfl rfl rfl
+  · exact h.allocExec_seqExec
+  · intro y inst hlatest
+    exact h.latestRel y inst hlatest
+  · intro r y hchain hstrong hdefs o henv
+    exact h.chainLatest r y hchain hstrong hdefs o henv
+  · exact h.exceptionGhost_seqExec rfl
+
 end Abstract
