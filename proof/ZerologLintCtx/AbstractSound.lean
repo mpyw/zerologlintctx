@@ -9261,4 +9261,410 @@ theorem holderReachTok_of_fields {p : Prog} (hwf : p.wf = true)
       unfold derivedVals rootObj
       cases known <;> simp [hr]
 
+
+/-! ## Preservation helpers -/
+
+theorem operandOK_of_mem_instr {p : Prog} (hshape : Shape p)
+    {b x : Nat} (hb : b < p.blocks.length)
+    (hx : x ∈ instrsOf p b) : operandOK p b x :=
+  Or.inr ⟨b, regionSame_refl hshape hb, Or.inl hx⟩
+
+theorem operandOK_of_mem_phi {p : Prog} (hshape : Shape p)
+    {b x : Nat} (hb : b < p.blocks.length)
+    (hx : x ∈ phisOf p b) : operandOK p b x :=
+  Or.inr ⟨b, regionSame_refl hshape hb, Or.inr hx⟩
+
+theorem operandOK_derived {p : Prog} {b y : Nat}
+    (h : isDerivedOp p y) : operandOK p b y :=
+  Or.inl h
+
+/-- A token of the invariant state has the kind its id's operation
+gives it, at the point or at a closure exit the return joined. -/
+theorem Inv.vals_kind {p : Prog} {s : CState} (h : Inv p s)
+    (hwf : p.wf = true) {v : Nat} {t : Token} (ht : h.a.vals v t) :
+    TokenKind p v t := by
+  rcases h.a_le with hle | ⟨-, -, -, -, hle⟩
+  · exact vals_kind_abstractStates hwf (hle.1 v t ht)
+  · rcases hle.1 v t ht with ht' | ht'
+    · exact vals_kind_abstractStates hwf ht'
+    · obtain ⟨b, hb, ht''⟩ := exitsJoin_vals_mem ht'
+      exact vals_kind_abstractStates hwf ht''
+
+/-- A defined root holds the address of its instance. -/
+theorem Inv.root_addr {p : Prog} {s : CState} (h : Inv p s)
+    (hwf : p.wf = true) {r : Nat} {known : Bool}
+    (hr : p.ops[r]? = some (.root known)) (hdefs : s.defs r) :
+    ∃ inst, s.env r = .addr inst [] ∧ h.R inst (rootObj r known) := by
+  obtain ⟨t, ht, ha⟩ := h.alpha.1 r hdefs
+  have hk := h.vals_kind hwf ha
+  unfold TokenKind at hk
+  simp only [hr] at hk
+  subst hk
+  cases henv : s.env r with
+  | addr inst path =>
+    unfold ValToken at ht
+    rw [henv] at ht
+    obtain ⟨hR, hpath⟩ := ht
+    simp only [PathCorr] at hpath
+    obtain ⟨rfl, -⟩ := hpath
+    exact ⟨inst, by simp [henv], hR⟩
+  | nil => unfold ValToken at ht; rw [henv] at ht; cases ht
+  | obj o => unfold ValToken at ht; rw [henv] at ht; cases ht
+  | ctx fresh => unfold ValToken at ht; rw [henv] at ht; cases ht
+  | closure e env defs =>
+    unfold ValToken at ht; rw [henv] at ht; cases ht
+
+/-- A defined value's token in the invariant state. -/
+theorem Inv.env_token {p : Prog} {s : CState} (h : Inv p s)
+    {v : Nat} (hdefs : s.defs v) :
+    ∃ t, ValToken p h.R s.iv (s.env v) t ∧ h.a.vals v t :=
+  h.alpha.1 v hdefs
+
+theorem exitsJoin_prov_mem {p : Prog} {X : Point → AState}
+    {bs : List Nat} {o : AObj} {q : Provenance}
+    (h : (exitsJoin p X bs).prov o q) :
+    ∃ b ∈ bs, (X (b, (instrsOf p b).length)).prov o q := by
+  unfold exitsJoin at h
+  obtain ⟨st, hst, hq⟩ := joinList_prov_mem h
+  obtain ⟨b, hb, rfl⟩ := List.mem_map.mp hst
+  exact ⟨b, hb, hq⟩
+
+/-- The invariant state's provenance is below the point's, or below
+the join a deferred return made. -/
+theorem Inv.prov_le_point {p : Prog} {s : CState} (h : Inv p s)
+    {o : AObj} {q : Provenance} (hq : h.a.prov o q) :
+    (abstractStates p (s.blk, s.idx)).prov o q ∨
+    ∃ b ∈ (closureEntries p).flatMap (bodyBlocks p),
+      (abstractStates p (b, (instrsOf p b).length)).prov o q := by
+  rcases h.a_le with hle | ⟨-, -, -, -, hle⟩
+  · exact Or.inl (hle.2.2.1 o q hq)
+  · rcases hle.2.2.1 o q hq with hq' | hq'
+    · exact Or.inl hq'
+    · obtain ⟨b, hb, hq''⟩ := exitsJoin_prov_mem hq'
+      exact Or.inr ⟨b, hb, hq''⟩
+
+
+theorem wf_instr_op {p : Prog} (hwf : p.wf = true) {b x : Nat}
+    (hx : x ∈ instrsOf p b) :
+    ∃ op, p.ops[x]? = some op ∧
+      (∀ edges, op ≠ .phi edges) ∧
+      (∀ args, op ≠ Op.litParam args) ∧
+      (∀ base k, op ≠ .fieldAddr base k) ∧
+      (∀ base ix, op ≠ .indexAddr base ix) ∧
+      op ≠ .root false := by
+  have hc := Prog.wf_core hwf
+  unfold Prog.wfCore at hc
+  simp only [Bool.and_eq_true] at hc
+  unfold instrsOf at hx
+  cases hb : p.blocks[b]? with
+  | none => simp [hb] at hx
+  | some blk =>
+    simp only [hb, Option.map_some, Option.getD_some] at hx
+    have hblk := (List.all_eq_true.1 hc.1.2) blk
+      (List.mem_of_getElem? hb)
+    simp only [Bool.and_eq_true] at hblk
+    have hx' := (List.all_eq_true.1 hblk.2) x hx
+    cases hop : p.ops[x]? with
+    | none => simp [hop] at hx'
+    | some op =>
+      refine ⟨op, rfl, ?_, ?_, ?_, ?_, ?_⟩
+      · intro edges h; cases h; simp [hop] at hx'
+      · intro args h; cases h; simp [hop] at hx'
+      · intro base k h; cases h; simp [hop] at hx'
+      · intro base ix h; cases h; simp [hop] at hx'
+      · intro h; cases h; simp [hop] at hx'
+
+/-- A Phi's token anywhere is in the abstract state at its block's
+entry, where the edges join. -/
+theorem Support.phi_vals {p : Prog} (hwf : p.wf = true)
+    (hshape : Shape p) {b v : Nat} {t : Token}
+    (hv : v ∈ phisOf p b) {pt : Point}
+    (h : Support p pt (.inl (v, t))) :
+    (abstractStates p (b, 0)).vals v t := by
+  obtain ⟨edges, hedge⟩ := wf_phi_op hwf hv
+  have key : ∀ (pt : Point) (s : (Nat × Token) ⊕ (ACell × Token)),
+      Support p pt s → s = .inl (v, t) →
+      (abstractStates p (b, 0)).vals v t := by
+    intro pt s h
+    induction h with
+    | valDerivedRoot hop =>
+      intro hs
+      cases hs
+      rw [hedge] at hop
+      cases hop
+    | valDerivedField hop hsel h ih =>
+      intro hs
+      cases hs
+      rw [hedge] at hop
+      cases hop
+    | valDerivedIndex hop hsel h ih =>
+      intro hs
+      cases hs
+      rw [hedge] at hop
+      cases hop
+    | valDerivedLitParam hop ha h ih =>
+      intro hs
+      cases hs
+      rw [hedge] at hop
+      cases hop
+    | valSequentialVal hx hres h ht ih =>
+      rename_i bb i x y w tt
+      intro hs
+      cases hs
+      rcases hres with rfl | ⟨param, arg, hlit, rfl⟩
+      · obtain ⟨op, hop, hphi, -⟩ :=
+          wf_instr_op hwf (List.mem_of_getElem? hx)
+        rw [hedge] at hop
+        cases hop
+        exact absurd rfl (hphi edges)
+      · have hc := Prog.wf_core hwf
+        unfold Prog.wfCore at hc
+        simp only [Bool.and_eq_true] at hc
+        have hx' := (List.all_eq_true.1 hc.1.1.2) (Op.litCall v arg)
+          (List.mem_of_getElem? hlit)
+        cases hp : p.ops[v]? with
+        | none => simp [hp] at hx'
+        | some op =>
+          cases op <;> simp [hp] at hx'
+          rw [hedge] at hp
+          cases hp
+    | valSequentialCell hx hres h ht ih =>
+      rename_i bb i x y c tt
+      intro hs
+      cases hs
+      rcases hres with rfl | ⟨param, arg, hlit, rfl⟩
+      · obtain ⟨op, hop, hphi, -⟩ :=
+          wf_instr_op hwf (List.mem_of_getElem? hx)
+        rw [hedge] at hop
+        cases hop
+        exact absurd rfl (hphi edges)
+      · have hc := Prog.wf_core hwf
+        unfold Prog.wfCore at hc
+        simp only [Bool.and_eq_true] at hc
+        have hx' := (List.all_eq_true.1 hc.1.1.2) (Op.litCall v arg)
+          (List.mem_of_getElem? hlit)
+        cases hp : p.ops[v]? with
+        | none => simp [hp] at hx'
+        | some op =>
+          cases op <;> simp [hp] at hx'
+          rw [hedge] at hp
+          cases hp
+    | valSequentialLeaf hx hres ht hleaf =>
+      rename_i bb i x y tt
+      intro hs
+      cases hs
+      rcases hres with rfl | ⟨param, arg, hlit, rfl⟩
+      · obtain ⟨op, hop, hphi, -⟩ :=
+          wf_instr_op hwf (List.mem_of_getElem? hx)
+        rw [hedge] at hop
+        cases hop
+        exact absurd rfl (hphi edges)
+      · have hc := Prog.wf_core hwf
+        unfold Prog.wfCore at hc
+        simp only [Bool.and_eq_true] at hc
+        have hx' := (List.all_eq_true.1 hc.1.1.2) (Op.litCall v arg)
+          (List.mem_of_getElem? hlit)
+        cases hp : p.ops[v]? with
+        | none => simp [hp] at hx'
+        | some op =>
+          cases op <;> simp [hp] at hx'
+          rw [hedge] at hp
+          cases hp
+    | valSequentialSame hx h ht ih =>
+      intro hs
+      exact ih hs
+    | valCallFnBody hx hop hbb h ih =>
+      intro hs
+      exact ih hs
+    | valEnter hq hrel hphi h ih =>
+      rename_i q bb y c tt
+      intro hs
+      cases hs
+      rcases hphi with hy | rfl
+      · have hbb : bb = b :=
+          hshape.2.2.2.2.2.2.2.2.1 bb b v hy hv
+        subst hbb
+        have ht : (abstractStates p (exitPoint p q)).vals c t :=
+          h.abstract
+        exact (enterBlock_le_abstractStates_of_pred hq).1 v t
+          (hrel _ ht)
+      · exact ih rfl
+    | valClosure he hcomp h ih =>
+      intro hs
+      exact ih hs
+    | valEscaping hbb h ih =>
+      intro hs
+      exact ih hs
+    | cellInitial hobj =>
+      intro hs
+      cases hs
+    | cellSequentialCell hx h ht ih =>
+      intro hs
+      cases hs
+    | cellSequentialVal hx h ht ih =>
+      intro hs
+      cases hs
+    | cellSequentialLeaf hx ht hleaf =>
+      intro hs
+      cases hs
+    | cellCallFnBody hx hop hbb h ih =>
+      intro hs
+      cases hs
+    | cellEnter hq h ih =>
+      intro hs
+      cases hs
+    | cellClosure he hcomp h ih =>
+      intro hs
+      cases hs
+    | cellEscaping hbb h ih =>
+      intro hs
+      cases hs
+  exact key pt _ h rfl
+
+
+/-- An instruction's token anywhere is in the abstract state after
+it, where its transfer joins. -/
+theorem Support.instr_vals_after {p : Prog} (hwf : p.wf = true)
+    (hshape : Shape p)
+    {b i x : Nat} {t : Token}
+    (hx : (instrsOf p b)[i]? = some x) {pt : Point}
+    (h : Support p pt (.inl (x, t))) :
+    (abstractStates p (b, i + 1)).vals x t := by
+  have key : ∀ (pt : Point) (s : (Nat × Token) ⊕ (ACell × Token)),
+      Support p pt s → s = .inl (x, t) →
+      (abstractStates p (b, i + 1)).vals x t := by
+    intro pt s h
+    induction h with
+    | valDerivedRoot hop =>
+      intro hs
+      cases hs
+      rename_i known
+      cases known with
+      | false =>
+        obtain ⟨op, hopx, -, -, -, -, hroot⟩ :=
+          wf_instr_op hwf (List.mem_of_getElem? hx)
+        rw [hop] at hopx
+        cases hopx
+        exact absurd rfl hroot
+      | true =>
+        apply (closed_abstractStates p _).1
+        show derivedVals p (abstractStates p (b, i + 1)) x _
+        unfold derivedVals
+        simp [hop]
+    | valDerivedField hop hsel h ih =>
+      intro hs
+      cases hs
+      obtain ⟨op, hopx, -, -, hfield, -⟩ :=
+        wf_instr_op hwf (List.mem_of_getElem? hx)
+      rw [hop] at hopx
+      cases hopx
+      exact absurd rfl (hfield _ _)
+    | valDerivedIndex hop hsel h ih =>
+      intro hs
+      cases hs
+      obtain ⟨op, hopx, -, -, -, hindex, -⟩ :=
+        wf_instr_op hwf (List.mem_of_getElem? hx)
+      rw [hop] at hopx
+      cases hopx
+      exact absurd rfl (hindex _ _)
+    | valDerivedLitParam hop ha h ih =>
+      intro hs
+      cases hs
+      obtain ⟨op, hopx, -, hparam, -⟩ :=
+        wf_instr_op hwf (List.mem_of_getElem? hx)
+      rw [hop] at hopx
+      cases hopx
+      exact absurd rfl (hparam _)
+    | valSequentialVal hx' hres h ht ih =>
+      rename_i bb ii xx y w tt
+      intro hs
+      cases hs
+      rcases hres with rfl | ⟨param, arg, hlit, rfl⟩
+      · obtain ⟨rfl, rfl⟩ :=
+          hshape.2.2.2.2.2.2.2.1 bb ii b i x hx' hx
+        exact sequential_vals_le_abstractStates hx ht
+      · obtain ⟨args, hpar, -⟩ := Prog.wf_lit hwf hlit
+        obtain ⟨op, hopx, -, hparam, -⟩ :=
+          wf_instr_op hwf (List.mem_of_getElem? hx)
+        rw [hpar] at hopx
+        cases hopx
+        exact absurd rfl (hparam args)
+    | valSequentialCell hx' hres h ht ih =>
+      rename_i bb ii xx y c tt
+      intro hs
+      cases hs
+      rcases hres with rfl | ⟨param, arg, hlit, rfl⟩
+      · obtain ⟨rfl, rfl⟩ :=
+          hshape.2.2.2.2.2.2.2.1 bb ii b i x hx' hx
+        exact sequential_vals_le_abstractStates hx ht
+      · obtain ⟨args, hpar, -⟩ := Prog.wf_lit hwf hlit
+        obtain ⟨op, hopx, -, hparam, -⟩ :=
+          wf_instr_op hwf (List.mem_of_getElem? hx)
+        rw [hpar] at hopx
+        cases hopx
+        exact absurd rfl (hparam args)
+    | valSequentialLeaf hx' hres ht hleaf =>
+      rename_i bb ii xx y tt
+      intro hs
+      cases hs
+      rcases hres with rfl | ⟨param, arg, hlit, rfl⟩
+      · obtain ⟨rfl, rfl⟩ :=
+          hshape.2.2.2.2.2.2.2.1 bb ii b i x hx' hx
+        exact sequential_vals_le_abstractStates hx ht
+      · obtain ⟨args, hpar, -⟩ := Prog.wf_lit hwf hlit
+        obtain ⟨op, hopx, -, hparam, -⟩ :=
+          wf_instr_op hwf (List.mem_of_getElem? hx)
+        rw [hpar] at hopx
+        cases hopx
+        exact absurd rfl (hparam args)
+    | valSequentialSame hx' h ht ih =>
+      intro hs
+      exact ih hs
+    | valCallFnBody hx' hop hbb h ih =>
+      intro hs
+      exact ih hs
+    | valEnter hq hrel hphi h ih =>
+      rename_i q bb y c tt
+      intro hs
+      cases hs
+      rcases hphi with hy | rfl
+      · obtain ⟨edges, hedge⟩ := wf_phi_op hwf hy
+        obtain ⟨op, hopx, hphi', -⟩ :=
+          wf_instr_op hwf (List.mem_of_getElem? hx)
+        rw [hedge] at hopx
+        cases hopx
+        exact absurd rfl (hphi' edges)
+      · exact ih rfl
+    | valClosure he hcomp h ih =>
+      intro hs
+      exact ih hs
+    | valEscaping hbb h ih =>
+      intro hs
+      exact ih hs
+    | cellInitial hobj =>
+      intro hs
+      cases hs
+    | cellSequentialCell hx' h ht ih =>
+      intro hs
+      cases hs
+    | cellSequentialVal hx' h ht ih =>
+      intro hs
+      cases hs
+    | cellSequentialLeaf hx' ht hleaf =>
+      intro hs
+      cases hs
+    | cellCallFnBody hx' hop hbb h ih =>
+      intro hs
+      cases hs
+    | cellEnter hq h ih =>
+      intro hs
+      cases hs
+    | cellClosure he hcomp h ih =>
+      intro hs
+      cases hs
+    | cellEscaping hbb h ih =>
+      intro hs
+      cases hs
+  exact key pt _ h rfl
+
 end Abstract
