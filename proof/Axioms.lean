@@ -2,6 +2,12 @@ import ZerologLintCtx
 
 -- verify.sh reads what these print: each theorem may rest only on Lean's
 -- standard axioms, so none of them is proved with sorry.
+#print axioms ZerologLintCtx.Abstract.AState.bot_le
+#print axioms ZerologLintCtx.Abstract.AState.le_join_left
+#print axioms ZerologLintCtx.Abstract.AState.le_join_right
+#print axioms ZerologLintCtx.Abstract.AState.le_refl
+#print axioms ZerologLintCtx.Abstract.silent_nil
+#print axioms ZerologLintCtx.Abstract.silent_unknown
 #print axioms ZerologLintCtx.accepts_needed
 #print axioms ZerologLintCtx.allCalls_needed
 #print axioms ZerologLintCtx.allocStops_needed

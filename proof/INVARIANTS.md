@@ -466,3 +466,34 @@ The exporter refuses the shapes where the two walks need not agree
 `knownGaps` in `internal/zerologapi/lean_test.go` lists where `Classify`
 differs from zerolog: `Context.CreateDict`, which carries the context. The test
 fails when a gap closes.
+
+## The abstract domain of the redesign (`ZerologLintCtx/Abstract.lean`, #454)
+
+Step 2 of the migration in [Redesign](../docs/REDESIGN.md): the domain as
+definitions, and the soundness statement, with no proof yet and no Go
+change. Nothing in this section is a claim the proofs hold; it is the
+contract the Go prototype is written against, and the statement the
+proof in step 5 is to prove.
+
+| Definition | What it is |
+| --- | --- |
+| `Abstract.AObj`, `Abstract.Token`, `Abstract.ACell` | An abstract object per allocation site and one unknown object per type; a token is nil, an object, the address of a cell, or unknown; a cell is an object and the selections from it |
+| `Abstract.Provenance`, `Abstract.MustContext`, `Abstract.DisabledAlone` | The context state of an object: `none`, `event`, `context`, `stored`, `fresh`, `disabled`, `unknown`; must-context is a non-empty subset of `{event, context, stored}` |
+| `Abstract.AState`, `Abstract.AState.join` | What each value and cell may hold, the state of each object, each context value, and which values are defined; the join is pointwise union |
+| `Abstract.transfer`, `Abstract.callTransfer` | One instruction form at a time; a zerolog call by `Entry.effect`. A store is a weak update, and a strong update only where `Abstract.strongStore` allows it; an in-place `Ctx` or `Discard` replaces the provenance only where `Abstract.strongObject` allows it and the receiver must hold that object alone; an unseen call havocs what the state can reach |
+| `Abstract.flow`, `Abstract.abstractStates` | The flow equations over program points — Phis on the entering edge, a called closure entered from its calls and left after each, a deferred closure entered from the returns, an escaping closure entered from and left to every point — and their least fixpoint, as the intersection of the pre-fixpoints |
+| `Abstract.Silent`, `Abstract.silentAt` | A terminator is silent when every token its receiver may hold is nil, an object that must have context, or an object `disabled` alone |
+| `Abstract.CStep`, `Abstract.CReach` | A concrete semantics beside `Prog` that can alias: object identity and a heap `Event.Ctx` and `Event.Discard` change in place, two pointer parameters that may hold one instance, a call that writes any cell, and a closure that captures the instance of its iteration and may store |
+| `Abstract.Soundness` | The statement: for a `Prog.wf` program, every run, and every terminator or direct log call it reaches with a defined receiver, a silent abstract state at that point logs an event that is nil, disabled, or carries the context. A `Prop` definition, not a theorem; nothing may use it as a fact until the proof lands |
+
+The hypotheses are in the header of `Abstract.lean`: a deferred call
+runs at a return and no panic runs it earlier, a sent event keeps its
+context, the `fresh` flag of a call is accurate, and `Entry.effect` is
+what a zerolog call does to the context. What `Prog` cannot say yet is
+recorded at the definition it limits: no branch condition, so nil-check
+refinement is defined and not applied; no type on a root, so every
+pointer parameter shares the one unknown object; no context value, so a
+call carries the `fresh` flag; a func literal only returning its
+parameter; an unseen call with no arguments, whose havoc is over what
+the state can reach; and a deferred terminator only as a terminator in
+a deferred closure's body.
