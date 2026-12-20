@@ -24,7 +24,8 @@ func (ctx *fixpointContext) transferMakeClosure(st *domainState, instr *ssa.Make
 	for i, binding := range instr.Bindings {
 		cell := domainCell{obj: obj, path: "bind" + strconv.Itoa(i)}
 		e.cellTypes[cell] = binding.Type()
-		ctx.transferStoreCell(st, cell, ctx.transferValue(st, binding), binding.Type(), true, false)
+		val := ctx.transferValue(st, binding)
+		ctx.transferStoreCell(st, cell, val, binding.Type(), true, false)
 	}
 	creation := ctx.transferCreationState(st, obj)
 	if cur, ok := e.closureCreations[obj]; ok {
@@ -317,7 +318,12 @@ func (ctx *fixpointContext) transferResolveCall(st *domainState, cc *ssa.CallCom
 		return []transferCallPlan{{kind: transferCallBuiltin, builtin: builtin.Name(), args: args, result: result}}
 	}
 	if fn := cc.StaticCallee(); fn != nil {
-		if tf, isFunc := fn.Object().(*types.Func); isFunc {
+		// A synthetic wrapper's Object is the method it wraps,
+		// but its receiver is a binding or an argument of the
+		// wrapper, not the first argument of the call: it is
+		// resolved by the wrapper plan below, not as a
+		// declared zerolog call.
+		if tf, isFunc := fn.Object().(*types.Func); isFunc && (fn.Synthetic == "" || fn.Synthetic == "from type information") {
 			if plan, ok := ctx.transferDeclaredPlan(st, cc, fn, tf, args, result); ok {
 				return []transferCallPlan{plan}
 			}
@@ -442,7 +448,7 @@ func transferIsSyncPool(t types.Type) bool {
 // and for a wrapper of a function of the package, which are taken
 // by functionSummary.
 func (ctx *fixpointContext) transferWrapperPlan(st *domainState, cc *ssa.CallCommon, fn *ssa.Function, bindings, args []domainValue, result types.Type) (transferCallPlan, bool) {
-	if fn == nil || fn.Synthetic == "" {
+	if fn == nil || (fn.Synthetic == "" || fn.Synthetic == "from type information") {
 		return transferCallPlan{}, false
 	}
 	for _, b := range fn.Blocks {

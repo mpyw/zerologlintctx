@@ -419,7 +419,7 @@ func (e *fixpointEngine) transferCellOfAddr(obj int) domainCell {
 // load reads the value at the addresses addr may hold.
 func (ctx *fixpointContext) transferLoad(st *domainState, addr domainValue, addrVal ssa.Value, typ types.Type) domainValue {
 	e := ctx.e
-	if fact, ok := st.domainMustCellOf(addr, transferMustIdentity(addrVal)); ok {
+	if fact, ok := st.domainMustCellOf(addr, ctx.transferMustIdentity(addrVal)); ok {
 		// The store through this same token set is the write
 		// this load reads; the may cells keep what another
 		// reference may read.
@@ -658,15 +658,15 @@ func (ctx *fixpointContext) transferStore(st *domainState, addr domainValue, add
 		ctx.transferHavoc(st, transferCallPlan{args: []domainValue{val}})
 	}
 	if valVal != nil {
-		st.domainSetMustAlias(transferMustIdentity(addrVal)+"*",
-			st.domainMustResolve(transferMustIdentity(valVal)))
+		st.domainSetMustAlias(ctx.transferMustIdentity(addrVal)+"*",
+			st.domainMustResolve(ctx.transferMustIdentity(valVal)))
 	}
 	if !addr.hasToken(domainTokenUnknown) && len(targets) > 0 {
 		// Guarded by the address token set: a load through the
 		// same set reads this store, however weak the may
 		// update was. Set after havoc, which drops facts: the
 		// store itself is the last write to its targets.
-		e.domainSetMustCell(st, ctx.fn, addr, transferMustIdentity(addrVal), targets, val)
+		e.domainSetMustCell(st, ctx.fn, addr, ctx.transferMustIdentity(addrVal), targets, val)
 	}
 }
 

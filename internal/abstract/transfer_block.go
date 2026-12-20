@@ -518,24 +518,39 @@ func (ctx *fixpointContext) transferRetypeValue(instr ssa.Instruction, val domai
 // same choice on every run that reaches both; two receives,
 // two calls and two Phis are different choices however alike
 // their token sets are.
-func transferMustIdentity(v ssa.Value) string {
-	return transferMustIdentitySeen(v, make(map[ssa.Value]bool))
+func (ctx *fixpointContext) transferMustIdentity(v ssa.Value) string {
+	if v == nil {
+		return ""
+	}
+	if identity, ok := ctx.e.identityCache[v]; ok {
+		return identity
+	}
+	identity := ctx.transferMustIdentitySeen(v, make(map[ssa.Value]bool))
+	ctx.e.identityCache[v] = identity
+	return identity
 }
 
-func transferMustIdentitySeen(v ssa.Value, seen map[ssa.Value]bool) string {
+func (ctx *fixpointContext) transferMustIdentitySeen(v ssa.Value, seen map[ssa.Value]bool) (identity string) {
 	if v == nil || seen[v] {
 		return ""
 	}
+	if identity, ok := ctx.e.identityCache[v]; ok {
+		return identity
+	}
 	seen[v] = true
-	defer delete(seen, v)
+	defer func() {
+		delete(seen, v)
+		if identity != "" {
+			ctx.e.identityCache[v] = identity
+		}
+	}()
 	switch v := v.(type) {
 	case *ssa.Phi:
 		// A Phi whose edges all hold one choice is that
 		// choice: a variable reassigned a chain on itself
 		// in a branch is still the event it was.
-		identity := ""
 		for _, edge := range v.Edges {
-			edgeIdentity := transferMustIdentitySeen(edge, seen)
+			edgeIdentity := ctx.transferMustIdentitySeen(edge, seen)
 			if edgeIdentity == "" {
 				continue
 			}
@@ -554,33 +569,33 @@ func transferMustIdentitySeen(v ssa.Value, seen map[ssa.Value]bool) string {
 		if fn := v.Call.StaticCallee(); fn != nil && len(v.Call.Args) > 0 {
 			if tf, isFunc := fn.Object().(*types.Func); isFunc &&
 				zerologapi.Classify(tf).SameAsRecv {
-				return transferMustIdentitySeen(v.Call.Args[0], seen)
+				return ctx.transferMustIdentitySeen(v.Call.Args[0], seen)
 			}
 		}
 	case *ssa.Convert:
-		return transferMustIdentitySeen(v.X, seen)
+		return ctx.transferMustIdentitySeen(v.X, seen)
 	case *ssa.ChangeType:
-		return transferMustIdentitySeen(v.X, seen)
+		return ctx.transferMustIdentitySeen(v.X, seen)
 	case *ssa.ChangeInterface:
-		return transferMustIdentitySeen(v.X, seen)
+		return ctx.transferMustIdentitySeen(v.X, seen)
 	case *ssa.MakeInterface:
-		return transferMustIdentitySeen(v.X, seen)
+		return ctx.transferMustIdentitySeen(v.X, seen)
 	case *ssa.TypeAssert:
-		return transferMustIdentitySeen(v.X, seen)
+		return ctx.transferMustIdentitySeen(v.X, seen)
 	case *ssa.Field:
-		return transferMustIdentitySeen(v.X, seen) + "." + strconv.Itoa(v.Field)
+		return ctx.transferMustIdentitySeen(v.X, seen) + "." + strconv.Itoa(v.Field)
 	case *ssa.Extract:
-		return transferMustIdentitySeen(v.Tuple, seen) + "." + strconv.Itoa(v.Index)
+		return ctx.transferMustIdentitySeen(v.Tuple, seen) + "." + strconv.Itoa(v.Index)
 	case *ssa.UnOp:
 		if v.Op == token.MUL {
-			return transferMustIdentitySeen(v.X, seen) + "*"
+			return ctx.transferMustIdentitySeen(v.X, seen) + "*"
 		}
 	case *ssa.FieldAddr:
-		return transferMustIdentitySeen(v.X, seen) + "." + strconv.Itoa(v.Field) + "&"
+		return ctx.transferMustIdentitySeen(v.X, seen) + "." + strconv.Itoa(v.Field) + "&"
 	case *ssa.IndexAddr:
-		return transferMustIdentitySeen(v.X, seen) + "[" + transferMustIdentity(v.Index) + "]&"
+		return ctx.transferMustIdentitySeen(v.X, seen) + "[" + ctx.transferMustIdentity(v.Index) + "]&"
 	case *ssa.Slice:
-		return transferMustIdentitySeen(v.X, seen) + "[:]"
+		return ctx.transferMustIdentitySeen(v.X, seen) + "[:]"
 	}
 	return fmt.Sprintf("%p", v)
 }

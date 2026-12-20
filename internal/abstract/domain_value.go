@@ -299,6 +299,7 @@ func (v domainValue) hasToken(t domainToken) bool {
 //
 //declscope:shared // the abstract domain, read by every other stage
 func (v *domainValue) addToken(t domainToken) {
+	v.bottom = false
 	v.points.add(t)
 }
 

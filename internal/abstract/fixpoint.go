@@ -100,6 +100,10 @@ type fixpointEngine struct {
 	analyzedEscapedVersion map[*ssa.Function]int
 	// identityAncestors caches transferIdentityAncestors by value.
 	identityAncestors map[ssa.Value]map[ssa.Value]bool
+	// identityCache memoizes transferMustIdentity by value: a
+	// chain of Phis each holding the previous one is otherwise
+	// exponential in the length of the chain.
+	identityCache map[ssa.Value]string
 }
 
 // fixpointStats is the size of the analysis, for the debug log:
@@ -140,6 +144,7 @@ func newFixpointEngine() *fixpointEngine {
 		entryWeakIDs:            make(map[*ssa.Function]map[int64]bool),
 		unknownValues:           make(map[string]domainValue),
 		writtenCells:            make(map[*ssa.Function]map[domainCell]bool),
+		identityCache:           make(map[ssa.Value]string),
 	}
 }
 
@@ -261,7 +266,13 @@ func (e *fixpointEngine) seedUnreached() bool {
 		if fn == nil || e.escaped[obj] {
 			continue
 		}
-		if entry, ok := e.entries[fn]; ok && entry != nil && !entry.bottom {
+		if entry, ok := e.entries[fn]; ok && entry != nil && !entry.bottom &&
+			fn.Synthetic == "" {
+			// A literal with an entry from its calls is
+			// judged there. A synthetic wrapper's calls are
+			// taken by the wrapper plan, so its entry is
+			// only these creations, joined over every
+			// binding it was made with.
 			continue
 		}
 		// The bindings are the captured values at creation.

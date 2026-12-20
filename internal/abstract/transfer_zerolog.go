@@ -17,6 +17,25 @@ import (
 // plan's position in ctx.deferredInstr.
 func (ctx *fixpointContext) transferZerolog(st *domainState, instr ssa.Instruction, cc *ssa.CallCommon, plan transferCallPlan, mode transferCallMode) domainValue {
 	api := plan.api
+	if plan.hasRecv && (api.Recv == zerologapi.TypeLogger || api.Recv == zerologapi.TypeContext) {
+		// A bound method on a Logger or Context variable
+		// binds its address; the receiver is what the
+		// address holds at the call.
+		recv := domainValue{}
+		for _, t := range plan.recv.points.tokens {
+			if t >= 0 {
+				if ptr, isPtr := types.Unalias(ctx.e.objects[t].typ).Underlying().(*types.Pointer); isPtr &&
+					zerologapi.TypeOf(ptr.Elem()) == api.Recv {
+					recv.joinInto(ctx.transferLoad(st, domainObjectValue(int(t)), plan.recvVal, ptr.Elem()))
+					continue
+				}
+			}
+			recv.addToken(t)
+		}
+		if len(plan.recv.points.tokens) > 0 {
+			plan.recv = recv
+		}
+	}
 	// A func literal or interface value given to zerolog may be
 	// called by it, as a marshaler or a hook is: it escapes.
 	for _, arg := range plan.args {
@@ -71,7 +90,7 @@ func (ctx *fixpointContext) transferZerolog(st *domainState, instr ssa.Instructi
 			}
 		}
 		if mode != transferModeGo {
-			ctx.e.domainSetMustProv(st, ctx.fn, plan.recv, transferMustIdentity(plan.recvVal), domainProvDisabled)
+			ctx.e.domainSetMustProv(st, ctx.fn, plan.recv, ctx.transferMustIdentity(plan.recvVal), domainProvDisabled)
 		}
 		return domainTokenValue(domainTokenNil)
 	case zerologapi.KindInPlaceUpdate:
@@ -92,7 +111,7 @@ func (ctx *fixpointContext) transferZerolog(st *domainState, instr ssa.Instructi
 		}
 		prov := domainProvNone
 		if plan.hasRecv {
-			prov = ctx.transferRecvProv(st, plan.recv, transferMustIdentity(plan.recvVal), api.Keeps)
+			prov = ctx.transferRecvProv(st, plan.recv, ctx.transferMustIdentity(plan.recvVal), api.Keeps)
 		}
 		return ctx.transferMakeZerologValue(st, instr, api.Result, plan.result, prov, plan.recv)
 	}
@@ -132,7 +151,7 @@ func (ctx *fixpointContext) transferVerdictRecv(plan transferCallPlan, st *domai
 			}
 		}
 	}
-	if prov, ok := st.domainMustProvOf(recv, transferMustIdentity(plan.recvVal)); ok {
+	if prov, ok := st.domainMustProvOf(recv, ctx.transferMustIdentity(plan.recvVal)); ok {
 		// The in-place call on this same token set set the
 		// provenance this verdict reads.
 		return !(prov.mustHaveContext() || prov == domainProvDisabled)
@@ -241,13 +260,13 @@ func (ctx *fixpointContext) transferSource(st *domainState, instr ssa.Instructio
 			}
 		}
 		if mode != transferModeGo {
-			ctx.e.domainSetMustProv(st, ctx.fn, plan.recv, transferMustIdentity(plan.recvVal), prov)
+			ctx.e.domainSetMustProv(st, ctx.fn, plan.recv, ctx.transferMustIdentity(plan.recvVal), prov)
 		}
 		return plan.recv.clone()
 	case zerologapi.TypeContext:
 		// Context.Ctx makes a Context whose Logger carries the
 		// context, joined with what the receiver already had.
-		kept := ctx.transferRecvProv(st, plan.recv, transferMustIdentity(plan.recvVal), api.Keeps)
+		kept := ctx.transferRecvProv(st, plan.recv, ctx.transferMustIdentity(plan.recvVal), api.Keeps)
 		kept &^= domainProvNone | domainProvFresh | domainProvUnknown
 		return ctx.transferMakeZerologValue(st, instr, api.Result, plan.result, kept|prov, plan.recv)
 	default:
@@ -278,7 +297,7 @@ func (ctx *fixpointContext) transferUpdateContext(st *domainState, instr ssa.Ins
 	if len(plan.args) == 0 {
 		return
 	}
-	prov := ctx.transferRecvProv(st, plan.recv, transferMustIdentity(plan.recvVal), zerologapi.AllSources)
+	prov := ctx.transferRecvProv(st, plan.recv, ctx.transferMustIdentity(plan.recvVal), zerologapi.AllSources)
 	contextVal := ctx.transferMakeZerologValue(st, instr, zerologapi.TypeContext,
 		types.Universe.Lookup("any").Type(), prov, plan.recv)
 	// The callback is a func value: apply each literal it may hold
