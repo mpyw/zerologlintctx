@@ -1263,7 +1263,8 @@ or defers; and a func literal's parameter is passed values of the
 function. The Go side must keep each of these: they are what
 `lean_export_test.go` gives today — a closure called or deferred
 only where its `MakeClosure` is the callee, a captured variable read
-by a load through its root, and no nested closure — and a shape
+by a load through its root, no func literal called in a closure
+body, and no nested closure — and a shape
 that breaks one is refused there or needs its own entry equations. -/
 def Shape (p : Prog) : Prop :=
   (∀ b x, x ∈ instrsOf p b → ∀ y ∈ operandsOf p x, operandOK p b y) ∧
@@ -1275,7 +1276,10 @@ def Shape (p : Prog) : Prop :=
       p.ops[x]? = some (.deferFn e)) → p.cloOf b = false) ∧
   (∀ b, p.cloOf b = true → ∃ e ∈ closureEntries p, b ∈ bodyBlocks p e) ∧
   (∀ (param : Nat) (args : List Nat), p.ops[param]? = some (Op.litParam args) →
-    ∀ a ∈ args, operandOK p 0 a)
+    ∀ a ∈ args, operandOK p 0 a) ∧
+  (∀ b x, p.cloOf b = true → x ∈ instrsOf p b →
+    (∀ param arg, p.ops[x]? ≠ some (.litCall param arg)) ∧
+    ∀ y ∈ operandsOf p x, ∀ args, p.ops[y]? ≠ some (Op.litParam args))
 
 /-- The root `r` is captured by the closure whose body starts at
 `e`: its body loads or stores through an address of `r`. Those roots

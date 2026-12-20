@@ -2030,6 +2030,410 @@ theorem vals_unknown_abstractStates {p : Prog} (hwf : p.wf = true)
   exact hk
 
 
+/-! ## Holders and the concretization relation, revised
+
+The first `Alpha` spoke of every mentioned identity. Preservation
+shows that is too strong in three places, each with a run the
+statement does not claim: a cell of an event object, which no
+address holder can load; a root object, whose provenance is empty
+and which logs nothing; and an identity mentioned only through a
+value the analysis cannot see, whose token is `unknown` and which
+is therefore never silent. What the proof needs is per holder: a
+place that holds a value with a set of tokens the analysis gives
+it. A holder whose tokens are all silent logs fine; a holder whose
+tokens are all addresses reads a cell the analysis describes; a
+root holder reads every cell of its instance. -/
+
+/-- Every token a holder may hold is silent in the state. -/
+def SilentCapable (a : AState) (T : AVal) : Prop :=
+  ∀ t, T t → TokenSilent a t
+
+/-- Every token a holder may hold is silent, but the object `aobj`,
+whose provenance the step being taken may be replacing. This is
+the holder a strong update must not leave behind: its tokens carry
+no `unknown`, so nothing about it is unseen. -/
+def SilentExcept (a : AState) (T : AVal) (aobj : AObj) : Prop :=
+  ∀ t, T t → t = .obj aobj ∨ TokenSilent a t
+
+/-- Every token a holder may hold is an address. -/
+def AddressOnly (T : AVal) : Prop :=
+  ∀ t, T t → ∃ c, t = .addr c
+
+/-- The object `o` logs fine in the run: disabled, or carrying a
+source. -/
+def LoggedFineObj (s : CState) (o : Nat) : Prop :=
+  ∃ pr, s.heap o = some pr ∧
+    (pr.disabled = true ∨ Sources.meets Sources.all pr.src = true)
+
+/-- A cell is loadable when a root holder names its object: the
+cells of a variable or a pointer parameter, at any path. -/
+def LoadableCell (p : Prog) (R : Nat → AObj → Prop) (s : CState)
+    (c : ACell) : Prop :=
+  ∃ r known inst, p.ops[r]? = some (.root known) ∧ s.defs r ∧
+    s.env r = .addr inst [] ∧ R inst c.obj ∧ c.obj = rootObj r known
+
+/-- A holder: a place in the run that holds a value, with the
+tokens the analysis gives that place. The environment and the
+loadable cells are read in the current abstract state; a frame, a
+deferred body and a closure snapshot are read in the abstract
+state of the point they return to or enter, while their provenance
+and cells are judged in the current state, which is where a write
+in the body lands. -/
+inductive Holder (p : Prog) (R : Nat → AObj → Prop) (s : CState)
+    (a : AState) : CVal → AVal → Prop where
+  | env {v : Nat} : s.defs v → operandOK p s.blk v →
+      Holder p R s a (s.env v) (a.vals v)
+  | cell {c : ACell} {inst : Nat} {path : List CSel} {w : CVal} :
+      R inst c.obj → PathCorr s.iv path c.path →
+      s.cells (inst, path) = some w → LoadableCell p R s c →
+      Holder p R s a w (a.cells c)
+  | frame {f : CFrame} {v : Nat} : f ∈ s.frames → f.defs v →
+      operandOK p f.blk v →
+      Holder p R s a (f.env v) ((abstractStates p (f.blk, f.idx)).vals v)
+  | defer {d : Nat × (Nat → CVal) × (Nat → Prop)} {v : Nat}
+      {known : Bool} : d ∈ s.defers → d.2.2 v →
+      p.ops[v]? = some (.root known) →
+      Holder p R s a (d.2.1 v) ((abstractStates p (d.1, 0)).vals v)
+  | snap {m e v : Nat} {env : Nat → CVal} {defs : Nat → Prop}
+      {known : Bool} : s.defs m → p.ops[m]? = some (Op.mkClosure e) →
+      s.env m = .closure e env defs → defs v →
+      p.ops[v]? = some (.root known) →
+      Holder p R s a (env v) ((abstractStates p (e, 0)).vals v)
+
+/-- The concretization relation the proof preserves. Values and
+definedness as before; a silent holder of an object logs fine; an
+address holder reads the cell it names; a root holder reads every
+cell of its instance, at every path. -/
+def Alpha2 (p : Prog) (R : Nat → AObj → Prop) (s : CState)
+    (a : AState) : Prop :=
+  (∀ v, s.defs v → ∃ t, ValToken p R s.iv (s.env v) t ∧ a.vals v t) ∧
+  (∀ v, s.defs v → a.defs v) ∧
+  (∀ w T, Holder p R s a w T → SilentCapable a T →
+    ∀ o aobj, w = .obj o → T (.obj aobj) →
+    ValToken p R s.iv w (.obj aobj) → LoggedFineObj s o) ∧
+  (∀ w T, Holder p R s a w T → AddressOnly T →
+    ∀ inst path o path', w = .addr inst path → T (.addr ⟨o, path'⟩) →
+    ValToken p R s.iv w (.addr ⟨o, path'⟩) →
+    (∀ v, s.cells (inst, path) = some v →
+      ∃ t, ValToken p R s.iv v t ∧ a.cells ⟨o, path'⟩ t) ∧
+    (s.cells (inst, path) = none →
+      a.cells ⟨o, path'⟩ .nil ∨ a.cells ⟨o, path'⟩ .unknown)) ∧
+  (∀ r known inst, p.ops[r]? = some (.root known) → s.defs r →
+    s.env r = .addr inst [] → R inst (rootObj r known) →
+    ∀ path path', PathCorr s.iv path path' →
+    (∀ v, s.cells (inst, path) = some v →
+      ∃ t, ValToken p R s.iv v t ∧ a.cells ⟨rootObj r known, path'⟩ t) ∧
+    (s.cells (inst, path) = none →
+      a.cells ⟨rootObj r known, path'⟩ .nil ∨
+        a.cells ⟨rootObj r known, path'⟩ .unknown))
+
+/-- The relation is monotone in the abstract state, where the
+holder tokens do not change: cells and provenance grow, and a
+silent holder stays silent only where its tokens' provenance does
+not grow past must-context, which monotonicity alone does not
+give. The parts that are monotone are values, definedness and
+cells. -/
+theorem Alpha2.mono_cells {p : Prog} {R : Nat → AObj → Prop}
+    {s : CState} {a a' : AState} (h : Alpha2 p R s a) (hle : a.le a') :
+    (∀ v, s.defs v → ∃ t, ValToken p R s.iv (s.env v) t ∧ a'.vals v t) ∧
+    (∀ v, s.defs v → a'.defs v) ∧
+    (∀ r known inst, p.ops[r]? = some (.root known) → s.defs r →
+      s.env r = .addr inst [] → R inst (rootObj r known) →
+      ∀ path path', PathCorr s.iv path path' →
+      (∀ v, s.cells (inst, path) = some v →
+        ∃ t, ValToken p R s.iv v t ∧
+          a'.cells ⟨rootObj r known, path'⟩ t) ∧
+      (s.cells (inst, path) = none →
+        a'.cells ⟨rootObj r known, path'⟩ .nil ∨
+          a'.cells ⟨rootObj r known, path'⟩ .unknown)) :=
+  ⟨fun v hv => by
+     obtain ⟨t, ht, ha⟩ := h.1 v hv
+     exact ⟨t, ht, hle.1 v t ha⟩,
+   fun v hv => hle.2.2.2.2 v (h.2.1 v hv),
+   fun r known inst hr hdefs henv hR path path' hpath =>
+     ⟨fun v hv => by
+        obtain ⟨t, ht, ha⟩ :=
+          (h.2.2.2.2 r known inst hr hdefs henv hR path path' hpath).1 v hv
+        exact ⟨t, ht, hle.2.1 _ t ha⟩,
+      fun hv =>
+        ((h.2.2.2.2 r known inst hr hdefs henv hR path path' hpath).2
+          hv).elim
+          (fun ha => Or.inl (hle.2.1 _ _ ha))
+          (fun ha => Or.inr (hle.2.1 _ _ ha))⟩⟩
+
+/-! ## The ghost state of the invariant
+
+What a run state does not say and the proof needs: which
+instruction points have executed, for a strong update in the
+function, whose site is made once; the epoch of each closure
+entry, how many times its body has been entered, and the epoch
+and identity of the latest allocation of each site, for a strong
+update in a body, whose site is made once per entry and whose
+earlier instances no holder the analysis can see still holds. -/
+
+/-- The point `pt` is behind the run: later in its block or in a
+block that follows it, or behind a frame of a body the run is in. -/
+def Before (p : Prog) (pt : Point) (s : CState) : Prop :=
+  p.afterPt pt s.blk s.idx = true ∨
+    (p.cloOf s.blk = true ∧
+      ∃ f ∈ s.frames, p.afterPt pt f.blk f.idx = true)
+
+structure Ghost where
+  /-- Instruction points executed so far. -/
+  exec : Point → Prop
+  /-- How many times each closure entry has been entered. -/
+  epoch : Nat → Nat
+  /-- The epoch in which each site was last allocated, for a site
+  in a closure body; `0` for a site in the function. -/
+  allocEpoch : Nat → Nat
+  /-- The identity each site last allocated. -/
+  latest : Nat → Option Nat
+  /-- The epoch in which each identity was allocated, for an
+  identity a body site allocated. -/
+  instEpoch : Nat → Nat
+
+/-- A site whose provenance a strong update may replace: a site
+`strongObject` allows, or an unknown object, whose origin is one
+instance. -/
+def StrongAObj (p : Prog) : AObj → Prop
+  | .site x => strongObject p x = true
+  | .unknown _ _ => True
+
+/-- The invariant of a run state, at the least fixpoint state of
+its point. -/
+structure Inv (p : Prog) (s : CState) where
+  R : Nat → AObj → Prop
+  ghost : Ghost
+  alpha : Alpha2 p R s (abstractStates p (s.blk, s.idx))
+  /-- The point is in the program. -/
+  pointValid : s.blk < p.blocks.length ∧
+    s.idx ≤ (instrsOf p s.blk).length
+  /-- Two abstract objects of one identity may alias. -/
+  aliasComplete : ∀ o a a', R o a → R o a' →
+    a = a' ∨ mayAlias p a a' = true
+  /-- An unknown object is one instance. -/
+  unknownUnique : ∀ o o' origin ty, R o (.unknown origin ty) →
+    R o' (.unknown origin ty) → o = o'
+  /-- An unknown object is a pointer parameter's. -/
+  unknownOrigin : ∀ o origin ty, R o (.unknown origin ty) →
+    ty = .other 0 ∧ p.ops[origin]? = some (.root false)
+  /-- A site object is allocated by a call or a variable made. -/
+  siteOrigin : ∀ o x, R o (.site x) →
+    (∃ ei recv fresh, p.ops[x]? = some (.call ei recv fresh)) ∨
+      p.ops[x]? = some (.root true)
+  /-- A root holder's instance is its root object. -/
+  rootRel : ∀ r known inst, p.ops[r]? = some (.root known) →
+    s.defs r → s.env r = .addr inst [] → R inst (rootObj r known)
+  /-- No defined id is an address naming a place. -/
+  defsShape : ∀ v, s.defs v →
+    (∀ b k, p.ops[v]? ≠ some (.fieldAddr b k)) ∧
+    (∀ b ix, p.ops[v]? ≠ some (.indexAddr b ix))
+  /-- A defined `mkClosure` holds the snapshot it made: the roots
+  its body captures, each holding its instance's address. -/
+  snapShape : ∀ m e, p.ops[m]? = some (Op.mkClosure e) → s.defs m →
+    ∃ env defs, s.env m = .closure e env defs ∧
+      ∀ v, defs v → capturedBy p e v = true ∧
+        ∃ known inst, p.ops[v]? = some (.root known) ∧
+          env v = .addr inst [] ∧ R inst (rootObj v known)
+  /-- A deferred body is a snapshot a `mkClosure` made, of the
+  roots it captures. -/
+  deferShape : ∀ d ∈ s.defers, ∃ m : Nat, p.ops[m]? = some (Op.mkClosure d.1) ∧
+    ∀ v, d.2.2 v → capturedBy p d.1 v = true ∧
+      ∃ known inst, p.ops[v]? = some (.root known) ∧
+        d.2.1 v = .addr inst [] ∧ R inst (rootObj v known)
+  /-- A frame's values are described at the point it returns to,
+  and a `mkClosure` it holds is the snapshot it made. -/
+  frameVals : ∀ f ∈ s.frames,
+    f.blk < p.blocks.length ∧ f.idx ≤ (instrsOf p f.blk).length ∧
+    (∀ v, f.defs v →
+      (∃ t, ValToken p R s.iv (f.env v) t ∧
+        (abstractStates p (f.blk, f.idx)).vals v t) ∧
+      (abstractStates p (f.blk, f.idx)).defs v) ∧
+    (∀ m e, p.ops[m]? = some (Op.mkClosure e) → f.defs m →
+      ∃ env defs, f.env m = .closure e env defs ∧
+        ∀ v, defs v → capturedBy p e v = true ∧
+          ∃ known inst, p.ops[v]? = some (.root known) ∧
+            env v = .addr inst [] ∧ R inst (rootObj v known))
+  /-- Executed points are behind the run, and a site identity was
+  allocated at an executed point. -/
+  execBefore : ∀ pt, ghost.exec pt → Before p pt s
+  allocExec : ∀ x inst, R inst (.site x) →
+    ∃ pt, ghost.exec pt ∧ (instrsOf p pt.1)[pt.2]? = some x
+  /-- The latest allocation of a site is related to it, and an
+  identity of a body site was allocated in the epoch it says. -/
+  latestRel : ∀ x inst, ghost.latest x = some inst → R inst (.site x)
+  /-- A holder the analysis can see, of an object a strong update
+  may replace, is the one instance: two such holders hold one
+  object. -/
+  uniqueHolder : ∀ aobj, StrongAObj p aobj →
+    ∀ w T w' T', Holder p R s (abstractStates p (s.blk, s.idx)) w T →
+      Holder p R s (abstractStates p (s.blk, s.idx)) w' T' →
+      SilentExcept (abstractStates p (s.blk, s.idx)) T aobj →
+      SilentExcept (abstractStates p (s.blk, s.idx)) T' aobj →
+      ∀ o o', w = .obj o → w' = .obj o' → T (.obj aobj) →
+      T' (.obj aobj) → ValToken p R s.iv w (.obj aobj) →
+      ValToken p R s.iv w' (.obj aobj) → o = o'
+  /-- The same for an address holder of a cell a strong store may
+  replace. -/
+  uniqueAddrHolder : ∀ a c, strongStore p a = some c →
+    ∀ w T w' T', Holder p R s (abstractStates p (s.blk, s.idx)) w T →
+      Holder p R s (abstractStates p (s.blk, s.idx)) w' T' →
+      AddressOnly T → AddressOnly T' →
+      ∀ inst path inst' path', w = .addr inst path →
+      w' = .addr inst' path' → T (.addr c) → T' (.addr c) →
+      ValToken p R s.iv w (.addr c) →
+      ValToken p R s.iv w' (.addr c) → inst = inst'
+  /-- A holder of a body site's object is in the body, defined
+  there, and its instance was allocated in the current epoch of
+  that body. A holder in the function, a cell, a frame or a
+  deferred body would be an earlier instance escaping the body,
+  which the shape refuses: no store in a body, no func literal
+  called there, a snapshot of roots alone. -/
+  bodyHolder : ∀ e x, (∃ b ∈ bodyBlocks p e,
+      x ∈ instrsOf p b) → strongObject p x = true →
+    ∀ w T, Holder p R s (abstractStates p (s.blk, s.idx)) w T →
+      SilentExcept (abstractStates p (s.blk, s.idx)) T (.site x) →
+      ∀ o, w = .obj o → T (.obj (.site x)) →
+      ValToken p R s.iv w (.obj (.site x)) →
+      (∃ v, s.defs v ∧ operandOK p s.blk v ∧ w = s.env v ∧
+        T = (abstractStates p (s.blk, s.idx)).vals v ∧
+        ∃ b ∈ bodyBlocks p e, v ∈ instrsOf p b ∨ v ∈ phisOf p b) ∧
+      ghost.instEpoch o = ghost.epoch e ∧
+      ghost.allocEpoch x = ghost.epoch e ∧
+      ghost.latest x = some o
+  /-- A known holder's object has a provenance in the state. -/
+  provNonempty : ∀ w T aobj,
+    Holder p R s (abstractStates p (s.blk, s.idx)) w T →
+    ∀ o, w = .obj o → T (.obj aobj) →
+    ValToken p R s.iv w (.obj aobj) →
+    ∃ q, (abstractStates p (s.blk, s.idx)).prov aobj q
+
+
+/-! ## The flow components at the least fixpoint
+
+Each contribution to a point is below the least fixpoint there:
+the transfer of the instruction before it, where a call's receiver
+holds a token, which a run reaching the call gives; the edges into
+a block; a closure body's entry state and the writes it joins
+back; and the escaping bodies' writes at every point. -/
+
+theorem sequential_le_abstractStates {p : Prog} {b i x : Nat}
+    (hx : (instrsOf p b)[i]? = some x)
+    (htok : ∀ ei r fresh, p.ops[x]? = some (.call ei (some r) fresh) →
+      ∃ t, (abstractStates p (b, i)).vals r t) :
+    (transfer p (abstractStates p (b, i)) x).le
+      (abstractStates p (b, i + 1)) :=
+  component_le_abstractStates
+    (comp := fun X => transfer p (X (b, i)) x)
+    (fun X hX => transfer_mono (closed_abstractStates p (b, i))
+      (abstractStates_le_preFix hX (b, i)) htok)
+    (fun X => sequential_le_flow hx)
+
+theorem callFn_le_abstractStates {p : Prog} {b i x e : Nat}
+    (hx : (instrsOf p b)[i]? = some x)
+    (hop : p.ops[x]? = some (.callFn e)) :
+    ((transfer p (abstractStates p (b, i)) x).join
+      (exitsJoin p (abstractStates p) (bodyBlocks p e))).le
+      (abstractStates p (b, i + 1)) :=
+  component_le_abstractStates
+    (comp := fun X => (transfer p (X (b, i)) x).join
+      (exitsJoin p X (bodyBlocks p e)))
+    (fun X hX => AState.join_mono
+      (transfer_mono (closed_abstractStates p (b, i))
+        (abstractStates_le_preFix hX (b, i))
+        (fun ei r fresh hcall => by rw [hop] at hcall; cases hcall))
+      (exitsJoin_mono (fun pt => abstractStates_le_preFix hX pt) _))
+    (fun X => AState.join_le (sequential_le_flow hx)
+      (bodyExits_le_flow hx hop))
+
+theorem enter_le_abstractStates {p : Prog} (hwf : p.wf = true)
+    {q b : Nat} {blk : Block} (hb : p.blocks[q]? = some blk)
+    (hsucc : b ∈ blk.succs) :
+    (enterBlock p q b (abstractStates p (exitPoint p q))).le
+      (abstractStates p (b, 0)) := by
+  obtain ⟨bt, hbt, hpred⟩ := Prog.wf_succ hwf hb hsucc
+  refine component_le_abstractStates
+    (comp := fun X => enterBlock p q b (X (exitPoint p q)))
+    (fun X hX => enterBlock_mono
+      (abstractStates_le_preFix hX (exitPoint p q))) (fun X => ?_)
+  refine AState.le_trans ?_ (entry_le_flow p X b)
+  refine AState.le_joinList_of_mem ?_
+  refine List.mem_map.mpr ⟨q, ?_, rfl⟩
+  simp only [hbt, Option.map_some, Option.getD_some]
+  exact hpred
+
+theorem closureEntry_le_abstractStates {p : Prog} {b : Nat}
+    (h : (closureEntries p).contains b = true) :
+    (closureEntryState p (abstractStates p) b).le
+      (abstractStates p (b, 0)) :=
+  component_le_abstractStates
+    (comp := fun X => closureEntryState p X b)
+    (fun X hX => closureEntryState_mono
+      (fun pt => abstractStates_le_preFix hX pt) b)
+    (fun X => closureEntry_le_flow h)
+
+theorem escapingWrites_le_abstractStates (p : Prog) (pt : Point) :
+    (escapingWrites p (abstractStates p)).le (abstractStates p pt) :=
+  component_le_abstractStates
+    (comp := fun X => escapingWrites p X)
+    (fun X hX => escapingWrites_mono
+      (fun pt' => abstractStates_le_preFix hX pt'))
+    (fun X => escapingWrites_le_flow p X pt)
+
+/-- The called part of a closure body's entry state is below it. -/
+theorem called_le_closureEntryState (p : Prog) (X : Point → AState)
+    (e : Nat) :
+    (AState.joinList
+      ((pointsOf p fun op => op == .callFn e).map X)).le
+      (closureEntryState p X e) := by
+  unfold closureEntryState
+  exact AState.le_trans (AState.le_join_left _ _)
+    (AState.le_join_left _ _)
+
+/-- The deferred part of a closure body's entry state is below it,
+where the body is deferred somewhere. -/
+theorem deferred_le_closureEntryState {p : Prog} {X : Point → AState}
+    {e : Nat}
+    (hne : (pointsOf p fun op => op == .deferFn e).isEmpty = false) :
+    ((exitsJoin p X
+      ((List.range p.blocks.length).filter fun b =>
+        !(p.cloOf b) && (p.succsOf b).isEmpty)).join
+      (exitsJoin p X ((closureEntries p).flatMap (bodyBlocks p)))).le
+      (closureEntryState p X e) := by
+  unfold closureEntryState
+  simp only [hne, Bool.false_eq_true, if_false]
+  exact AState.le_trans (AState.le_join_right _ _)
+    (AState.le_join_left _ _)
+
+/-- The escaping part of a closure body's entry state is below it,
+where the body escapes. -/
+theorem escaping_le_closureEntryState {p : Prog} {X : Point → AState}
+    {e : Nat} (hesc : p.escaping e = true) :
+    (AState.joinList ((allPoints p).map X)).le
+      (closureEntryState p X e) := by
+  unfold closureEntryState
+  simp only [hesc, if_true]
+  exact AState.le_join_right _ _
+
+/-- A point of the program is among all points. -/
+theorem mem_allPoints {p : Prog} {b i : Nat}
+    (hb : b < p.blocks.length) (hi : i ≤ (instrsOf p b).length) :
+    (b, i) ∈ allPoints p := by
+  unfold allPoints
+  refine List.mem_flatMap.mpr ⟨b, List.mem_range.mpr hb, ?_⟩
+  refine List.mem_map.mpr ⟨i, List.mem_range.mpr ?_, rfl⟩
+  omega
+
+/-- The state at a point is below the join of all points, which an
+escaping body is entered with. -/
+theorem le_joinList_allPoints {p : Prog} {b i : Nat}
+    (hb : b < p.blocks.length) (hi : i ≤ (instrsOf p b).length) :
+    (abstractStates p (b, i)).le
+      (AState.joinList ((allPoints p).map (abstractStates p))) :=
+  AState.le_joinList_of_mem
+    (List.mem_map.mpr ⟨(b, i), mem_allPoints hb hi, rfl⟩)
+
+
 end Abstract
 
 end ZerologLintCtx
