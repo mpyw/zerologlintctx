@@ -145,14 +145,20 @@ func (ctx *fixpointContext) applySummary(st *domain.State, fn *ssa.Function, exc
 		}
 	}
 	for key, writers := range sum.exit.WeakCells {
-		for writer, val := range writers {
-			st.WeakCellWrite(key, writer, val)
+		held := st.WeakCells[key] == writers
+		for writer, val := range writers.Writers {
+			if !held {
+				st.WeakCellWrite(key, writer, val)
+			}
 			ctx.writes.recordWeakCell(key, writer)
 		}
 	}
 	for typeKey, writers := range sum.exit.WeakProv {
-		for writer, prov := range writers {
-			st.WeakProvWrite(typeKey, writer, prov)
+		held := st.WeakProv[typeKey] == writers
+		for writer, prov := range writers.Writers {
+			if !held {
+				st.WeakProvWrite(typeKey, writer, prov)
+			}
 			ctx.writes.recordWeakProv(typeKey, writer)
 		}
 	}

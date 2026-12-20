@@ -1054,15 +1054,19 @@ func (ctx *fixpointContext) summarize(ins []*domain.State, blockWrites []*fixpoi
 		}
 		for key, writers := range weak.weakCells {
 			for writer := range writers {
-				if val, ok := exit.WeakCells[key][writer]; ok {
-					filtered.WeakCellWrite(key, writer, val)
+				if writers := exit.WeakCells[key]; writers != nil {
+					if val, ok := writers.Writers[writer]; ok {
+						filtered.WeakCellWrite(key, writer, val)
+					}
 				}
 			}
 		}
 		for typeKey, writers := range weak.weakProv {
 			for writer := range writers {
-				if prov, ok := exit.WeakProv[typeKey][writer]; ok {
-					filtered.WeakProvWrite(typeKey, writer, prov)
+				if writers := exit.WeakProv[typeKey]; writers != nil {
+					if prov, ok := writers.Writers[writer]; ok {
+						filtered.WeakProvWrite(typeKey, writer, prov)
+					}
 				}
 			}
 		}

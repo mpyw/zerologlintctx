@@ -153,14 +153,20 @@ func (ctx *fixpointContext) transferApplyInterference(st *domain.State, fn *ssa.
 	// The weak writes of the summary join by writer, as a write
 	// of the caller would: an alias of what it wrote reads them.
 	for key, writers := range sum.exit.WeakCells {
-		for writer, val := range writers {
-			st.WeakCellWrite(key, writer, val)
+		held := st.WeakCells[key] == writers
+		for writer, val := range writers.Writers {
+			if !held {
+				st.WeakCellWrite(key, writer, val)
+			}
 			ctx.writes.recordWeakCell(key, writer)
 		}
 	}
 	for typeKey, writers := range sum.exit.WeakProv {
-		for writer, prov := range writers {
-			st.WeakProvWrite(typeKey, writer, prov)
+		held := st.WeakProv[typeKey] == writers
+		for writer, prov := range writers.Writers {
+			if !held {
+				st.WeakProvWrite(typeKey, writer, prov)
+			}
 			ctx.writes.recordWeakProv(typeKey, writer)
 		}
 	}

@@ -29,11 +29,11 @@ type State struct {
 	Prov       map[int]Prov
 	Concurrent map[int]bool // objects a goroutine or escaping closure may write
 	Deferred   map[ssa.Instruction]DeferredAction
-	// weakCells is the weak writes to cells, by key and writer.
-	WeakCells map[WeakKey]map[int]Value
-	// weakProv is the weak provenance writes, by object type and
+	// WeakCells is the weak writes to cells, by key and writer.
+	WeakCells map[WeakKey]*WeakCellWriters
+	// WeakProv is the weak provenance writes, by object type and
 	// writer.
-	WeakProv map[string]map[int]Prov
+	WeakProv map[string]*WeakProvWriters
 	// weakID identifies the weak layer, shared between clones
 	// until a write copies it (weakShared).
 	WeakID     int64
@@ -470,20 +470,41 @@ func (s *State) mustCopy() {
 // weakNextID is the next weak layer identity.
 var weakNextID atomic.Int64
 
+// WeakCellWriters is the weak cell writes of one key, by writer
+// object. Owner is the weak layer identity that may write Writers
+// in place: a state whose layer identity is not the owner copies
+// the writers before writing, so a writers map shared with a
+// Clone is never mutated under it, and a write to a key the state
+// already owns copies nothing. Two states holding the same
+// WeakCellWriters hold the same writes, which a join reads by
+// identity instead of joining every writer again.
+type WeakCellWriters struct {
+	Owner   int64
+	Writers map[int]Value
+}
+
+// WeakProvWriters is WeakCellWriters for provenance.
+type WeakProvWriters struct {
+	Owner   int64
+	Writers map[int]Prov
+}
+
 // weakCopy copies the weak layer of s for writing, when it
-// is shared with a Clone. The copy is shallow: the writers map
-// of a key is copied by the write that changes that key, so a
-// write copies the key maps and one writers map, not every
-// weak write the state holds.
+// is shared with a Clone. The copy is shallow: the writers of a
+// key are copied by the write that changes that key, under the
+// owner discipline of WeakCellWriters, so a write copies the key
+// maps and one writers map, not every weak write the state
+// holds. The new layer identity is what makes the writers it
+// inherited another layer's, to copy before writing.
 func (s *State) weakCopy() {
 	if !s.WeakShared {
 		return
 	}
-	weakCells := make(map[WeakKey]map[int]Value, len(s.WeakCells))
+	weakCells := make(map[WeakKey]*WeakCellWriters, len(s.WeakCells))
 	for key, writers := range s.WeakCells {
 		weakCells[key] = writers
 	}
-	weakProv := make(map[string]map[int]Prov, len(s.WeakProv))
+	weakProv := make(map[string]*WeakProvWriters, len(s.WeakProv))
 	for typeKey, writers := range s.WeakProv {
 		weakProv[typeKey] = writers
 	}
@@ -492,46 +513,63 @@ func (s *State) weakCopy() {
 	s.WeakID = weakNextID.Add(1)
 }
 
-// weakCellWriters is the writers map of key, copied for
-// writing: the layer it came from may be shared with a Clone
-// even when this state's layer is not.
+// weakCellWriters is the writers map of key, the state's own to
+// write: copied first when another layer owns it.
 func (s *State) weakCellWriters(key WeakKey) map[int]Value {
-	writers := s.WeakCells[key]
-	copied := make(map[int]Value, len(writers)+1)
-	for writer, val := range writers {
-		copied[writer] = val
+	if writers := s.WeakCells[key]; writers != nil && writers.Owner == s.WeakID {
+		return writers.Writers
 	}
-	s.WeakCells[key] = copied
+	var copied map[int]Value
+	if writers := s.WeakCells[key]; writers != nil {
+		copied = make(map[int]Value, len(writers.Writers)+1)
+		for writer, val := range writers.Writers {
+			copied[writer] = val
+		}
+	} else {
+		copied = make(map[int]Value, 1)
+	}
+	s.WeakCells[key] = &WeakCellWriters{Owner: s.WeakID, Writers: copied}
 	return copied
 }
 
 // weakProvWriters is weakCellWriters for provenance.
 func (s *State) weakProvWriters(typeKey string) map[int]Prov {
-	writers := s.WeakProv[typeKey]
-	copied := make(map[int]Prov, len(writers)+1)
-	for writer, prov := range writers {
-		copied[writer] = prov
+	if writers := s.WeakProv[typeKey]; writers != nil && writers.Owner == s.WeakID {
+		return writers.Writers
 	}
-	s.WeakProv[typeKey] = copied
+	var copied map[int]Prov
+	if writers := s.WeakProv[typeKey]; writers != nil {
+		copied = make(map[int]Prov, len(writers.Writers)+1)
+		for writer, prov := range writers.Writers {
+			copied[writer] = prov
+		}
+	} else {
+		copied = make(map[int]Prov, 1)
+	}
+	s.WeakProv[typeKey] = &WeakProvWriters{Owner: s.WeakID, Writers: copied}
 	return copied
 }
 
 // WeakCellWrite weak-writes val into the cells key names, by
 // writer, and reports whether the state changed.
 func (s *State) WeakCellWrite(key WeakKey, writer int, val Value) bool {
-	writers := s.WeakCells[key]
-	if cur, ok := writers[writer]; ok {
-		joined := cur
-		if !joined.JoinInto(val) {
-			return false
+	if writers := s.WeakCells[key]; writers != nil {
+		if cur, ok := writers.Writers[writer]; ok {
+			joined := cur
+			if !joined.JoinInto(val) {
+				return false
+			}
+			s.weakCopy()
+			if s.WeakCells == nil {
+				s.WeakCells = make(map[WeakKey]*WeakCellWriters)
+			}
+			s.weakCellWriters(key)[writer] = joined
+			return true
 		}
-		s.weakCopy()
-		s.weakCellWriters(key)[writer] = joined
-		return true
 	}
 	s.weakCopy()
 	if s.WeakCells == nil {
-		s.WeakCells = make(map[WeakKey]map[int]Value)
+		s.WeakCells = make(map[WeakKey]*WeakCellWriters)
 	}
 	s.weakCellWriters(key)[writer] = val
 	return true
@@ -545,13 +583,13 @@ func (s *State) WeakProvWrite(typeKey string, writer int, prov Prov) bool {
 		return false
 	}
 	if writers := s.WeakProv[typeKey]; writers != nil {
-		if _, ok := writers[writer]; ok && writers[writer]|prov == writers[writer] {
+		if cur, ok := writers.Writers[writer]; ok && cur|prov == cur {
 			return false
 		}
 	}
 	s.weakCopy()
 	if s.WeakProv == nil {
-		s.WeakProv = make(map[string]map[int]Prov)
+		s.WeakProv = make(map[string]*WeakProvWriters)
 	}
 	s.weakProvWriters(typeKey)[writer] |= prov
 	return true
@@ -570,8 +608,8 @@ func NewState() *State {
 		Prov:       make(map[int]Prov),
 		Concurrent: make(map[int]bool),
 		Deferred:   make(map[ssa.Instruction]DeferredAction),
-		WeakCells:  make(map[WeakKey]map[int]Value),
-		WeakProv:   make(map[string]map[int]Prov),
+		WeakCells:  make(map[WeakKey]*WeakCellWriters),
+		WeakProv:   make(map[string]*WeakProvWriters),
 		MustCells:  make(map[string]MustCell),
 		MustProv:   make(map[string]Prov),
 		MustAlias:  make(map[string]string),
@@ -669,7 +707,10 @@ func (s *State) JoinIntoMust(e *Table, o *State, pathJoin, mustIntersect bool) b
 			}
 		} else {
 			joined := val
-			if pathJoin {
+			if pathJoin && e.Objects[c.Obj].MayAliasClass() {
+				// Only an unknown or global cell has an
+				// initial value to join; a site cell's is
+				// bottom, as InitialCellValue says.
 				joined.JoinInto(e.InitialCellValue(c))
 			}
 			s.Cells[c] = joined
@@ -678,6 +719,9 @@ func (s *State) JoinIntoMust(e *Table, o *State, pathJoin, mustIntersect bool) b
 	}
 	if pathJoin {
 		for c, val := range s.Cells {
+			if !e.Objects[c.Obj].MayAliasClass() {
+				continue
+			}
 			if _, ok := o.Cells[c]; !ok {
 				joined := val
 				if joined.JoinInto(e.InitialCellValue(c)) {
@@ -698,6 +742,9 @@ func (s *State) JoinIntoMust(e *Table, o *State, pathJoin, mustIntersect bool) b
 	}
 	if pathJoin {
 		for obj, p := range s.Prov {
+			if !e.Objects[obj].MayAliasClass() {
+				continue
+			}
 			if _, ok := o.Prov[obj]; !ok {
 				if joined := p | e.initialProv(obj); joined != p {
 					s.Prov[obj] = joined
@@ -776,14 +823,22 @@ func (s *State) JoinIntoMust(e *Table, o *State, pathJoin, mustIntersect bool) b
 		return true
 	}
 	for key, writers := range o.WeakCells {
-		for writer, val := range writers {
+		if s.WeakCells[key] == writers {
+			// The same writers, held by both layers: joining
+			// them again changes nothing.
+			continue
+		}
+		for writer, val := range writers.Writers {
 			if s.WeakCellWrite(key, writer, val) {
 				changed = true
 			}
 		}
 	}
 	for typeKey, writers := range o.WeakProv {
-		for writer, prov := range writers {
+		if s.WeakProv[typeKey] == writers {
+			continue
+		}
+		for writer, prov := range writers.Writers {
 			if s.WeakProvWrite(typeKey, writer, prov) {
 				changed = true
 			}
@@ -815,7 +870,11 @@ func (e *Table) ProvOf(s *State, obj int) Prov {
 	if p, ok := s.Prov[obj]; ok && p != 0 {
 		prov = p
 	}
-	for writer, written := range s.WeakProv[e.Objects[obj].TypeKey] {
+	var weakProv map[int]Prov
+	if writers := s.WeakProv[e.Objects[obj].TypeKey]; writers != nil {
+		weakProv = writers.Writers
+	}
+	for writer, written := range weakProv {
 		if writer == obj {
 			continue
 		}

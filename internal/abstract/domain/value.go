@@ -291,9 +291,9 @@ func (c *Const) JoinInto(o Const) bool {
 // copied by copying the struct.
 type Value struct {
 	Points   PointsTo
-	Fresh    Freshness
 	Fields   map[int]*Value
 	Constant Const
+	Fresh    Freshness
 	//
 	//declscope:private
 	Bottom bool
@@ -394,6 +394,9 @@ func (v Value) SameIdentity(o Value) bool {
 	if len(v.Points.Tokens) > 0 &&
 		&v.Points.Tokens[0] != &o.Points.Tokens[0] {
 		return false
+	}
+	if len(v.Fields) == 0 {
+		return true
 	}
 	for i, f := range v.Fields {
 		if o.Fields[i] != f {

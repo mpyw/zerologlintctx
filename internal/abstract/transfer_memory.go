@@ -562,7 +562,7 @@ func (ctx *fixpointContext) transferLoadCell(st *domain.State, cell domain.Cell,
 				!transferConstantIndexPath(weakKey.Path, prefix) {
 				continue
 			}
-			for writer, written := range writers {
+			for writer, written := range writers.Writers {
 				if writer == cell.Obj {
 					continue
 				}
@@ -585,7 +585,11 @@ func (ctx *fixpointContext) transferLoadCell(st *domain.State, cell domain.Cell,
 	// this cell's object, a known-site writer counting only when
 	// this object is of unknown class.
 	key := domain.WeakKey{TypeKey: e.Objects[cell.Obj].TypeKey, Path: cell.Path}
-	for writer, written := range st.WeakCells[key] {
+	var weakWriters map[int]domain.Value
+	if writers := st.WeakCells[key]; writers != nil {
+		weakWriters = writers.Writers
+	}
+	for writer, written := range weakWriters {
 		if writer == cell.Obj {
 			continue
 		}
