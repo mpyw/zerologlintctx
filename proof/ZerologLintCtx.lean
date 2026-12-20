@@ -20,3 +20,5 @@ import ZerologLintCtx.InPlaceSound
 import ZerologLintCtx.InPlaceCosts
 import ZerologLintCtx.Chain
 import ZerologLintCtx.Abstract
+import ZerologLintCtx.AbstractExec
+import ZerologLintCtx.AbstractSound
