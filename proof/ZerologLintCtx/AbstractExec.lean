@@ -632,10 +632,16 @@ def flowExec (c : ExecCtx) (rc : RoundCtx) (X : Point → EState)
 
 /-- The abstract states of a program, iterated from the bottom state
 in sweeps over the points in order, each point read from the states
-the sweep has reached, until a sweep changes nothing, or `none` past
-the sweep cap. The cap is a guard against a broken finiteness
-argument, as the Go round cap is: past it there is no verdict, rather
-than a verdict on a state below the fixpoint. -/
+the sweep has reached, joining each sweep into the states reached so
+far, until a sweep adds nothing, or `none` past the sweep cap. The
+join is what makes the iteration settle: a strong update is not
+monotone, and the equations alone can oscillate between the token a
+store replaces and the token a weak write joins back, where the
+joined state is a pre-fixpoint either way. The price is the precision
+a strong update would have kept across sweeps, which the differential
+test measures against the Go worklist. The cap is a guard against a
+broken finiteness argument, as the Go round cap is: past it there is
+no verdict, rather than a verdict on a state below the fixpoint. -/
 def abstractStatesExec (p : Prog) :
     Option (ExecCtx × (Point → EState)) :=
   let c := execCtx p
@@ -645,9 +651,10 @@ def abstractStatesExec (p : Prog) :
     | 0, _ => none
     | f + 1, states =>
       let rc := roundCtx c (lookup states)
-      let states' := c.points.foldl (fun acc pt =>
+      let swept := c.points.foldl (fun acc pt =>
         acc.set! (((c.blockOffsets[pt.1]?).getD 0) + pt.2)
           (flowExec c rc (lookup acc) pt)) states
+      let states' := (states.zip swept).map fun ab => ab.1.join ab.2
       if (states.zip states').all (fun ab => EState.eq ab.1 ab.2) then
         some states'
       else iterate f states'
