@@ -39,8 +39,8 @@ type State struct {
 	// and the provenance writes copy separately, so a write of
 	// one kind does not copy the key map of the other.
 	WeakID          int64
-	WeakCellsShared bool
-	WeakProvShared  bool
+	weakCellsShared bool
+	weakProvShared  bool
 	// mustCells and mustProv are the guarded must-write facts:
 	// what a store or an in-place call through one token set
 	// wrote, read back only through the same token set. The
@@ -500,8 +500,8 @@ type WeakProvWriters struct {
 func (s *State) ShareWeakLayer(o *State) {
 	s.WeakCells, s.WeakProv = o.WeakCells, o.WeakProv
 	s.WeakID = o.WeakID
-	s.WeakCellsShared, s.WeakProvShared = true, true
-	o.WeakCellsShared, o.WeakProvShared = true, true
+	s.weakCellsShared, s.weakProvShared = true, true
+	o.weakCellsShared, o.weakProvShared = true, true
 }
 
 // weakCellsCopy copies the weak cell writes of s for writing,
@@ -512,7 +512,7 @@ func (s *State) ShareWeakLayer(o *State) {
 // the state holds. The new layer identity is what makes the
 // writers it inherited another layer's, to copy before writing.
 func (s *State) weakCellsCopy() {
-	if !s.WeakCellsShared {
+	if !s.weakCellsShared {
 		return
 	}
 	weakCells := make(map[WeakKey]*WeakCellWriters, len(s.WeakCells))
@@ -520,13 +520,13 @@ func (s *State) weakCellsCopy() {
 		weakCells[key] = writers
 	}
 	s.WeakCells = weakCells
-	s.WeakCellsShared = false
+	s.weakCellsShared = false
 	s.WeakID = weakNextID.Add(1)
 }
 
 // weakProvCopy is weakCellsCopy for provenance.
 func (s *State) weakProvCopy() {
-	if !s.WeakProvShared {
+	if !s.weakProvShared {
 		return
 	}
 	weakProv := make(map[string]*WeakProvWriters, len(s.WeakProv))
@@ -534,7 +534,7 @@ func (s *State) weakProvCopy() {
 		weakProv[typeKey] = writers
 	}
 	s.WeakProv = weakProv
-	s.WeakProvShared = false
+	s.weakProvShared = false
 	s.WeakID = weakNextID.Add(1)
 }
 
