@@ -139,6 +139,7 @@ func (c *Checker) Analyze(info *buildssa.SSA, roots map[*ssa.Function]bool) {
 		fmt.Fprintf(os.Stderr, "abstract %s funcs=%d objects=%d rounds=%d capped=%v %s\n",
 			pkg, funcs, objects, rounds, capped, time.Since(start).Round(time.Millisecond))
 	}
+	c.engine.fixpointRelease()
 }
 
 // CheckFunction passes each checkFinding in fn, a function that has

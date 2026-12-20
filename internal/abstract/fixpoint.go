@@ -148,6 +148,33 @@ func newFixpointEngine() *fixpointEngine {
 	}
 }
 
+// fixpointRelease drops the states of a finished analysis: the
+// findings, the call edges and whether the cap fired are all the
+// reporting reads, and the entry and summary states of a package
+// are its memory. The driver holds a package's pass while its
+// dependents load, so keeping them is keeping every package
+// analyzed so far.
+//
+//declscope:shared // the engine the other stages run on
+func (e *fixpointEngine) fixpointRelease() {
+	e.objects = nil
+	e.cellTypes = nil
+	e.entries = nil
+	e.summaries = nil
+	e.closureCreations = nil
+	e.deferredSeen = nil
+	e.globals = nil
+	e.writtenCells = nil
+	e.cellsByObj = nil
+	e.cellSeen = nil
+	e.identityCache = nil
+	e.identityAncestors = nil
+	e.infos = nil
+	e.unknownValues = nil
+	e.relevantTypes = nil
+	e.objByKey = nil
+}
+
 // analyze runs the fixpoint over the functions reachable from
 // roots, the functions with a context in scope, plus init: a
 // declared function enters when a reachable function calls it or

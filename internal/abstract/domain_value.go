@@ -206,25 +206,68 @@ func (p domainPointsTo) without(t domainToken) domainPointsTo {
 	return p
 }
 
-// joinInto joins o into p and reports whether p changed.
+// joinInto joins o into p and reports whether p changed. Both
+// sets are sorted, so one merge pass decides it, with no
+// allocation when o is already held.
 func (p *domainPointsTo) joinInto(o domainPointsTo) bool {
-	changed := false
 	if o.collapsed && !p.collapsed {
 		p.collapsed = true
-		tokens := []domainToken{domainTokenUnknown}
-		if p.has(domainTokenNil) || o.has(domainTokenNil) {
-			tokens = []domainToken{domainTokenNil, domainTokenUnknown}
+		p.tokens = []domainToken{domainTokenUnknown}
+		if o.has(domainTokenNil) {
+			p.tokens = []domainToken{domainTokenNil, domainTokenUnknown}
 		}
-		p.tokens = tokens
-		changed = true
+		return true
 	}
+	if p.collapsed {
+		if o.has(domainTokenNil) && !p.has(domainTokenNil) {
+			p.tokens = []domainToken{domainTokenNil, domainTokenUnknown}
+			return true
+		}
+		return false
+	}
+	// Is o already held?
+	i := 0
+	held := true
 	for _, t := range o.tokens {
-		if !p.has(t) {
-			p.add(t)
-			changed = true
+		for i < len(p.tokens) && p.tokens[i] < t {
+			i++
+		}
+		if i >= len(p.tokens) || p.tokens[i] != t {
+			held = false
+			break
 		}
 	}
-	return changed
+	if held {
+		return false
+	}
+	merged := make([]domainToken, 0, len(p.tokens)+len(o.tokens))
+	a, b := 0, 0
+	for a < len(p.tokens) && b < len(o.tokens) {
+		switch {
+		case p.tokens[a] < o.tokens[b]:
+			merged = append(merged, p.tokens[a])
+			a++
+		case p.tokens[a] > o.tokens[b]:
+			merged = append(merged, o.tokens[b])
+			b++
+		default:
+			merged = append(merged, p.tokens[a])
+			a++
+			b++
+		}
+	}
+	merged = append(merged, p.tokens[a:]...)
+	merged = append(merged, o.tokens[b:]...)
+	if len(merged) > 64 && merged[len(merged)-65] >= 0 {
+		p.tokens = []domainToken{domainTokenUnknown}
+		if merged[0] == domainTokenNil {
+			p.tokens = []domainToken{domainTokenNil, domainTokenUnknown}
+		}
+		p.collapsed = true
+		return true
+	}
+	p.tokens = merged
+	return true
 }
 
 // equal reports whether p and o are the same points-to set.
@@ -328,29 +371,32 @@ func (v *domainValue) joinInto(o domainValue) bool {
 		v.fresh |= o.fresh
 		changed = true
 	}
+	// The field map is shared with the copies of v, so a join
+	// that grows a field copies it once, however many fields grow.
+	var fields map[int]*domainValue
 	for i, f := range o.fields {
 		cur, ok := v.fields[i]
-		if !ok {
-			fields := make(map[int]*domainValue, len(v.fields)+1)
+		joined := domainValue{}
+		if ok {
+			joined = *cur
+			if !joined.joinInto(*f) {
+				continue
+			}
+		} else {
+			joined = *f
+		}
+		if fields == nil {
+			fields = make(map[int]*domainValue, len(v.fields)+len(o.fields))
 			for j, g := range v.fields {
 				fields[j] = g
 			}
-			c := *f
-			fields[i] = &c
-			v.fields = fields
-			changed = true
-			continue
 		}
-		joined := *cur
-		if joined.joinInto(*f) {
-			fields := make(map[int]*domainValue, len(v.fields))
-			for j, g := range v.fields {
-				fields[j] = g
-			}
-			fields[i] = &joined
-			v.fields = fields
-			changed = true
-		}
+		c := joined
+		fields[i] = &c
+		changed = true
+	}
+	if fields != nil {
+		v.fields = fields
 	}
 	if v.constant.joinInto(o.constant) {
 		changed = true

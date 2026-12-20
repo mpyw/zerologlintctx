@@ -546,7 +546,16 @@ func (s *domainState) clone() *domainState {
 	if s.bottom {
 		return domainBottomState()
 	}
-	out := domainNewState()
+	out := &domainState{
+		vals:       make(map[ssa.Value]domainValue, len(s.vals)),
+		cells:      make(map[domainCell]domainValue, len(s.cells)),
+		prov:       make(map[int]domainProv, len(s.prov)),
+		concurrent: make(map[int]bool, len(s.concurrent)),
+		deferred:   make(map[ssa.Instruction]*deferredSummaryAction, len(s.deferred)),
+		mustCells:  make(map[string]domainMustCell, len(s.mustCells)),
+		mustProv:   make(map[string]domainProv, len(s.mustProv)),
+		mustAlias:  make(map[string]string, len(s.mustAlias)),
+	}
 	for v, val := range s.vals {
 		out.vals[v] = val
 	}
