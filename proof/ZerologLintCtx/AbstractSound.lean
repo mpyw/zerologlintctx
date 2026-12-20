@@ -5905,6 +5905,29 @@ and a return discharge these from their flow component; a
 sequential step whose transfer writes no provenance or cell does
 too. -/
 
+/-- A holder a step makes, whose silent tokens log fine or are the
+exception directly: a closure, a variable's address, an object a
+call makes. No holder of the old state held the value. -/
+def HolderDirect (p : Prog) (R : Nat → AObj → Prop) (s' : CState)
+    (a' : AState) (ghost' : Ghost) (w : CVal) (T' : AVal) : Prop :=
+  (∀ except, SilentExcept a' T' except → ∀ o bobj, w = .obj o →
+    T' (.obj bobj) → ValToken p R s'.iv w (.obj bobj) →
+    LoggedFineObj s' o ∨
+      ((bobj = except ∨ mayAlias p bobj except = true) ∧
+        StrongAObj p except ∧ ¬ TokenSilent a' (.obj except) ∧
+        T' (.obj except) ∧ R o except)) ∧
+  (∀ except, SilentExcept a' T' except →
+    ¬ TokenSilent a' (.obj except) → T' (.obj except) →
+    ∀ o, w = .obj o → ValToken p R s'.iv w (.obj except) →
+    StrongAObj p except →
+    LoggedFineObj s' o ∨
+    (∃ x, except = .site x ∧ ghost'.latest x = some o ∧
+      ∀ e, (∃ b ∈ bodyBlocks p e, x ∈ instrsOf p b) →
+        ghost'.instEpoch o = ghost'.epoch e ∧
+        ghost'.allocEpoch x = ghost'.epoch e ∧
+        HolderPlace p R s' w) ∨
+    (∃ origin ty, except = .unknown origin ty))
+
 theorem Inv.transport {p : Prog} {s s' : CState} (h : Inv p s)
     {ghost' : Ghost} {a' : AState}
     (hle : ∀ o q, h.a.prov o q → a'.prov o q)
@@ -5989,8 +6012,9 @@ theorem Inv.transport {p : Prog} {s s' : CState} (h : Inv p s)
           env r = .addr inst [])) →
       a'.defs r)
     (horigin : ∀ w T', Holder p h.R s' a' w T' →
-      ∃ T, Holder p h.R s h.a w T ∧ (∀ t, T t → T' t) ∧
-        (∃ tok, T tok ∧ ValToken p h.R s.iv w tok) ∧
+      ((∃ T, Holder p h.R s h.a w T ∧ (∀ t, T t → T' t) ∧
+        (∃ tok, T tok ∧ ValToken p h.R s.iv w tok)) ∨
+        HolderDirect p h.R s' a' ghost' w T') ∧
         (∀ a₁ : AState,
           (SilentCapable a₁ T' ∨ (∃ except, SilentExcept a₁ T' except) ∨
             AddressOnly T') →
@@ -6062,13 +6086,14 @@ theorem Inv.transport {p : Prog} {s s' : CState} (h : Inv p s)
           StrongAObj p except ∧ ¬ TokenSilent a' (.obj except) ∧
           T' (.obj except) ∧ h.R o except) := by
     intro w T' hholder' except hsil o bobj hw htok hval
-    obtain ⟨T, hholder, hsub, htokexists, -, -, -⟩ :=
-      horigin w T' hholder'
-    rw [hiv] at hval
-    rcases h.holderFine_of_le hle hprov hholder hsub htokexists hsil
-      hw htok hval with hfine | hexc
-    · exact Or.inl ((hheap o).2 hfine)
-    · exact Or.inr hexc
+    obtain ⟨hor, -, -, -⟩ := horigin w T' hholder'
+    rcases hor with ⟨T, hholder, hsub, htokexists⟩ | hdirect
+    · rw [hiv] at hval
+      rcases h.holderFine_of_le hle hprov hholder hsub htokexists hsil
+        hw htok hval with hfine | hexc
+      · exact Or.inl ((hheap o).2 hfine)
+      · exact Or.inr hexc
+    · exact hdirect.1 except hsil o bobj hw htok hval
   refine ⟨{ R := h.R
             ghost := ghost'
             a := a'
@@ -6121,27 +6146,25 @@ theorem Inv.transport {p : Prog} {s s' : CState} (h : Inv p s)
     · exact hfine
     · exact absurd (hsil (.obj aobj) htok) hnotsil
   · intro w T' hholder' except hsil hnotsil htok o hw hval hstrong
-    obtain ⟨T, hholder, hsub, htokexists, -, -, -⟩ :=
-      horigin w T' hholder'
-    rw [hiv] at hval
-    rcases h.exceptionLatest_of_le hle hprov hholder hsub htokexists
-      hsil hnotsil htok hw hval hstrong with hfine | hexc | hunk
-    · exact Or.inl ((hheap o).2 hfine)
-    · exact (hexceptionGhost w T' except o hholder' hsil hnotsil htok hw
-        (by rw [hiv]; exact hval) hstrong hexc).elim
-        Or.inl (fun hsite => Or.inr (Or.inl hsite))
-    · exact Or.inr (Or.inr hunk)
+    obtain ⟨hor, -, -, -⟩ := horigin w T' hholder'
+    rcases hor with ⟨T, hholder, hsub, htokexists⟩ | hdirect
+    · rw [hiv] at hval
+      rcases h.exceptionLatest_of_le hle hprov hholder hsub htokexists
+        hsil hnotsil htok hw hval hstrong with hfine | hexc | hunk
+      · exact Or.inl ((hheap o).2 hfine)
+      · exact (hexceptionGhost w T' except o hholder' hsil hnotsil
+          htok hw (by rw [hiv]; exact hval) hstrong hexc).elim
+          Or.inl (fun hsite => Or.inr (Or.inl hsite))
+      · exact Or.inr (Or.inr hunk)
+    · exact hdirect.2 except hsil hnotsil htok o hw hval hstrong
   · intro w T' aobj hholder' o hw htok hval
-    obtain ⟨T, hholder, hsub, htokexists, -, -, hprov'⟩ :=
-      horigin w T' hholder'
+    obtain ⟨-, -, -, hprov'⟩ := horigin w T' hholder'
     exact hprov' o aobj htok hw hval
   · intro w T' hholder' a₁ hkind o htok
-    obtain ⟨T, hholder, hsub, htokexists, -, hprov', -⟩ :=
-      horigin w T' hholder'
+    obtain ⟨-, -, hprov', -⟩ := horigin w T' hholder'
     exact hprov' a₁ hkind o htok
   · intro w T' hholder' hkind t ht
-    obtain ⟨T, hholder, hsub, htokexists, hreach, -, -⟩ :=
-      horigin w T' hholder'
+    obtain ⟨-, hreach, -, -⟩ := horigin w T' hholder'
     exact hreach a' hkind t ht
 
 
@@ -10204,16 +10227,14 @@ theorem Inv.step_enter {p : Prog} (hwf : p.wf = true)
       have hf' : f ∈ s.frames := by
         rw [← hs'] at hf
         exact hf
-      refine ⟨_, Holder.frame hf' hdefs hok, fun t ht => ht, ?_,
-        hreach, hprov, hprov2⟩
+      refine ⟨_, Holder.frame hf' hdefs hok, fun t ht => ht, ?_, hreach, hprov, hprov2⟩
       exact h.holder_token_exists (Holder.frame hf' hdefs hok)
     | defer hd hdefs hr =>
       rename_i d v known
       have hd' : d ∈ s.defers := by
         rw [← hs'] at hd
         exact hd
-      refine ⟨_, Holder.defer hd' hdefs hr, fun t ht => ht, ?_,
-        hreach, hprov, hprov2⟩
+      refine ⟨_, Holder.defer hd' hdefs hr, fun t ht => ht, ?_, hreach, hprov, hprov2⟩
       exact h.holder_token_exists (Holder.defer hd' hdefs hr)
     | snap hdefs hm henv hdefs' hr =>
       rename_i m e v env defs known
@@ -10430,7 +10451,10 @@ theorem Inv.step_enter {p : Prog} (hwf : p.wf = true)
       exact hframes
     exact h.frameRegion f hframes'
   · exact hrootHolderDefs'
-  · exact horigin
+  · intro w T' hholder
+    obtain ⟨T, hholder₀, hsub, htok, hreach, hprov, hprov2⟩ :=
+      horigin w T' hholder
+    exact ⟨Or.inl ⟨T, hholder₀, hsub, htok⟩, hreach, hprov, hprov2⟩
   · exact halphaVals'
   · exact halphaDefs'
   · exact halphaAddress'
@@ -10466,7 +10490,7 @@ theorem Inv.transport_sequential {p : Prog} (hwf : p.wf = true)
     (hblk' : s'.blk = s.blk) (hidx' : s'.idx = s.idx + 1)
     (hiv' : s'.iv = s.iv) (hframes' : s'.frames = s.frames)
     (hdefers' : s'.defers = s.defers)
-    (hdefs_iff : ∀ v, s'.defs v ↔ s.defs v ∨ v = x ∨
+    (hdefs_new : ∀ v, s'.defs v → s.defs v ∨ v = x ∨
       ∃ param arg, p.ops[x]? = some (.litCall param arg) ∧
         v = param)
     (henv_ne : ∀ v, v ≠ x →
@@ -10512,8 +10536,10 @@ theorem Inv.transport_sequential {p : Prog} (hwf : p.wf = true)
           h.R inst c.obj ∧ PathCorr s'.iv path c.path ∧
           s'.cells (inst, path) = some w ∧
           LoadableCell p h.R s' inst c) →
-        ∃ T₀, Holder p h.R s h.a w T₀ ∧ (∀ t, T₀ t → T t) ∧
-          ∃ tok, T₀ tok ∧ ValToken p h.R s.iv w tok)
+        (∃ T₀, Holder p h.R s h.a w T₀ ∧ (∀ t, T₀ t → T t) ∧
+          ∃ tok, T₀ tok ∧ ValToken p h.R s.iv w tok) ∨
+        HolderDirect p h.R s'
+          (abstractStates p (s.blk, s.idx + 1)) ghost' w T)
     (halphaAddress : ∀ w T, Holder p h.R s'
         (abstractStates p (s.blk, s.idx + 1)) w T → AddressOnly T →
         ∀ inst path, w = .addr inst path →
@@ -10644,7 +10670,7 @@ theorem Inv.transport_sequential {p : Prog} (hwf : p.wf = true)
         rw [← ha_eq]
         apply h.rootHolderDefs r known hr
         have hdefs_old : s.defs r := by
-          rcases (hdefs_iff r).1 hdefs with hdefs_old | hrx' |
+          rcases hdefs_new r hdefs with hdefs_old | hrx' |
             hrparam'
           · exact hdefs_old
           · exact absurd hrx' hrx
@@ -10681,7 +10707,7 @@ theorem Inv.transport_sequential {p : Prog} (hwf : p.wf = true)
           apply transfer_defs_of
           rw [← ha_eq]
           apply h.alpha.2.1
-          rcases (hdefs_iff r).1 hdefs_r with hdefs_old | hrx' |
+          rcases hdefs_new r hdefs_r with hdefs_old | hrx' |
             hrparam'
           · exact hdefs_old
           · exact absurd hrx' hrx
@@ -10689,7 +10715,7 @@ theorem Inv.transport_sequential {p : Prog} (hwf : p.wf = true)
   have halphaDefs' : ∀ v, s'.defs v →
       (abstractStates p (s.blk, s.idx + 1)).defs v := by
     intro v hv
-    rcases (hdefs_iff v).1 hv with hv_old | hvx | hvparam
+    rcases hdefs_new v hv with hv_old | hvx | hvparam
     · apply sequential_defs_le_abstractStates hx
       apply transfer_defs_of
       rw [← ha_eq]
@@ -10706,7 +10732,7 @@ theorem Inv.transport_sequential {p : Prog} (hwf : p.wf = true)
           p.ops[x]? = some (.litCall param arg) ∧ v = param
       · exact halphaVals_new v (Or.inr hvparam) hv
       · have hv_old : s.defs v := by
-          rcases (hdefs_iff v).1 hv with hv_old | hvx' | hvparam'
+          rcases hdefs_new v hv with hv_old | hvx' | hvparam'
           · exact hv_old
           · exact absurd hvx' hvx
           · exact absurd hvparam' hvparam
@@ -10727,8 +10753,10 @@ theorem Inv.transport_sequential {p : Prog} (hwf : p.wf = true)
       hframePersist' hrootHolderDefs' hholder ht
   have horigin : ∀ w T', Holder p h.R s'
       (abstractStates p (s.blk, s.idx + 1)) w T' →
-      ∃ T, Holder p h.R s h.a w T ∧ (∀ t, T t → T' t) ∧
-        (∃ tok, T tok ∧ ValToken p h.R s.iv w tok) ∧
+      ((∃ T, Holder p h.R s h.a w T ∧ (∀ t, T t → T' t) ∧
+        (∃ tok, T tok ∧ ValToken p h.R s.iv w tok)) ∨
+        HolderDirect p h.R s'
+          (abstractStates p (s.blk, s.idx + 1)) ghost' w T') ∧
         (∀ a₁ : AState,
           (SilentCapable a₁ T' ∨
             (∃ except, SilentExcept a₁ T' except) ∨
@@ -10768,23 +10796,23 @@ theorem Inv.transport_sequential {p : Prog} (hwf : p.wf = true)
       rename_i v
       by_cases hvnew : v = x ∨ ∃ param arg,
           p.ops[x]? = some (.litCall param arg) ∧ v = param
-      · obtain ⟨T₀, hholder₀, hsub, htok⟩ :=
+      · obtain hor :=
           horigin_new _ _ (Holder.env hdefs hok)
             (Or.inl ⟨v, hvnew, hdefs, rfl, rfl⟩)
-        exact ⟨T₀, hholder₀, hsub, htok, hreach, hprov, hprov2⟩
+        exact ⟨hor, hreach, hprov, hprov2⟩
       · have hvx : v ≠ x := fun hcon => hvnew (Or.inl hcon)
         have hvparam : ∀ param arg,
             p.ops[x]? = some (.litCall param arg) → v ≠ param :=
           fun param arg hlit hcon =>
             hvnew (Or.inr ⟨param, arg, hlit, hcon⟩)
         have hv_old : s.defs v := by
-          rcases (hdefs_iff v).1 hdefs with hv_old | hvx' | hvparam'
+          rcases hdefs_new v hdefs with hv_old | hvx' | hvparam'
           · exact hv_old
           · exact absurd hvx' hvx
           · obtain ⟨param, arg, hlit, hcon⟩ := hvparam'
             exact absurd hcon (hvparam param arg hlit)
         have hok_old : operandOK p s.blk v := hblk' ▸ hok
-        refine ⟨h.a.vals v, ?_, ?_, ?_, hreach, hprov, hprov2⟩
+        refine ⟨Or.inl ⟨h.a.vals v, ?_, ?_, ?_⟩, hreach, hprov, hprov2⟩
         · rw [henv_ne v hvx hvparam]
           exact Holder.env hv_old hok_old
         · intro t ht
@@ -10795,31 +10823,29 @@ theorem Inv.transport_sequential {p : Prog} (hwf : p.wf = true)
           exact ⟨tok, ha, by rw [henv_ne v hvx hvparam]; exact ht⟩
     | cell hR hpath hcell hload =>
       rename_i cc inst path
-      obtain ⟨T₀, hholder₀, hsub, htok⟩ :=
+      obtain hor :=
         horigin_new _ _ (Holder.cell hR hpath hcell hload)
           (Or.inr (Or.inr ⟨cc, inst, path, rfl, hR, hpath, hcell, hload⟩))
-      exact ⟨T₀, hholder₀, hsub, htok, hreach, hprov, hprov2⟩
+      exact ⟨hor, hreach, hprov, hprov2⟩
     | frame hf hdefs hok =>
       rename_i f v
       have hf' : f ∈ s.frames := hframes' ▸ hf
-      refine ⟨_, Holder.frame hf' hdefs hok, fun t ht => ht, ?_,
-        hreach, hprov, hprov2⟩
+      refine ⟨Or.inl ⟨_, Holder.frame hf' hdefs hok, fun t ht => ht, ?_⟩, hreach, hprov, hprov2⟩
       exact h.holder_token_exists (Holder.frame hf' hdefs hok)
     | defer hd hdefs hr =>
       rename_i d v known
       have hd' : d ∈ s.defers := hdefers' ▸ hd
-      refine ⟨_, Holder.defer hd' hdefs hr, fun t ht => ht, ?_,
-        hreach, hprov, hprov2⟩
+      refine ⟨Or.inl ⟨_, Holder.defer hd' hdefs hr, fun t ht => ht, ?_⟩, hreach, hprov, hprov2⟩
       exact h.holder_token_exists (Holder.defer hd' hdefs hr)
     | snap hdefs hm henv hdefs' hr =>
       rename_i m e v env defs known
       by_cases hmx : m = x
-      · obtain ⟨T₀, hholder₀, hsub, htok⟩ :=
+      · obtain hor :=
           horigin_new _ _
             (Holder.snap hdefs hm henv hdefs' hr)
             (Or.inr (Or.inl ⟨m, e, env, defs, v, known, hmx,
               hdefs, hm, henv, hdefs', hr, rfl, rfl⟩))
-        exact ⟨T₀, hholder₀, hsub, htok, hreach, hprov, hprov2⟩
+        exact ⟨hor, hreach, hprov, hprov2⟩
       · have hmparam : ∀ param arg,
             p.ops[x]? = some (.litCall param arg) → m ≠ param := by
           intro param arg hlit hmparam
@@ -10828,7 +10854,7 @@ theorem Inv.transport_sequential {p : Prog} (hwf : p.wf = true)
           rw [hm] at hparam
           cases hparam
         have hdefs_old : s.defs m := by
-          rcases (hdefs_iff m).1 hdefs with hdefs_old | hmx' |
+          rcases hdefs_new m hdefs with hdefs_old | hmx' |
             hmparam'
           · exact hdefs_old
           · exact absurd hmx' hmx
@@ -10837,8 +10863,8 @@ theorem Inv.transport_sequential {p : Prog} (hwf : p.wf = true)
         have henv_old : s.env m = .closure e env defs := by
           rw [henv_ne m hmx hmparam] at henv
           exact henv
-        refine ⟨_, Holder.snap hdefs_old hm henv_old hdefs' hr,
-          fun t ht => ht, ?_, hreach, hprov, hprov2⟩
+        refine ⟨Or.inl ⟨_, Holder.snap hdefs_old hm henv_old hdefs' hr,
+          fun t ht => ht, ?_⟩, hreach, hprov, hprov2⟩
         exact h.holder_token_exists
           (Holder.snap hdefs_old hm henv_old hdefs' hr)
   refine h.transport (s' := s') (ghost' := ghost')
@@ -10874,7 +10900,7 @@ theorem Inv.transport_sequential {p : Prog} (hwf : p.wf = true)
           unfold isDerivedOp
           simp only [hparam])
       · have hv_old : s.defs v := by
-          rcases (hdefs_iff v).1 hv with hv_old | hvx' | hvparam'
+          rcases hdefs_new v hv with hv_old | hvx' | hvparam'
           · exact hv_old
           · exact absurd hvx' hvx
           · exact absurd hvparam' hvparam
@@ -10895,7 +10921,7 @@ theorem Inv.transport_sequential {p : Prog} (hwf : p.wf = true)
           rw [hparam] at hcon
           cases hcon
       · have hv_old : s.defs v := by
-          rcases (hdefs_iff v).1 hv with hv_old | hvx' | hvparam'
+          rcases hdefs_new v hv with hv_old | hvx' | hvparam'
           · exact hv_old
           · exact absurd hvx' hvx
           · exact absurd hvparam' hvparam
@@ -10919,7 +10945,7 @@ theorem Inv.transport_sequential {p : Prog} (hwf : p.wf = true)
             (List.mem_of_getElem? hx)).1 v arg
           exact absurd hlit hnot
       · have hv_old : s.defs v := by
-          rcases (hdefs_iff v).1 hv with hv_old | hvx' | hvparam'
+          rcases hdefs_new v hv with hv_old | hvx' | hvparam'
           · exact hv_old
           · exact absurd hvx' hvx
           · exact absurd hvparam' hvparam
