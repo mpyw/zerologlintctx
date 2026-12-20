@@ -531,7 +531,7 @@ control "havoc joins unknown into a Logger copy in the abstract domain" internal
     go test -count=1 -run TestAbstractIssues .
 
 control "every unseen call reaches every global in the abstract domain" internal/abstract/transfer_call.go \
-    's/reachable := e\.transferReachableObjects\(st, roots, false, false, nil, 0\)/reachable := e.transferReachableObjects(st, roots, false, true, nil, 0)/' \
+    's/reachable := e\.transferReachableObjects\(st, roots, false, false, nil\)/reachable := e.transferReachableObjects(st, roots, false, true, nil)/' \
     go test -count=1 -run TestAbstractIssues .
 
 control "a free variable keeps its own identity in the abstract domain" internal/abstract/transfer_call.go \
