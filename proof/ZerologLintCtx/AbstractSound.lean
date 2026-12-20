@@ -2241,6 +2241,8 @@ structure Inv (p : Prog) (s : CState) where
       a.le ((abstractStates p (s.blk, s.idx)).join
         (exitsJoin p (abstractStates p)
           ((closureEntries p).flatMap (bodyBlocks p)))))
+  /-- The invariant state is closed under derived values. -/
+  aClosed : Closed p a
   /-- The point is in the program. -/
   pointValid : s.blk < p.blocks.length ∧
     s.idx ≤ (instrsOf p s.blk).length
@@ -3385,6 +3387,7 @@ def Inv.initial {p : Prog} {s : CState} (hwf : p.wf = true)
       alpha := ?_
       alphaPoint := fun _ _ => by rw [hpt]
       a_le := Or.inl (by rw [hpt]; exact AState.le_refl _)
+      aClosed := closed_abstractStates p (0, 0)
       pointValid := ?_
       aliasComplete := ?_
       unknownUnique := ?_
@@ -5782,6 +5785,7 @@ theorem Inv.transport {p : Prog} {s s' : CState} (h : Inv p s)
         a'.le ((abstractStates p (s'.blk, s'.idx)).join
           (exitsJoin p (abstractStates p)
             ((closureEntries p).flatMap (bodyBlocks p))))))
+    (hclosed : Closed p a')
     (hpointValid : s'.blk < p.blocks.length ∧
       s'.idx ≤ (instrsOf p s'.blk).length)
     (hrootRel : ∀ r known inst, p.ops[r]? = some (.root known) →
@@ -5926,6 +5930,7 @@ theorem Inv.transport {p : Prog} {s s' : CState} (h : Inv p s)
               halphaRoot⟩
             alphaPoint := halphaPoint
             a_le := ha_le
+            aClosed := hclosed
             pointValid := hpointValid
             aliasComplete := h.aliasComplete
             unknownUnique := h.unknownUnique
@@ -8170,5 +8175,399 @@ theorem CellSupport.of_abstract {p : Prog} (hwf : p.wf = true)
     {pt : Point} {c : ACell} {t : Token}
     (h : (abstractStates p pt).cells c t) : CellSupport p pt c t :=
   (abstractStates_le_preFix (supportState_preFix hwf) pt).2.1 c t h
+
+/-- A join of closed states is closed: a derived token of the
+join is derived in one side. -/
+theorem Closed.join {p : Prog} {a b : AState} (ha : Closed p a)
+    (hb : Closed p b) : Closed p (a.join b) := by
+  refine ⟨?_, fun c t h => h.elim, fun o q h => h.elim, ?_, ?_⟩
+  · intro y t h
+    change derivedVals p (a.join b) y t at h
+    unfold derivedVals at h
+    cases hop : p.ops[y]? with
+    | none => simp [hop] at h
+    | some op =>
+      cases op with
+      | root known =>
+        simp only [hop] at h
+        cases known <;> simp only [if_true, Bool.false_eq_true,
+          if_false] at h
+        · exact Or.inl (ha.1 y t (by
+            show derivedVals p a y t
+            unfold derivedVals
+            simp [hop, h]))
+        · exact Or.inl (ha.1 y t (by
+            show derivedVals p a y t
+            unfold derivedVals
+            simp [hop, h]))
+      | fieldAddr base k =>
+        simp only [hop] at h
+        rcases h with ⟨c, hc, rfl⟩ | ⟨o, ho, rfl⟩ | ⟨hu, rfl⟩ |
+          ⟨hn, rfl⟩
+        · rcases hc with hc | hc
+          · exact Or.inl (ha.1 y _ (by
+              show derivedVals p a y _
+              unfold derivedVals
+              simp only [hop]
+              exact Or.inl ⟨c, hc, rfl⟩))
+          · exact Or.inr (hb.1 y _ (by
+              show derivedVals p b y _
+              unfold derivedVals
+              simp only [hop]
+              exact Or.inl ⟨c, hc, rfl⟩))
+        · rcases ho with ho | ho
+          · exact Or.inl (ha.1 y _ (by
+              show derivedVals p a y _
+              unfold derivedVals
+              simp only [hop]
+              exact Or.inr (Or.inl ⟨o, ho, rfl⟩)))
+          · exact Or.inr (hb.1 y _ (by
+              show derivedVals p b y _
+              unfold derivedVals
+              simp only [hop]
+              exact Or.inr (Or.inl ⟨o, ho, rfl⟩)))
+        · rcases hu with hu | hu
+          · exact Or.inl (ha.1 y _ (by
+              show derivedVals p a y _
+              unfold derivedVals
+              simp only [hop]
+              exact Or.inr (Or.inr (Or.inl ⟨hu, rfl⟩))))
+          · exact Or.inr (hb.1 y _ (by
+              show derivedVals p b y _
+              unfold derivedVals
+              simp only [hop]
+              exact Or.inr (Or.inr (Or.inl ⟨hu, rfl⟩))))
+        · rcases hn with hn | hn
+          · exact Or.inl (ha.1 y _ (by
+              show derivedVals p a y _
+              unfold derivedVals
+              simp only [hop]
+              exact Or.inr (Or.inr (Or.inr ⟨hn, rfl⟩))))
+          · exact Or.inr (hb.1 y _ (by
+              show derivedVals p b y _
+              unfold derivedVals
+              simp only [hop]
+              exact Or.inr (Or.inr (Or.inr ⟨hn, rfl⟩))))
+      | indexAddr base ix =>
+        simp only [hop] at h
+        rcases h with ⟨c, hc, rfl⟩ | ⟨o, ho, rfl⟩ | ⟨hu, rfl⟩ |
+          ⟨hn, rfl⟩
+        · rcases hc with hc | hc
+          · exact Or.inl (ha.1 y _ (by
+              show derivedVals p a y _
+              unfold derivedVals
+              simp only [hop]
+              exact Or.inl ⟨c, hc, rfl⟩))
+          · exact Or.inr (hb.1 y _ (by
+              show derivedVals p b y _
+              unfold derivedVals
+              simp only [hop]
+              exact Or.inl ⟨c, hc, rfl⟩))
+        · rcases ho with ho | ho
+          · exact Or.inl (ha.1 y _ (by
+              show derivedVals p a y _
+              unfold derivedVals
+              simp only [hop]
+              exact Or.inr (Or.inl ⟨o, ho, rfl⟩)))
+          · exact Or.inr (hb.1 y _ (by
+              show derivedVals p b y _
+              unfold derivedVals
+              simp only [hop]
+              exact Or.inr (Or.inl ⟨o, ho, rfl⟩)))
+        · rcases hu with hu | hu
+          · exact Or.inl (ha.1 y _ (by
+              show derivedVals p a y _
+              unfold derivedVals
+              simp only [hop]
+              exact Or.inr (Or.inr (Or.inl ⟨hu, rfl⟩))))
+          · exact Or.inr (hb.1 y _ (by
+              show derivedVals p b y _
+              unfold derivedVals
+              simp only [hop]
+              exact Or.inr (Or.inr (Or.inl ⟨hu, rfl⟩))))
+        · rcases hn with hn | hn
+          · exact Or.inl (ha.1 y _ (by
+              show derivedVals p a y _
+              unfold derivedVals
+              simp only [hop]
+              exact Or.inr (Or.inr (Or.inr ⟨hn, rfl⟩))))
+          · exact Or.inr (hb.1 y _ (by
+              show derivedVals p b y _
+              unfold derivedVals
+              simp only [hop]
+              exact Or.inr (Or.inr (Or.inr ⟨hn, rfl⟩))))
+      | litParam args =>
+        simp only [hop] at h
+        obtain ⟨arg, harg, htok⟩ := h
+        rcases htok with htok | htok
+        · exact Or.inl (ha.1 y t (by
+            show derivedVals p a y t
+            unfold derivedVals
+            simp only [hop]
+            exact ⟨arg, harg, htok⟩))
+        · exact Or.inr (hb.1 y t (by
+            show derivedVals p b y t
+            unfold derivedVals
+            simp only [hop]
+            exact ⟨arg, harg, htok⟩))
+      | _ => simp [hop] at h
+  · intro y k h
+    change derivedCtx p (a.join b) y k at h
+    unfold derivedCtx at h
+    cases hop : p.ops[y]? with
+    | none => simp [hop] at h
+    | some op =>
+      cases op with
+      | litParam args =>
+        simp only [hop] at h
+        obtain ⟨arg, harg, htok⟩ := h
+        rcases htok with htok | htok
+        · exact Or.inl (ha.2.2.2.1 y k (by
+            show derivedCtx p a y k
+            unfold derivedCtx
+            simp only [hop]
+            exact ⟨arg, harg, htok⟩))
+        · exact Or.inr (hb.2.2.2.1 y k (by
+            show derivedCtx p b y k
+            unfold derivedCtx
+            simp only [hop]
+            exact ⟨arg, harg, htok⟩))
+      | _ => simp [hop] at h
+  · intro y h
+    change derivedDefs p (a.join b) y at h
+    unfold derivedDefs at h
+    cases hop : p.ops[y]? with
+    | none => simp [hop] at h
+    | some op =>
+      cases op with
+      | root known =>
+        cases known with
+        | true => simp [hop] at h
+        | false =>
+          exact Or.inl (ha.2.2.2.2 y (by
+            show derivedDefs p a y
+            unfold derivedDefs
+            simp [hop]))
+      | fieldAddr base k =>
+        simp only [hop] at h
+        rcases h with h | h
+        · exact Or.inl (ha.2.2.2.2 y (by
+            show derivedDefs p a y
+            unfold derivedDefs
+            simp only [hop]
+            exact h))
+        · exact Or.inr (hb.2.2.2.2 y (by
+            show derivedDefs p b y
+            unfold derivedDefs
+            simp only [hop]
+            exact h))
+      | indexAddr base ix =>
+        simp only [hop] at h
+        rcases h with h | h
+        · exact Or.inl (ha.2.2.2.2 y (by
+            show derivedDefs p a y
+            unfold derivedDefs
+            simp only [hop]
+            exact h))
+        · exact Or.inr (hb.2.2.2.2 y (by
+            show derivedDefs p b y
+            unfold derivedDefs
+            simp only [hop]
+            exact h))
+      | litParam args =>
+        simp only [hop] at h
+        obtain ⟨arg, harg, hdefs⟩ := h
+        rcases hdefs with hdefs | hdefs
+        · exact Or.inl (ha.2.2.2.2 y (by
+            show derivedDefs p a y
+            unfold derivedDefs
+            simp only [hop]
+            exact ⟨arg, harg, hdefs⟩))
+        · exact Or.inr (hb.2.2.2.2 y (by
+            show derivedDefs p b y
+            unfold derivedDefs
+            simp only [hop]
+            exact ⟨arg, harg, hdefs⟩))
+      | _ => simp [hop] at h
+
+theorem Closed.bot_join {p : Prog} {b : AState} (hb : Closed p b) :
+    Closed p (AState.bot.join b) := by
+  have hjoin : AState.bot.join b = b := by
+    cases b
+    simp [AState.join, AState.bot]
+  rw [hjoin]
+  exact hb
+
+theorem Closed.join_bot {p : Prog} {a : AState} (ha : Closed p a) :
+    Closed p (a.join AState.bot) := by
+  have hjoin : a.join AState.bot = a := by
+    cases a
+    simp [AState.join, AState.bot]
+  rw [hjoin]
+  exact ha
+
+theorem Closed.joinList {p : Prog} {l : List AState}
+    (h : ∀ s ∈ l, Closed p s) :
+    l = [] ∨ Closed p (AState.joinList l) := by
+  cases l with
+  | nil => exact Or.inl rfl
+  | cons a l =>
+    right
+    unfold AState.joinList
+    have key : ∀ (l : List AState) (acc : AState),
+        Closed p acc → (∀ s ∈ l, Closed p s) →
+        Closed p (l.foldl AState.join acc) := by
+      intro l
+      induction l with
+      | nil => intro acc hacc _; exact hacc
+      | cons a l ih =>
+        intro acc hacc hl
+        simp only [List.foldl_cons]
+        exact ih _ (Closed.join hacc (hl a (by simp)))
+          (fun s hs => hl s (List.mem_cons_of_mem a hs))
+    simp only [List.foldl_cons]
+    exact key l _ (Closed.bot_join (h a (by simp)))
+      (fun s hs => h s (List.mem_cons_of_mem a hs))
+
+theorem Closed.join_abstract_exitsJoin {p : Prog} {pt : Point}
+    {bs : List Nat} :
+    Closed p ((abstractStates p pt).join
+      (exitsJoin p (abstractStates p) bs)) := by
+  have hexits : bs = [] ∨
+      Closed p (exitsJoin p (abstractStates p) bs) := by
+    unfold exitsJoin
+    rcases Closed.joinList (l := bs.map fun b =>
+        abstractStates p (exitPoint p b)) (by
+        intro s hs
+        obtain ⟨b, -, rfl⟩ := List.mem_map.mp hs
+        exact closed_abstractStates p _) with h | h
+    · left
+      cases bs with
+      | nil => rfl
+      | cons b bs => simp at h
+    · exact Or.inr h
+  rcases hexits with rfl | h
+  · show Closed p ((abstractStates p pt).join
+      (exitsJoin p (abstractStates p) []))
+    have hbot : exitsJoin p (abstractStates p) [] = AState.bot := rfl
+    rw [hbot]
+    exact Closed.join_bot (closed_abstractStates p pt)
+  · exact Closed.join (closed_abstractStates p pt) h
+
+/-- A supported token is reachable in a closed state, where a
+root token's root is defined there, a site token's site is
+defined and holds it there, and a selection's base is defined
+and holds the token selected from there: the three leaves a
+derivation cannot carry across points by itself. -/
+theorem Support.holderReachTok {p : Prog} {a : AState} {T : AVal}
+    {t : Token} (hclosed : Closed p a)
+    (hroot : ∀ r known path,
+      t = .addr ⟨rootObj r known, path⟩ → a.defs r)
+    (hsite : ∀ x, t = .obj (.site x) ∨
+      t = .addr ⟨.site x, []⟩ → a.defs x ∧ a.vals x t)
+    (hfield : ∀ (x base k : Nat) (t₀ : Token),
+      p.ops[x]? = some (Op.fieldAddr base k) →
+      selTokens (fun u => u = t₀) (.fld k) t →
+      a.defs base ∧ a.vals base t₀)
+    (hindex : ∀ (x base : Nat) (ix : Ix) (t₀ : Token),
+      p.ops[x]? = some (Op.indexAddr base ix) →
+      selTokens (fun u => u = t₀) (.elem ix) t →
+      a.defs base ∧ a.vals base t₀)
+    {pt : Point} {s : (Nat × Token) ⊕ (ACell × Token)}
+    (h : Support p pt s) :
+    match s with
+    | .inl (_, t') => t' = t → HolderReachTok p a T t
+    | .inr (_, t') => t' = t → HolderReachTok p a T t := by
+  induction h with
+  | valDerivedRoot hop =>
+    intro ht
+    rename_i pt x known
+    subst ht
+    refine Or.inl (ReachTok.val (v := x) ?_ ?_)
+    · apply hroot x known []
+      cases known <;> rfl
+    · apply hclosed.1
+      show derivedVals p a x _
+      cases known <;> simp [derivedVals, hop]
+  | valDerivedField hop hsel _ _ =>
+    intro ht
+    subst ht
+    obtain ⟨hdefs, hvals⟩ := hfield _ _ _ _ hop hsel
+    obtain ⟨x, hx⟩ : ∃ x, p.ops[x]? = some (Op.fieldAddr _ _) :=
+      ⟨_, hop⟩
+    refine Or.inl (ReachTok.val (v := x) ?_ ?_)
+    · apply hclosed.2.2.2.2
+      show derivedDefs p a _
+      unfold derivedDefs
+      simp only [hx]
+      exact hdefs
+    · apply hclosed.1
+      show derivedVals p a _ _
+      unfold derivedVals
+      simp only [hx]
+      exact selTokens_mono (fun u hu => hu.symm ▸ hvals) _ _ hsel
+  | valDerivedIndex hop hsel _ _ =>
+    intro ht
+    subst ht
+    obtain ⟨hdefs, hvals⟩ := hindex _ _ _ _ hop hsel
+    obtain ⟨x, hx⟩ : ∃ x, p.ops[x]? = some (Op.indexAddr _ _) :=
+      ⟨_, hop⟩
+    refine Or.inl (ReachTok.val (v := x) ?_ ?_)
+    · apply hclosed.2.2.2.2
+      show derivedDefs p a _
+      unfold derivedDefs
+      simp only [hx]
+      exact hdefs
+    · apply hclosed.1
+      show derivedVals p a _ _
+      unfold derivedVals
+      simp only [hx]
+      exact selTokens_mono (fun u hu => hu.symm ▸ hvals) _ _ hsel
+  | valDerivedLitParam _ _ _ ih =>
+    exact ih
+  | valSequentialVal _ _ _ ih =>
+    exact ih
+  | valSequentialCell _ _ _ ih =>
+    exact ih
+  | valSequentialLeaf _ _ hleaf =>
+    intro ht
+    subst ht
+    rcases hleaf with rfl | rfl | hsite' | hsite'
+    · exact Or.inr (Or.inl rfl)
+    · exact Or.inr (Or.inr (Or.inl rfl))
+    · obtain ⟨hdefs, hvals⟩ := hsite _ (Or.inl hsite')
+      exact Or.inl (ReachTok.val hdefs hvals)
+    · obtain ⟨hdefs, hvals⟩ := hsite _ (Or.inr hsite')
+      exact Or.inl (ReachTok.val hdefs hvals)
+  | valCallFnBody _ _ _ _ ih =>
+    exact ih
+  | valEnter _ _ _ ih =>
+    exact ih
+  | valClosure _ _ _ ih =>
+    exact ih
+  | valEscaping _ _ ih =>
+    exact ih
+  | cellInitial _ =>
+    intro ht
+    subst ht
+    exact Or.inr (Or.inl rfl)
+  | cellSequentialCell _ _ _ ih =>
+    exact ih
+  | cellSequentialVal _ _ _ ih =>
+    exact ih
+  | cellSequentialLeaf _ _ hleaf =>
+    intro ht
+    subst ht
+    rcases hleaf with rfl | rfl
+    · exact Or.inr (Or.inl rfl)
+    · exact Or.inr (Or.inr (Or.inl rfl))
+  | cellCallFnBody _ _ _ _ ih =>
+    exact ih
+  | cellEnter _ _ ih =>
+    exact ih
+  | cellClosure _ _ _ ih =>
+    exact ih
+  | cellEscaping _ _ ih =>
+    exact ih
 
 end Abstract
