@@ -31,14 +31,18 @@ type transferSucc struct {
 
 // transferBlock transfers one block from its entry state and
 // returns the state on each successor edge, in successor index
-// order. edges holds the edge states into each block, by
-// predecessor position, for its Phis. The working state itself
-// is handed to one successor: nothing reads it after the block,
-// and cloning it for the edge only to join the clone into the
-// edge state copies every map of the state per block transfer.
+// order. phiVals holds, per Phi of the block and predecessor
+// position, the join of the operand values that edge has
+// carried: a Phi reads no more of an edge state than its
+// operand, so the edge states themselves are not kept, and
+// the live states of a function are its block entries alone.
+// The working state itself is handed to one successor:
+// nothing reads it after the block, and cloning it for the
+// edge only to join the clone into the successor's entry
+// copies every map of the state per block transfer.
 //
 //declscope:shared // the transfer, driven by fixpoint
-func (ctx *fixpointContext) transferBlock(in *domain.State, edges [][]*domain.State) []transferSucc {
+func (ctx *fixpointContext) transferBlock(in *domain.State, phis []*ssa.Phi, phiVals [][]domain.Value) []transferSucc {
 	b := ctx.block
 	st := in.Clone()
 	// Prune values that are not live into the block.
@@ -46,18 +50,10 @@ func (ctx *fixpointContext) transferBlock(in *domain.State, edges [][]*domain.St
 		delete(st.Vals, v)
 	}
 	// Phis take the join of their edges.
-	for _, instr := range b.Instrs {
-		phi, isPhi := instr.(*ssa.Phi)
-		if !isPhi {
-			break
-		}
+	for i, phi := range phis {
 		val := domain.BottomValue()
-		for i := range b.Preds {
-			edge := edges[b.Index][i]
-			if edge == nil || edge.Bottom || i >= len(phi.Edges) {
-				continue
-			}
-			val.JoinInto(ctx.transferValue(edge, phi.Edges[i]))
+		for _, edgeVal := range phiVals[i] {
+			val.JoinInto(edgeVal)
 		}
 		if ctx.e.KeepType(phi.Type()) {
 			st.Vals[phi] = val
@@ -438,6 +434,8 @@ func (ctx *fixpointContext) transferApplyDeferred(st *domain.State) {
 }
 
 // value is the abstract value of v in st.
+//
+//declscope:shared // read by fixpoint for Phi edge operands
 func (ctx *fixpointContext) transferValue(st *domain.State, v ssa.Value) domain.Value {
 	if v == nil {
 		return domain.Value{}

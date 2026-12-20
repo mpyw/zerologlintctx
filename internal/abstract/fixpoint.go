@@ -962,13 +962,30 @@ func (e *fixpointEngine) analyzeFunction(fn *ssa.Function) bool {
 		e.analyzedEscapedVersion[fn] = e.makerVersions[fn]
 	}()
 	ins := make([]*domain.State, len(fn.Blocks))
-	// edges holds the state on each edge into a block, by
-	// predecessor position, for its Phis.
-	edges := make([][]*domain.State, len(fn.Blocks))
+	// phis and phiVals hold, per block, its Phis and, per Phi
+	// and predecessor position, the join of the operand
+	// values that edge has carried. The edge states
+	// themselves are not kept: a Phi reads no more of one
+	// than its operand, and keeping a state per edge beside
+	// the entry state per block is the live-state bound the
+	// corpus memory sits at.
+	phis := make([][]*ssa.Phi, len(fn.Blocks))
+	phiVals := make([][][]domain.Value, len(fn.Blocks))
 	blockWrites := make([]*fixpointWriteSet, len(fn.Blocks))
 	for i, b := range fn.Blocks {
 		ins[i] = domain.BottomState()
-		edges[i] = make([]*domain.State, len(b.Preds))
+		for _, instr := range b.Instrs {
+			phi, isPhi := instr.(*ssa.Phi)
+			if !isPhi {
+				break
+			}
+			phis[i] = append(phis[i], phi)
+			vals := make([]domain.Value, len(b.Preds))
+			for j := range vals {
+				vals[j] = domain.BottomValue()
+			}
+			phiVals[i] = append(phiVals[i], vals)
+		}
 		blockWrites[i] = newFixpointWriteSet()
 	}
 	ins[0] = entry.Clone()
@@ -992,7 +1009,7 @@ func (e *fixpointEngine) analyzeFunction(fn *ssa.Function) bool {
 		}
 		ctx.block = b
 		ctx.writes = newFixpointWriteSet()
-		succStates := ctx.transferBlock(ins[b.Index], edges)
+		succStates := ctx.transferBlock(ins[b.Index], phis[b.Index], phiVals[b.Index])
 		blockWrites[b.Index] = ctx.writes
 		for _, succ := range succStates {
 			st := succ.state
@@ -1003,27 +1020,29 @@ func (e *fixpointEngine) analyzeFunction(fn *ssa.Function) bool {
 					break
 				}
 			}
-			edge := edges[succ.block.Index][pred]
+			// The Phi operands this edge carries join into
+			// the successor's Phi values, and the edge state
+			// into its entry state. The successor is
+			// requeued when either changed: a Phi operand
+			// that has only now arrived changes the Phi
+			// however the entry state read.
 			changed := false
-			if edge == nil {
-				// The first state on the edge is the edge
-				// state: joining it into a bottom state
-				// would only clone it.
-				edges[succ.block.Index][pred] = st
-				changed = true
-			} else if edge.JoinInto(&e.Table, st, true) {
+			for i, phi := range phis[succ.block.Index] {
+				if pred >= len(phi.Edges) {
+					continue
+				}
+				joined := phiVals[succ.block.Index][i][pred]
+				if joined.JoinInto(ctx.transferValue(st, phi.Edges[pred])) {
+					phiVals[succ.block.Index][i][pred] = joined
+					changed = true
+				}
+			}
+			if ins[succ.block.Index].JoinInto(&e.Table, st, true) {
 				changed = true
 			}
-			if changed {
-				// The successor is requeued even when its entry
-				// state did not grow: a Phi there takes its
-				// value from the edge states, and an edge that
-				// has only now arrived changes the Phi.
-				ins[succ.block.Index].JoinInto(&e.Table, st, true)
-				if !queued[succ.block.Index] {
-					work = append(work, succ.block)
-					queued[succ.block.Index] = true
-				}
+			if changed && !queued[succ.block.Index] {
+				work = append(work, succ.block)
+				queued[succ.block.Index] = true
 			}
 		}
 	}
@@ -1040,7 +1059,15 @@ func (e *fixpointEngine) analyzeFunction(fn *ssa.Function) bool {
 	e.findings[fn] = ctx.findings
 
 	e.contributeGlobals(ctx.returnStates)
-	sum := ctx.summarize(ins, blockWrites)
+	// The summary reads of the block states only which blocks
+	// a run reaches, so the block states and Phi operands are
+	// dead before it builds the exit state: the two are not
+	// live together.
+	reachable := make([]bool, len(ins))
+	for i, in := range ins {
+		reachable[i] = !in.Bottom
+	}
+	sum := ctx.summarize(reachable, blockWrites)
 	old := e.summaries[fn]
 	if old != nil && summaryEqual(e, old, sum) && summaryExitMustEqual(old.exit, sum.exit) {
 		// The accumulated summary is the old one: the new
@@ -1059,7 +1086,7 @@ func (e *fixpointEngine) analyzeFunction(fn *ssa.Function) bool {
 
 // summarize builds the summary of fn from the states and writes of
 // its last analysis.
-func (ctx *fixpointContext) summarize(ins []*domain.State, blockWrites []*fixpointWriteSet) *functionSummary {
+func (ctx *fixpointContext) summarize(reachable []bool, blockWrites []*fixpointWriteSet) *functionSummary {
 	sum := &functionSummary{
 		ret: ctx.ret, hasRet: ctx.hasRet,
 		mayCells: make(map[domain.Cell]bool), mustCells: make(map[domain.Cell]bool),
@@ -1120,14 +1147,14 @@ func (ctx *fixpointContext) summarize(ins []*domain.State, blockWrites []*fixpoi
 	for changed := true; changed; {
 		changed = false
 		for _, b := range ctx.fn.Blocks {
-			if ins[b.Index].Bottom || mustIn[b.Index] == nil {
+			if !reachable[b.Index] || mustIn[b.Index] == nil {
 				continue
 			}
 			for i := range out {
 				out[i] = mustIn[b.Index][i] | blockBits[b.Index][i]
 			}
 			for _, succ := range b.Succs {
-				if ins[succ.Index].Bottom {
+				if !reachable[succ.Index] {
 					continue
 				}
 				if mustIn[succ.Index] == nil {
@@ -1147,7 +1174,7 @@ func (ctx *fixpointContext) summarize(ins []*domain.State, blockWrites []*fixpoi
 	}
 	var must []uint64
 	for _, b := range ctx.fn.Blocks {
-		if ins[b.Index].Bottom || mustIn[b.Index] == nil {
+		if !reachable[b.Index] || mustIn[b.Index] == nil {
 			continue
 		}
 		returns := false
