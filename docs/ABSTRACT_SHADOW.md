@@ -639,9 +639,49 @@ prefixes instead of scanning every place alias, the
 must-write layer is shared between state clones and copied
 on write as the weak layer already was, and a join of copies
 of one value decides by identity instead of merging its
-token set and fields again. State cloning, joining and
-garbage collection still dominate; bringing the wall time
-to the current analyzer's is not done.
+token set and fields again.
+
+A further round of exact-preserving changes, from profiling
+topaz, where state cloning, joining and garbage collection
+dominated. The weak layer's writers are copied only when
+another layer owns them, and its cell and provenance key
+maps copy separately; a summary's must-writes intersect as
+bitsets over the write universe instead of repeated map
+unions, and the write sets are flat key sets instead of a
+map per key; a block's successor states are adopted rather
+than cloned and joined again, and values are pruned by
+precomputed dead-before and dead-at-entry lists instead of
+walking the state's values; the global cells join into a
+callee entry once per version of the global state, not on
+every round; state equality and a settled summary decide by
+subset and identity instead of cloning and joining; a
+constant is held by pointer, so a value is smaller to copy;
+and a return state shares the must-write layer instead of
+copying it. No transfer rule changed: the shadow diff is
+byte-identical before and after, and the abstract
+diagnostics on every corpus module are identical as sorted
+sets.
+
+Measured before and after in one environment
+(`GOMAXPROCS=2 GOMEMLIMIT=4GiB`, other work running beside
+them, so the absolute times are slower than the table
+above and only the pair is comparable):
+
+| module | wall before | wall after | peak RSS before | peak RSS after |
+|---|---:|---:|---:|---:|
+| autobrr | 509s | 246s | 4041MiB | 3932MiB |
+| cloudflared | 45s | 46s | 3824MiB | 3232MiB |
+| fleet-server | 243s | 133s | 3965MiB | 3953MiB |
+| reva | 1129s | 369s | 4259MiB | 4080MiB |
+| topaz | 65s | 32s | 3900MiB | 3959MiB |
+
+The large modules roughly halve or better; cloudflared,
+whose time is mostly package loading, is unchanged within
+noise. Peak RSS stays at the memory limit on the large
+modules: the live states, not the allocation rate, set it.
+State cloning, joining and garbage collection still
+dominate what remains; bringing the wall time to the
+current analyzer's is not done.
 
 ### Gate judgment
 
@@ -656,8 +696,9 @@ reduced to zero. Not met: the proof — the Lean branch is
 merged here, the holder-based invariant `Inv` and
 `Inv.transport` are proved, but `Soundness` is still a
 `Prop` definition, not a theorem, and the `CStep`
-preservation cases remain — and the wall time. Step 6
-therefore still does not start. What remains, in order:
-finish the proof; bring the wall time down; and, at the
-swap, rewrite the limitation list for the rows that then
-remain.
+preservation cases remain — and the wall time, halved on
+the large corpus modules by the round above but still
+several times the current analyzer's. Step 6 therefore
+still does not start. What remains, in order: finish the
+proof; bring the wall time down further; and, at the swap,
+rewrite the limitation list for the rows that then remain.
