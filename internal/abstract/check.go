@@ -27,7 +27,7 @@ const (
 // checkFinding is the verdict at one call: whether it is reported, and
 // whether it is direct logging.
 //
-//declscope:shared // fixpoint.go use it across the abstract interpretation
+//declscope:shared // findings, recorded by transfer and fixpoint
 type checkFinding struct {
 	report bool
 	//
@@ -55,13 +55,13 @@ func NewChecker() *Checker {
 	return c
 }
 
-// PackageMayLog reports whether any function of the package may
+// CheckMayLog reports whether any function of the package may
 // run a zerolog terminator or direct log call, directly, through
 // an interface invoke, or through a func value: a package that
 // cannot is not analyzed at all, however many contexts it has in
 // scope. A synthetic wrapper is read through to the method it
 // wraps.
-func PackageMayLog(info *buildssa.SSA) bool {
+func CheckMayLog(info *buildssa.SSA) bool {
 	seen := make(map[*ssa.Function]bool)
 	var scan func(fn *ssa.Function) bool
 	scan = func(fn *ssa.Function) bool {
@@ -135,9 +135,9 @@ func (c *Checker) Analyze(info *buildssa.SSA, roots map[*ssa.Function]bool) {
 		if info.Pkg != nil && info.Pkg.Pkg != nil {
 			pkg = info.Pkg.Pkg.Path()
 		}
+		funcs, objects, rounds, capped := c.engine.fixpointStats()
 		fmt.Fprintf(os.Stderr, "abstract %s funcs=%d objects=%d rounds=%d capped=%v %s\n",
-			pkg, len(c.engine.funcList), len(c.engine.objects),
-			c.engine.rounds, c.engine.capped, time.Since(start).Round(time.Millisecond))
+			pkg, funcs, objects, rounds, capped, time.Since(start).Round(time.Millisecond))
 	}
 }
 
@@ -245,7 +245,7 @@ func checkCtxInScopeAt(scope *types.Scope, ctxName string, pos token.Pos) bool {
 
 // record records the verdict at instr in this function.
 //
-//declscope:shared // fixpoint.go, transfer.go use it across the abstract interpretation
+//declscope:shared // findings, recorded by transfer and fixpoint
 func (ctx *fixpointContext) checkRecord(instr ssa.Instruction, direct, report bool) {
 	if instr == nil {
 		return
@@ -265,7 +265,7 @@ func (ctx *fixpointContext) checkRecord(instr ssa.Instruction, direct, report bo
 // hold is nil, an domainObject that must have context, or an domainObject whose
 // provenance is disabled alone.
 //
-//declscope:shared // fixpoint.go, transfer.go use it across the abstract interpretation
+//declscope:shared // findings, recorded by transfer and fixpoint
 func (e *fixpointEngine) checkVerdict(recv domainValue, st *domainState) bool {
 	if len(recv.points.tokens) == 0 {
 		return true

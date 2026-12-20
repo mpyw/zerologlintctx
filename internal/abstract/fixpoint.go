@@ -14,7 +14,7 @@ import (
 // state and summary of each function, and the findings of the last
 // analysis of each function.
 //
-//declscope:shared // check.go, domain.go, summary.go, transfer.go use it across the abstract interpretation
+//declscope:shared // the engine the other stages run on
 type fixpointEngine struct {
 	objects   []domainObject
 	cellTypes map[domainCell]types.Type
@@ -32,6 +32,8 @@ type fixpointEngine struct {
 	// makerVersions counts, per function, the literals made in
 	// it that have escaped since it was last analyzed: its
 	// returns join their entries, so it is re-analyzed then.
+	//
+	//declscope:private
 	makerVersions map[*ssa.Function]int
 	// relevantTypes caches domainRelevantType.
 	relevantTypes map[types.Type]bool
@@ -39,7 +41,9 @@ type fixpointEngine struct {
 	// a summary load or a havoc reads one object's cells rather
 	// than scanning the state.
 	cellsByObj map[int][]domainCell
-	cellSeen   map[domainCell]bool
+	//
+	//declscope:private
+	cellSeen map[domainCell]bool
 	// globalObjs is every global object, and globals the
 	// flow-insensitive join of their cells and of the provenance
 	// of what they hold, joined into every entry state.
@@ -53,6 +57,8 @@ type fixpointEngine struct {
 	// caches the generic unknown value by type. entryVersions
 	// counts entry-state growth, for deciding what to re-analyze
 	// without cloning and joining the entry to ask.
+	//
+	//declscope:private
 	rounds        int
 	entryVersions map[*ssa.Function]int
 	// maxRoundsCap overrides the round cap in tests; zero is the
@@ -96,7 +102,16 @@ type fixpointEngine struct {
 	identityAncestors map[ssa.Value]map[ssa.Value]bool
 }
 
-//declscope:shared // check.go use it across the abstract interpretation
+// fixpointStats is the size of the analysis, for the debug log:
+// functions analyzed, objects made, summary rounds, and whether
+// a cap fired.
+//
+//declscope:shared // the engine the other stages run on
+func (e *fixpointEngine) fixpointStats() (funcs, objects, rounds int, capped bool) {
+	return len(e.funcList), len(e.objects), e.rounds, e.capped
+}
+
+//declscope:shared // the engine the other stages run on
 func newFixpointEngine() *fixpointEngine {
 	return &fixpointEngine{
 		objByKey:                make(map[string]int),
@@ -135,7 +150,7 @@ func newFixpointEngine() *fixpointEngine {
 // when it escapes, of an unknown caller. Summaries and entry
 // states grow until a round changes nothing.
 //
-//declscope:shared // check.go uses it across the abstract interpretation
+//declscope:shared // the engine the other stages run on
 func (e *fixpointEngine) analyze(info *buildssa.SSA, roots map[*ssa.Function]bool) {
 	if info.Pkg != nil {
 		if init := info.Pkg.Func("init"); init != nil && len(init.Blocks) > 0 {
@@ -290,7 +305,7 @@ func (e *fixpointEngine) seedUnreached() bool {
 // recordCallEdge records that caller may call callee, for deciding
 // which findings a context in scope reaches.
 //
-//declscope:shared // transfer.go use it across the abstract interpretation
+//declscope:shared // the engine the other stages run on
 func (e *fixpointEngine) recordCallEdge(caller, callee *ssa.Function) {
 	if caller == nil || callee == nil {
 		return
@@ -301,7 +316,7 @@ func (e *fixpointEngine) recordCallEdge(caller, callee *ssa.Function) {
 	e.callEdges[caller][callee] = true
 }
 
-//declscope:shared // transfer.go use it across the abstract interpretation
+//declscope:shared // the engine the other stages run on
 func (e *fixpointEngine) ensureFunc(fn *ssa.Function) {
 	if fn == nil || len(fn.Blocks) == 0 || e.funcs[fn] {
 		return
@@ -327,7 +342,7 @@ func (e *fixpointEngine) newObj(key string, obj domainObject) int {
 
 // siteObj is the domainObject an instruction makes.
 //
-//declscope:shared // transfer.go use it across the abstract interpretation
+//declscope:shared // the engine the other stages run on
 func (e *fixpointEngine) siteObj(instr ssa.Instruction, kind domainObjectKind, typ types.Type, loop bool) int {
 	return e.newObj(domainSiteKey(instr), domainObject{
 		kind: kind, typ: typ, siteFn: instr.Parent(), loop: loop, defaultProv: domainProvNone,
@@ -340,7 +355,7 @@ func (e *fixpointEngine) siteObj(instr ssa.Instruction, kind domainObjectKind, t
 // summarizing many instances. single says the origin is one
 // concrete instance for the whole run.
 //
-//declscope:shared // domain.go, transfer.go use it across the abstract interpretation
+//declscope:shared // the engine the other stages run on
 func (e *fixpointEngine) originObj(origin string, typ types.Type, single bool, fn *ssa.Function, depth int) int {
 	if origin == "" {
 		return e.newObj("unknown:"+domainTypeString(typ), domainObject{
@@ -366,7 +381,7 @@ func (e *fixpointEngine) originObj(origin string, typ types.Type, single bool, f
 
 // registerCell records cell in the per-object registry, once.
 //
-//declscope:shared // summary.go, transfer.go use it across the abstract interpretation
+//declscope:shared // the engine the other stages run on
 func (e *fixpointEngine) registerCell(cell domainCell) {
 	if e.cellSeen[cell] {
 		return
@@ -379,7 +394,7 @@ func (e *fixpointEngine) registerCell(cell domainCell) {
 // that made it is re-analyzed, so its returns join the literal's
 // entry.
 //
-//declscope:shared // transfer.go uses it across the abstract interpretation
+//declscope:shared // the engine the other stages run on
 func (e *fixpointEngine) markEscaped(obj int) {
 	if e.escaped[obj] {
 		return
@@ -465,7 +480,7 @@ func (e *fixpointEngine) contributeGlobals(returnStates []*domainState) {
 
 // globalObj is the domainObject a global variable sits in.
 //
-//declscope:shared // transfer.go use it across the abstract interpretation
+//declscope:shared // the engine the other stages run on
 func (e *fixpointEngine) globalObj(g *ssa.Global) int {
 	key := fmt.Sprintf("global:%p", g)
 	if id, ok := e.objByKey[key]; ok {
@@ -481,7 +496,7 @@ func (e *fixpointEngine) globalObj(g *ssa.Global) int {
 
 // addrObj is the address of the cell at path in base.
 //
-//declscope:shared // domain.go, transfer.go use it across the abstract interpretation
+//declscope:shared // the engine the other stages run on
 func (e *fixpointEngine) addrObj(base int, path string, typ types.Type) int {
 	baseObj := e.objects[base]
 	return e.newObj(fmt.Sprintf("addr:%d:%s", base, path), domainObject{
@@ -493,7 +508,7 @@ func (e *fixpointEngine) addrObj(base int, path string, typ types.Type) int {
 
 // funcObj is the token of a declared function used as a value.
 //
-//declscope:shared // transfer.go use it across the abstract interpretation
+//declscope:shared // the engine the other stages run on
 func (e *fixpointEngine) funcObj(fn *ssa.Function) int {
 	e.ensureFunc(fn)
 	return e.newObj(fmt.Sprintf("func:%p", fn), domainObject{
@@ -504,7 +519,7 @@ func (e *fixpointEngine) funcObj(fn *ssa.Function) int {
 
 // closureObj is the token a MakeClosure instruction makes.
 //
-//declscope:shared // transfer.go use it across the abstract interpretation
+//declscope:shared // the engine the other stages run on
 func (e *fixpointEngine) closureObj(instr ssa.Instruction, fn *ssa.Function, loop bool) int {
 	e.ensureFunc(fn)
 	return e.newObj(domainSiteKey(instr), domainObject{
@@ -516,11 +531,11 @@ func (e *fixpointEngine) closureObj(instr ssa.Instruction, fn *ssa.Function, loo
 // fixpointFuncInfo is what is known of a function's control flow: which
 // blocks are in a loop, and which values are live where.
 type fixpointFuncInfo struct {
-	//declscope:shared // transfer.go reads it
+	//declscope:shared // the engine the other stages run on
 	loopBlock []bool
-	//declscope:shared // transfer.go reads it
+	//declscope:shared // the engine the other stages run on
 	liveIn []map[ssa.Value]bool
-	//declscope:shared // transfer.go reads it
+	//declscope:shared // the engine the other stages run on
 	liveBefore map[ssa.Instruction]map[ssa.Value]bool
 }
 
@@ -697,12 +712,8 @@ type fixpointWriteSet struct {
 	// weakCells and weakProv are the weak writes of the block,
 	// by key and writer: a summary's exit weak layer holds only
 	// the weak writes its function made.
-	//
-	//declscope:shared // summary.go, transfer.go record weak writes in it
 	weakCells map[domainWeakKey]map[int]bool
-	//
-	//declscope:shared // summary.go, transfer.go record weak writes in it
-	weakProv map[string]map[int]bool
+	weakProv  map[string]map[int]bool
 }
 
 func newFixpointWriteSet() *fixpointWriteSet {
@@ -715,7 +726,7 @@ func newFixpointWriteSet() *fixpointWriteSet {
 
 // recordWeakCell records a weak cell write of the block.
 //
-//declscope:shared // summary.go, transfer.go use it across the abstract interpretation
+//declscope:shared // the engine the other stages run on
 func (w *fixpointWriteSet) recordWeakCell(key domainWeakKey, writer int) {
 	if w.weakCells[key] == nil {
 		w.weakCells[key] = make(map[int]bool)
@@ -725,7 +736,7 @@ func (w *fixpointWriteSet) recordWeakCell(key domainWeakKey, writer int) {
 
 // recordWeakProv records a weak provenance write of the block.
 //
-//declscope:shared // summary.go, transfer.go use it across the abstract interpretation
+//declscope:shared // the engine the other stages run on
 func (w *fixpointWriteSet) recordWeakProv(typeKey string, writer int) {
 	if w.weakProv[typeKey] == nil {
 		w.weakProv[typeKey] = make(map[int]bool)
@@ -754,7 +765,7 @@ func (w *fixpointWriteSet) union(o *fixpointWriteSet) {
 
 // fixpointContext is the context of analyzing one function in one round.
 //
-//declscope:shared // check.go, transfer.go use it across the abstract interpretation
+//declscope:shared // the engine the other stages run on
 type fixpointContext struct {
 	e        *fixpointEngine
 	fn       *ssa.Function
@@ -777,7 +788,7 @@ type fixpointContext struct {
 // fixpointGoCheck is a terminator or direct log call started with go,
 // judged at the go point and at the returns.
 //
-//declscope:shared // transfer.go use it across the abstract interpretation
+//declscope:shared // the engine the other stages run on
 type fixpointGoCheck struct {
 	instr  ssa.Instruction
 	direct bool

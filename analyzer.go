@@ -74,7 +74,7 @@ func run(pass *analysis.Pass) (any, error) {
 	if analyzerAbstractFlag {
 		checker := abstract.NewChecker()
 		ctxNames := chain.ContextNames(ssaInfo)
-		if len(ctxNames) > 0 && abstract.PackageMayLog(ssaInfo) {
+		if len(ctxNames) > 0 && abstract.CheckMayLog(ssaInfo) {
 			roots := make(map[*ssa.Function]bool, len(ctxNames))
 			for fn := range ctxNames {
 				roots[fn] = true

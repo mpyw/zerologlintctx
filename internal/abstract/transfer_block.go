@@ -1,0 +1,622 @@
+// The transfer of a block: its entry state, Phis, edges, returns
+// and deferred calls, the values of SSA values, and the dispatch
+// table of instruction forms.
+//
+//declscope:namespace transfer
+package abstract
+
+import (
+	"fmt"
+	"github.com/mpyw/zerologlintctx/internal/zerologapi"
+	"go/constant"
+	"go/token"
+	"go/types"
+	"golang.org/x/tools/go/ssa"
+	"reflect"
+	"sort"
+	"strconv"
+)
+
+// transferBlock transfers one block from its entry state. It
+// returns the state at the end of the block and the state on each
+// successor edge.
+//
+//declscope:shared // the transfer, driven by fixpoint
+func (ctx *fixpointContext) transferBlock(in *domainState, edges map[[2]int]*domainState) (*domainState, map[*ssa.BasicBlock]*domainState) {
+	b := ctx.block
+	st := in.clone()
+	// Prune values that are not live into the block.
+	for v := range st.vals {
+		if !ctx.info.liveIn[b.Index][v] {
+			delete(st.vals, v)
+		}
+	}
+	// Phis take the join of their edges.
+	for _, instr := range b.Instrs {
+		phi, isPhi := instr.(*ssa.Phi)
+		if !isPhi {
+			break
+		}
+		val := domainBottomValue()
+		for i, pred := range b.Preds {
+			edge := edges[[2]int{pred.Index, b.Index}]
+			if edge == nil || edge.bottom || i >= len(phi.Edges) {
+				continue
+			}
+			val.joinInto(ctx.transferValue(edge, phi.Edges[i]))
+		}
+		if ctx.e.domainKeepType(phi.Type()) {
+			st.vals[phi] = val
+		}
+	}
+	succs := make(map[*ssa.BasicBlock]*domainState)
+	var out *domainState
+	for _, instr := range b.Instrs {
+		if _, isPhi := instr.(*ssa.Phi); isPhi {
+			continue
+		}
+		// Prune values that are not live before the instruction,
+		// so a dead reference does not count as keeping an domainObject.
+		if live := ctx.info.liveBefore[instr]; live != nil {
+			for v := range st.vals {
+				if !live[v] {
+					delete(st.vals, v)
+				}
+			}
+		}
+		switch instr := instr.(type) {
+		case *ssa.Jump:
+			succs[b.Succs[0]] = st.clone()
+			out = st
+		case *ssa.If:
+			out = st
+			for i, succ := range b.Succs {
+				if edge := ctx.transferIfEdge(st, instr, i); edge != nil {
+					succs[succ] = edge
+				}
+			}
+		case *ssa.Return:
+			ctx.transferReturn(st, instr)
+			out = st
+		case *ssa.Panic:
+			// Deferred calls at a panic point are not modeled:
+			// they are applied at returns only.
+			out = st
+		default:
+			ctx.transferInstruction(st, instr)
+			out = st
+		}
+	}
+	return out, succs
+}
+
+// transferIfEdge is the state on successor i of an If, or nil when no run
+// takes that edge: a branch on a constant, refined by a nil check.
+func (ctx *fixpointContext) transferIfEdge(st *domainState, instr *ssa.If, i int) *domainState {
+	if cond, ok := transferConstBool(ctx, st, instr.Cond); ok {
+		if (i == 0) != cond {
+			return nil
+		}
+		return st.clone()
+	}
+	edge := st.clone()
+	// Nil refinement: on the edge where v != nil holds, nil is
+	// removed from what v may hold; where v == nil holds, v holds
+	// only nil. That is #447.
+	if v, isNilCheck, negated := transferNilCheck(instr.Cond); isNilCheck {
+		holds := (i == 0) != negated // v == nil holds on this edge
+		if val, ok := edge.vals[v]; ok {
+			if holds {
+				if !val.hasToken(domainTokenNil) && len(val.points.tokens) > 0 {
+					return nil // v cannot be nil here
+				}
+				val.points.tokens = []domainToken{domainTokenNil}
+			} else {
+				val = val.withoutToken(domainTokenNil)
+				if len(val.points.tokens) == 0 {
+					return nil // v is nil on every run here
+				}
+			}
+			edge.vals[v] = val
+		}
+	}
+	return edge
+}
+
+// transferNilCheck recognizes v == nil and v != nil.
+func transferNilCheck(cond ssa.Value) (v ssa.Value, ok, negated bool) {
+	bin, isBin := cond.(*ssa.BinOp)
+	if !isBin || bin.Op != token.EQL && bin.Op != token.NEQ {
+		return nil, false, false
+	}
+	for _, pair := range [][2]ssa.Value{{bin.X, bin.Y}, {bin.Y, bin.X}} {
+		if c, isConst := pair[1].(*ssa.Const); isConst && c.Value == nil {
+			return pair[0], true, bin.Op == token.NEQ
+		}
+	}
+	return nil, false, false
+}
+
+// transferConstBool is the value of cond when it is a constant, or a
+// comparison of two constants.
+func transferConstBool(ctx *fixpointContext, st *domainState, cond ssa.Value) (bool, bool) {
+	switch cond := cond.(type) {
+	case *ssa.Const:
+		if cond.Value != nil && cond.Value.Kind() == constant.Bool {
+			return constant.BoolVal(cond.Value), true
+		}
+	case *ssa.BinOp:
+		x, xConst := cond.X.(*ssa.Const)
+		y, yConst := cond.Y.(*ssa.Const)
+		if xConst && yConst && x.Value != nil && y.Value != nil {
+			switch x.Value.Kind() {
+			case constant.Bool, constant.String, constant.Int, constant.Float:
+				if x.Value.Kind() == y.Value.Kind() {
+					return constant.Compare(x.Value, cond.Op, y.Value), true
+				}
+			}
+		}
+		// A value the state knows is one constant.
+		if val, ok := st.vals[cond]; ok && val.constant.has {
+			return val.constant.str == "true", true
+		}
+	}
+	return false, false
+}
+
+// transferFilteredState is st kept to what roots reach: the cells
+// and provenances of reachable objects, the weak layer shared,
+// and no values or deferred calls. A creation state, a deferred
+// registration and a go check are kept in this form, so keeping
+// one does not clone the whole state of its function.
+func (ctx *fixpointContext) transferFilteredState(st *domainState, roots []domainValue) *domainState {
+	e := ctx.e
+	out := domainNewState()
+	reachable := e.transferReachableObjects(st, roots, false, nil, 0)
+	for obj := range reachable {
+		for _, cell := range e.cellsByObj[obj] {
+			if val, ok := st.cells[cell]; ok {
+				out.cells[cell] = val
+			}
+		}
+		if prov, ok := st.prov[obj]; ok {
+			out.prov[obj] = prov
+		}
+		if st.concurrent[obj] {
+			out.concurrent[obj] = true
+		}
+	}
+	out.weakCells, out.weakProv = st.weakCells, st.weakProv
+	out.weakID, out.weakShared = st.weakID, true
+	st.weakShared = true
+	return out
+}
+
+// transferCreationState is the state a closure creation keeps:
+// its binding cells and what they reach.
+func (ctx *fixpointContext) transferCreationState(st *domainState, obj int) *domainState {
+	bindings := ctx.transferBindingsOf(st, obj)
+	out := ctx.transferFilteredState(st, bindings)
+	fn := ctx.e.objects[obj].fn
+	if fn != nil {
+		for i := range fn.FreeVars {
+			cell := domainCell{obj: obj, path: "bind" + strconv.Itoa(i)}
+			if val, ok := st.cells[cell]; ok {
+				out.cells[cell] = val
+				ctx.e.registerCell(cell)
+			}
+		}
+	}
+	return out
+}
+
+// transferReturn applies the deferred calls registered in st, in
+// reverse order of their defer statements, and records the return.
+func (ctx *fixpointContext) transferReturn(st *domainState, instr *ssa.Return) {
+	ctx.transferApplyDeferred(st)
+	ctx.transferJoinEscapedAtReturn(st)
+	// The return state is kept to the cells this function has
+	// written, the provenances, and the weak layer shared: its
+	// summary exit and the global state read no more, and a go
+	// verdict at the return reloads its receiver from a cell the
+	// function wrote or from the entry state it still holds in
+	// the block states. Values and deferred calls are dropped.
+	retState := domainNewState()
+	for cell := range ctx.e.writtenCells[ctx.fn] {
+		if val, ok := st.cells[cell]; ok {
+			retState.cells[cell] = val
+		}
+	}
+	for cell, val := range st.cells {
+		if ctx.e.objects[cell.obj].global {
+			retState.cells[cell] = val
+		}
+	}
+	for _, check := range ctx.goChecks {
+		roots := []domainValue{check.plan.recv, check.plan.recvAddr}
+		roots = append(roots, check.plan.args...)
+		for obj := range ctx.e.transferReachableObjects(st, roots, false, nil, 0) {
+			for _, cell := range ctx.e.cellsByObj[obj] {
+				if val, ok := st.cells[cell]; ok {
+					retState.cells[cell] = val
+				}
+			}
+		}
+	}
+	for obj, prov := range st.prov {
+		retState.prov[obj] = prov
+	}
+	for obj := range st.concurrent {
+		retState.concurrent[obj] = true
+	}
+	retState.weakCells, retState.weakProv = st.weakCells, st.weakProv
+	retState.weakID, retState.weakShared = st.weakID, true
+	st.weakShared = true
+	ctx.returnStates = append(ctx.returnStates, retState)
+	if len(instr.Results) > 0 {
+		var ret domainValue
+		if len(instr.Results) == 1 {
+			ret = ctx.transferValue(st, instr.Results[0])
+		} else {
+			ret = domainValue{fields: make(map[int]*domainValue)}
+			for i, result := range instr.Results {
+				f := ctx.transferValue(st, result)
+				ret.fields[i] = &f
+			}
+		}
+		if ctx.hasRet {
+			joined := ctx.ret.clone()
+			joined.joinInto(ret)
+			ctx.ret = joined
+		} else {
+			ctx.ret, ctx.hasRet = ret, true
+		}
+		// A returned func literal escapes.
+		for _, result := range instr.Results {
+			ctx.transferEscapeFuncs(st, ctx.transferValue(st, result))
+		}
+	}
+}
+
+// transferJoinEscapedAtReturn joins the return state into the entry of
+// every escaped literal made in this function: a goroutine or a
+// deferred call may run after any later store, so what it reads
+// is joined over the go or defer point and the returns. Only the
+// cells and provenances join; its parameters were given at the
+// call, or are unknown when it escaped uncalled.
+func (ctx *fixpointContext) transferJoinEscapedAtReturn(st *domainState) {
+	e := ctx.e
+	for obj := range e.escaped {
+		_, ok := e.closureCreations[obj]
+		if !ok {
+			continue
+		}
+		// Only literals made in this function.
+		if e.objects[obj].siteFn != ctx.fn {
+			continue
+		}
+		fn := e.objects[obj].fn
+		if fn == nil {
+			continue
+		}
+		bindings := ctx.transferBindingsOf(st, obj)
+		entry := e.entries[fn]
+		if entry == nil || entry.bottom {
+			args := make([]domainValue, len(fn.Params))
+			for i, param := range fn.Params {
+				args[i] = e.domainUnknownOriginValue(param.Type(), fmt.Sprintf("param:%p", param), true, fn)
+			}
+			if e.summaryJoinEntry(fn, st, args, bindings) {
+				e.dirty = true
+			}
+			continue
+		}
+		// Join cells/prov/concurrent and bindings, keeping the
+		// parameters the call gave it.
+		params := make([]domainValue, len(fn.Params))
+		for i, param := range fn.Params {
+			if val, ok := entry.vals[param]; ok {
+				params[i] = val.clone()
+			} else {
+				params[i] = e.domainUnknownOriginValue(param.Type(), fmt.Sprintf("param:%p", param), true, fn)
+			}
+		}
+		if e.summaryJoinEntry(fn, st, params, bindings) {
+			e.dirty = true
+		}
+	}
+}
+
+// transferApplyDeferred applies every deferred call registered in st.
+func (ctx *fixpointContext) transferApplyDeferred(st *domainState) {
+	if len(st.deferred) == 0 {
+		return
+	}
+	type registration struct {
+		instr  ssa.Instruction
+		action *deferredSummaryAction
+	}
+	actions := make([]registration, 0, len(st.deferred))
+	for instr, d := range st.deferred {
+		actions = append(actions, registration{instr, d})
+	}
+	sort.Slice(actions, func(i, j int) bool { return actions[i].action.pos > actions[j].action.pos })
+	for _, reg := range actions {
+		ctx.e.deferredJudged[reg.instr] = true
+		ctx.deferredInstr = reg.instr
+		ctx.transferApplyDeferredAction(st, reg.action)
+	}
+	ctx.deferredInstr = nil
+}
+
+// value is the abstract value of v in st.
+func (ctx *fixpointContext) transferValue(st *domainState, v ssa.Value) domainValue {
+	if v == nil {
+		return domainValue{}
+	}
+	if val, ok := st.vals[v]; ok {
+		return val.clone()
+	}
+	switch v := v.(type) {
+	case *ssa.Const:
+		return transferConstValue(v)
+	case *ssa.Global:
+		return domainObjectValue(ctx.e.globalObj(v))
+	case *ssa.Function:
+		obj := ctx.e.funcObj(v)
+		if v.Parent() == ctx.fn {
+			// A literal with no captures has no MakeClosure
+			// to record its creation: record it where its
+			// value materializes, so a literal that is
+			// never called is still judged.
+			ctx.e.recordCallEdge(ctx.fn, v)
+			creation := ctx.transferCreationState(st, obj)
+			if cur, ok := ctx.e.closureCreations[obj]; ok {
+				cur.joinInto(ctx.e, creation, true)
+			} else {
+				ctx.e.closureCreations[obj] = creation
+			}
+		}
+		return domainObjectValue(obj)
+	case *ssa.Builtin:
+		return domainTokenValue(domainTokenUnknown)
+	}
+	return ctx.transferUnknownOfValue(v)
+}
+
+// transferValueOf is the abstract value of v in st, recomputed
+// through a load or a field address when v itself is no longer
+// live in st: the address a load read is not kept live by the
+// load, but the cell it read is what a strong update asks about.
+func (ctx *fixpointContext) transferValueOf(st *domainState, v ssa.Value) domainValue {
+	if val, ok := st.vals[v]; ok {
+		return val
+	}
+	switch v := v.(type) {
+	case *ssa.UnOp:
+		if v.Op == token.MUL {
+			return ctx.transferLoad(st, ctx.transferValueOf(st, v.X), v.Type())
+		}
+	case *ssa.FieldAddr:
+		return ctx.transferFieldAddr(st, ctx.transferValueOf(st, v.X), v.X.Type(), v.Field, v.Type())
+	case *ssa.IndexAddr:
+		index := ctx.transferIndexPath(st, v.Index)
+		return ctx.transferElemAddr(st, ctx.transferValueOf(st, v.X), v.X.Type(), index, v.Type())
+	}
+	return ctx.transferValue(st, v)
+}
+
+// transferUnknownOfValue is the unknown value of v, from the origin
+// v itself is: a parameter or free variable is one instance, an
+// instruction outside a loop makes one instance an activation, and
+// one in a loop summarizes the iterations.
+func (ctx *fixpointContext) transferUnknownOfValue(v ssa.Value) domainValue {
+	switch v.(type) {
+	case *ssa.Parameter, *ssa.FreeVar:
+		return ctx.e.domainUnknownOriginValue(v.Type(), fmt.Sprintf("param:%p", v), true, v.Parent())
+	}
+	single := true
+	if instr, isInstr := v.(ssa.Instruction); isInstr && instr.Block() != nil &&
+		ctx.info != nil && instr.Parent() == ctx.fn {
+		single = !ctx.info.loopBlock[instr.Block().Index]
+	}
+	return ctx.e.domainUnknownOriginValue(v.Type(), fmt.Sprintf("value:%p", v), single, v.Parent())
+}
+
+// transferUnknownResult is the unknown result of a call the
+// analysis cannot see, from the origin that call is: one instance
+// outside a loop, a summary of the iterations inside one. A nil
+// instruction, a deferred call applied at a return with no site,
+// gives the generic unknown object of the type.
+func (ctx *fixpointContext) transferUnknownResult(instr ssa.Instruction, typ types.Type) domainValue {
+	if typ == nil {
+		return domainValue{}
+	}
+	if instr == nil {
+		instr = ctx.deferredInstr
+	}
+	if instr == nil {
+		return ctx.e.domainUnknownValue(typ)
+	}
+	return ctx.e.domainUnknownOriginValue(typ, fmt.Sprintf("call:%p", instr),
+		!ctx.transferLoopSite(instr), instr.Parent())
+}
+
+// transferRetypeValue is val read as a value of type typ, after a
+// conversion or a type assertion. A token whose object is of typ,
+// or of a type assignable to typ as an event is to an interface it
+// implements, keeps its object. Any other token — an interface
+// origin asserted to a pointer type, a pointer converted to a
+// named type of the same underlying — is replaced by the unknown
+// object of this instruction and typ, so may-alias is only ever
+// between objects of one type and a weak write is never keyed by a
+// type the object is not of.
+func (ctx *fixpointContext) transferRetypeValue(instr ssa.Instruction, val domainValue, typ types.Type) domainValue {
+	if len(val.points.tokens) == 0 || domainIsComposite(typ) {
+		return val
+	}
+	out := domainValue{fresh: val.fresh, fields: val.fields}
+	for _, t := range val.points.tokens {
+		switch {
+		case t == domainTokenNil:
+			out.addToken(t)
+		case t == domainTokenUnknown:
+			out.joinInto(ctx.transferUnknownResult(instr, typ))
+		case types.Identical(ctx.e.objects[t].typ, typ) ||
+			types.AssignableTo(ctx.e.objects[t].typ, typ):
+			out.addToken(t)
+		default:
+			out.joinInto(ctx.transferUnknownResult(instr, typ))
+		}
+	}
+	return out
+}
+
+// transferWriteProv writes prov to the provenance of obj in st:
+// replaced where replace holds, joined otherwise, and weak-written
+// into the may-alias objects of its type either way, by obj as
+// writer. Making an object is not a write and does not go through
+// here.
+func (ctx *fixpointContext) transferWriteProv(st *domainState, obj int, prov domainProv, replace bool) {
+	if zerologapi.TypeOf(ctx.e.objects[obj].typ) == zerologapi.TypeNone {
+		// Provenance is a zerolog object's state; a write to
+		// any other object is havoc of its cells, not of a
+		// provenance nothing reads.
+		return
+	}
+	if replace {
+		st.prov[obj] = prov
+	} else {
+		st.prov[obj] = ctx.e.domainOwnProvOf(st, obj) | prov
+	}
+	st.domainWeakProvWrite(ctx.e.objects[obj].typeKey, obj, prov)
+	ctx.writes.prov[obj] = true
+	ctx.writes.recordWeakProv(ctx.e.objects[obj].typeKey, obj)
+}
+
+// transferConstValue is the abstract value of a constant.
+func transferConstValue(c *ssa.Const) domainValue {
+	if c.Value == nil {
+		v := domainTokenValue(domainTokenNil)
+		if zerologapi.IsContextType(c.Type()) {
+			v.fresh = domainOtherOnly
+		}
+		return v
+	}
+	v := domainValue{constant: domainConst{str: c.Value.String(), has: true}}
+	if c.Value.Kind() == constant.Int {
+		if n, ok := constant.Int64Val(c.Value); ok {
+			v.constant.num = n
+		} else {
+			v.constant.has = false
+		}
+	}
+	if c.Value.Kind() == constant.Bool {
+		v.constant.str = strconv.FormatBool(constant.BoolVal(c.Value))
+	}
+	return v
+}
+
+// transferSetResult records the result of instr in st.
+func (ctx *fixpointContext) transferSetResult(st *domainState, instr ssa.Instruction, val domainValue) {
+	if v, isValue := instr.(ssa.Value); isValue && ctx.e.domainKeepType(v.Type()) {
+		st.vals[v] = val
+	}
+}
+
+// transferLoopSite reports whether instr is in a loop of its function.
+func (ctx *fixpointContext) transferLoopSite(instr ssa.Instruction) bool {
+	if ctx.info == nil || ctx.block == nil {
+		return true
+	}
+	return ctx.info.loopBlock[ctx.block.Index]
+}
+
+// transferHandler transfers one instruction form.
+type transferHandler func(ctx *fixpointContext, st *domainState, instr ssa.Instruction)
+
+// transferTyped registers h for instructions of type T in table.
+func transferTyped[T ssa.Instruction](table map[reflect.Type]transferHandler,
+	h func(ctx *fixpointContext, st *domainState, instr T)) {
+	var zero T
+	table[reflect.TypeOf(zero)] = func(ctx *fixpointContext, st *domainState, instr ssa.Instruction) {
+		h(ctx, st, instr.(T))
+	}
+}
+
+// transferDispatch is the dispatch table of instruction forms, by
+// family: memory and container forms in transfer_memory.go, calls
+// in transfer_call.go. A form with no handler is an unknown value.
+var transferDispatch = func() map[reflect.Type]transferHandler {
+	table := make(map[reflect.Type]transferHandler)
+	transferTyped(table, (*fixpointContext).transferAlloc)
+	transferTyped(table, (*fixpointContext).transferMakeSlice)
+	transferTyped(table, (*fixpointContext).transferMakeMap)
+	transferTyped(table, (*fixpointContext).transferMakeChan)
+	transferTyped(table, (*fixpointContext).transferMakeClosure)
+	transferTyped(table, (*fixpointContext).transferConvert)
+	transferTyped(table, (*fixpointContext).transferChangeInterface)
+	transferTyped(table, (*fixpointContext).transferChangeType)
+	transferTyped(table, (*fixpointContext).transferMakeInterface)
+	transferTyped(table, (*fixpointContext).transferMultiConvert)
+	transferTyped(table, (*fixpointContext).transferSliceToArrayPointer)
+	transferTyped(table, (*fixpointContext).transferTypeAssert)
+	transferTyped(table, (*fixpointContext).transferExtract)
+	transferTyped(table, (*fixpointContext).transferField)
+	transferTyped(table, (*fixpointContext).transferFieldAddrInstr)
+	transferTyped(table, (*fixpointContext).transferIndexAddr)
+	transferTyped(table, (*fixpointContext).transferIndex)
+	transferTyped(table, (*fixpointContext).transferLookup)
+	transferTyped(table, func(ctx *fixpointContext, st *domainState, instr *ssa.Slice) {
+		ctx.transferSetResult(st, instr, ctx.transferSlice(st, instr))
+	})
+	transferTyped(table, func(ctx *fixpointContext, st *domainState, instr *ssa.Range) {
+		ctx.transferSetResult(st, instr, ctx.transferValue(st, instr.X))
+	})
+	transferTyped(table, (*fixpointContext).transferNext)
+	transferTyped(table, (*fixpointContext).transferSelect)
+	transferTyped(table, func(ctx *fixpointContext, st *domainState, instr *ssa.Send) {
+		ctx.transferStoreElem(st, ctx.transferValue(st, instr.Chan),
+			ctx.transferValue(st, instr.X), instr.X.Type())
+	})
+	transferTyped(table, func(ctx *fixpointContext, st *domainState, instr *ssa.Store) {
+		ctx.transferStore(st, ctx.transferValue(st, instr.Addr), instr.Addr,
+			ctx.transferValue(st, instr.Val), instr.Val.Type())
+	})
+	transferTyped(table, func(ctx *fixpointContext, st *domainState, instr *ssa.MapUpdate) {
+		ctx.transferStoreElem(st, ctx.transferValue(st, instr.Map),
+			ctx.transferValue(st, instr.Value), instr.Value.Type())
+	})
+	transferTyped(table, func(ctx *fixpointContext, st *domainState, instr *ssa.BinOp) {
+		ctx.transferSetResult(st, instr, ctx.transferBinOp(st, instr))
+	})
+	transferTyped(table, func(ctx *fixpointContext, st *domainState, instr *ssa.UnOp) {
+		ctx.transferSetResult(st, instr, ctx.transferUnOp(st, instr))
+	})
+	transferTyped(table, func(ctx *fixpointContext, st *domainState, instr *ssa.Call) {
+		ctx.transferSetResult(st, instr, ctx.transferCall(st, instr, &instr.Call, transferModeCall))
+	})
+	transferTyped(table, func(ctx *fixpointContext, st *domainState, instr *ssa.Go) {
+		ctx.transferCall(st, instr, &instr.Call, transferModeGo)
+	})
+	transferTyped(table, func(ctx *fixpointContext, st *domainState, instr *ssa.Defer) {
+		ctx.transferRegisterDeferred(st, instr, &instr.Call)
+	})
+	transferTyped(table, func(ctx *fixpointContext, st *domainState, instr *ssa.RunDefers) {
+		ctx.transferApplyDeferred(st)
+	})
+	transferTyped(table, func(ctx *fixpointContext, st *domainState, instr *ssa.DebugRef) {})
+	return table
+}()
+
+// transferInstruction transfers one instruction that is not a
+// terminator, by the dispatch table.
+func (ctx *fixpointContext) transferInstruction(st *domainState, instr ssa.Instruction) {
+	if handler, ok := transferDispatch[reflect.TypeOf(instr)]; ok {
+		handler(ctx, st, instr)
+		return
+	}
+	if v, isValue := instr.(ssa.Value); isValue {
+		ctx.transferSetResult(st, instr, ctx.transferUnknownOfValue(v))
+	}
+}

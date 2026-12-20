@@ -13,7 +13,7 @@ import (
 // returns, and the cells and provenances it writes on some path
 // (may) and on every path to a return (must).
 //
-//declscope:shared // fixpoint.go, transfer.go use it across the abstract interpretation
+//declscope:shared // summaries, built by fixpoint and applied by transfer
 type functionSummary struct {
 	ret       domainValue
 	hasRet    bool
@@ -28,7 +28,7 @@ type functionSummary struct {
 // a deferred call in a function that never returns is still
 // applied once the fixpoint settles.
 //
-//declscope:shared // fixpoint.go, transfer.go use it across the abstract interpretation
+//declscope:shared // summaries, built by fixpoint and applied by transfer
 type summaryDeferredSeen struct {
 	fn     *ssa.Function
 	action *deferredSummaryAction
@@ -41,14 +41,14 @@ type summaryDeferredSeen struct {
 // A call through a value that may hold several func literals is one
 // plan each.
 //
-//declscope:shared // domain.go, transfer.go use it across the abstract interpretation
+//declscope:shared // summaries, built by fixpoint and applied by transfer
 type deferredSummaryAction struct {
 	pos   token.Pos
 	cc    *ssa.CallCommon
 	plans []transferCallPlan
 }
 
-//declscope:shared // domain.go, fixpoint.go, transfer.go use it across the abstract interpretation
+//declscope:shared // summaries, built by fixpoint and applied by transfer
 func (d *deferredSummaryAction) clone() *deferredSummaryAction {
 	out := &deferredSummaryAction{pos: d.pos, cc: d.cc}
 	for _, plan := range d.plans {
@@ -60,7 +60,7 @@ func (d *deferredSummaryAction) clone() *deferredSummaryAction {
 // joinInto joins o into d and reports whether d changed. The two
 // are registrations of the same defer statement on different paths.
 //
-//declscope:shared // domain.go, fixpoint.go, transfer.go use it across the abstract interpretation
+//declscope:shared // summaries, built by fixpoint and applied by transfer
 func (d *deferredSummaryAction) joinInto(o *deferredSummaryAction) bool {
 	changed := false
 	for i := range d.plans {
@@ -77,7 +77,7 @@ func (d *deferredSummaryAction) joinInto(o *deferredSummaryAction) bool {
 	return changed
 }
 
-//declscope:shared // transfer.go use it across the abstract interpretation
+//declscope:shared // summaries, built by fixpoint and applied by transfer
 func summaryCloneValues(vs []domainValue) []domainValue {
 	if vs == nil {
 		return nil
@@ -103,7 +103,7 @@ func summaryCloneValues(vs []domainValue) []domainValue {
 // state of fn has already been joined with st by the caller (see
 // summaryJoinEntry).
 //
-//declscope:shared // transfer.go use it across the abstract interpretation
+//declscope:shared // summaries, built by fixpoint and applied by transfer
 func (ctx *fixpointContext) applySummary(st *domainState, fn *ssa.Function, exclude []ssa.Value) domainValue {
 	e := ctx.e
 	if ctx.appliedSummaries != nil {
@@ -165,7 +165,7 @@ func (ctx *fixpointContext) applySummary(st *domainState, fn *ssa.Function, excl
 
 // summaryJoinCell joins val into the cell of st.
 //
-//declscope:shared // transfer.go use it across the abstract interpretation
+//declscope:shared // summaries, built by fixpoint and applied by transfer
 func (e *fixpointEngine) summaryJoinCell(st *domainState, cell domainCell, val domainValue) {
 	e.registerCell(cell)
 	if cur, ok := st.cells[cell]; ok {
@@ -187,7 +187,7 @@ func (e *fixpointEngine) summaryJoinCell(st *domainState, cell domainCell, val d
 // is what made entry states grow package-wide on the corpus. It
 // reports whether the entry state grew.
 //
-//declscope:shared // transfer.go uses it across the abstract interpretation
+//declscope:shared // summaries, built by fixpoint and applied by transfer
 func (e *fixpointEngine) summaryJoinEntry(fn *ssa.Function, st *domainState, args, bindings []domainValue) bool {
 	entry := e.entries[fn]
 	if entry == nil {
@@ -267,7 +267,7 @@ func (e *fixpointEngine) summaryJoinEntry(fn *ssa.Function, st *domainState, arg
 // and free variables, in the cells and provenances of st. A
 // declared function is seeded so, and a literal that escapes.
 //
-//declscope:shared // fixpoint.go use it across the abstract interpretation
+//declscope:shared // summaries, built by fixpoint and applied by transfer
 func (e *fixpointEngine) summarySeedUnknown(fn *ssa.Function, st *domainState) bool {
 	args := make([]domainValue, len(fn.Params))
 	for i, param := range fn.Params {
@@ -302,7 +302,7 @@ func summaryResultType(fn *ssa.Function) types.Type {
 
 // summaryEqual reports whether two summaries are the same.
 //
-//declscope:shared // fixpoint.go use it across the abstract interpretation
+//declscope:shared // summaries, built by fixpoint and applied by transfer
 func summaryEqual(e *fixpointEngine, a, b *functionSummary) bool {
 	if a == nil || b == nil {
 		return a == b
