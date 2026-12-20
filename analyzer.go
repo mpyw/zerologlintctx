@@ -70,8 +70,11 @@ func run(pass *analysis.Pass) (any, error) {
 	}
 	if analyzerAbstractFlag {
 		checker := abstract.NewChecker()
-		checker.Analyze(ssaInfo)
-		for fn, ctxName := range chain.ContextNames(ssaInfo) {
+		ctxNames := chain.ContextNames(ssaInfo)
+		if len(ctxNames) > 0 {
+			checker.Analyze(ssaInfo)
+		}
+		for fn, ctxName := range ctxNames {
 			ignores, ok := ignoresByFile[unadjustedFilename(pass.Fset, fn.Pos())]
 			if !ok {
 				continue // Not in a checked file, or no position at all
