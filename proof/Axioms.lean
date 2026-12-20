@@ -180,6 +180,7 @@ import ZerologLintCtx
 #print axioms ZerologLintCtx.Abstract.tokenSilent_of_le
 #print axioms ZerologLintCtx.Abstract.transfer_cells_obj_origin
 #print axioms ZerologLintCtx.Abstract.transfer_cells_subset
+#print axioms ZerologLintCtx.Abstract.transfer_cells_token_origin
 #print axioms ZerologLintCtx.Abstract.transfer_defs_cases
 #print axioms ZerologLintCtx.Abstract.transfer_defs_of
 #print axioms ZerologLintCtx.Abstract.transfer_defs_subset
@@ -190,6 +191,7 @@ import ZerologLintCtx
 #print axioms ZerologLintCtx.Abstract.transfer_vals_ne
 #print axioms ZerologLintCtx.Abstract.transfer_vals_obj_origin
 #print axioms ZerologLintCtx.Abstract.transfer_vals_subset
+#print axioms ZerologLintCtx.Abstract.transfer_vals_token_origin
 #print axioms ZerologLintCtx.Abstract.vals_kind_abstractStates
 #print axioms ZerologLintCtx.Abstract.vals_mkClosure_abstractStates
 #print axioms ZerologLintCtx.Abstract.vals_root_abstractStates

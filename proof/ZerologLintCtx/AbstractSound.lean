@@ -831,7 +831,7 @@ theorem callTransfer_mono {p : Prog} {s s' : AState} {x : Nat}
     | none =>
       unfold callTransfer
       simp only [hrecvTy]
-      by_cases hmakes : makesObject e
+      by_cases hmakes : makesObject e = true
       · simp only [hmakes, if_true]
         exact AState.setVal_mono
           (AState.joinProv_mono h (fun q hq => hq)) (fun t ht => ht)
@@ -6225,6 +6225,337 @@ theorem following_succ_mem {p : Prog} (hwf : p.wf = true)
       unfold Prog.succsOf
       exact hx))
   omega
+
+
+
+/-! ## Where a transfer's token comes from -/
+
+theorem transfer_vals_token_origin {p : Prog} {s : AState}
+    {x y : Nat} {t : Token} (h : (transfer p s x).vals y t) :
+    (∃ v, s.vals v t) ∨ (∃ c, s.cells c t) ∨ t = .unknown ∨
+    t = .nil ∨ t = .obj (.site x) ∨ t = .addr ⟨.site x, []⟩ := by
+  by_cases hyx : y = x
+  · subst hyx
+    unfold transfer at h
+    cases hop : p.ops[y]? with
+    | none =>
+      simp only [hop, AState.setVal, AState.setCtx, ↓reduceIte] at h
+      exact Or.inl ⟨y, h⟩
+    | some op =>
+      cases op with
+      | unknown =>
+        simp only [hop, AState.setVal, AState.setCtx, ↓reduceIte] at h
+        exact Or.inr (Or.inr (Or.inl h))
+      | nilConst =>
+        simp only [hop, AState.setVal, AState.setCtx, ↓reduceIte] at h
+        exact Or.inr (Or.inr (Or.inr (Or.inl h)))
+      | call ei recv fresh =>
+        simp only [hop, AState.setVal, AState.setCtx, ↓reduceIte] at h
+        cases hcat : catalog[ei]? with
+        | none =>
+          simp only [hcat, AState.setVal, AState.setCtx, ↓reduceIte] at h
+          exact Or.inr (Or.inr (Or.inl h))
+        | some e =>
+          simp only [hcat, AState.setVal, AState.setCtx, ↓reduceIte] at h
+          unfold callTransfer at h
+          cases recv with
+          | none =>
+            cases hrecv : e.recv with
+            | none =>
+              by_cases hmakes : makesObject e = true
+              · simp only [hrecv, hmakes, ↓reduceIte, AState.setVal, AState.setCtx, ↓reduceIte] at h
+                exact Or.inr (Or.inr (Or.inr (Or.inr (Or.inl h))))
+              · have hmakes' : makesObject e = false := by
+                  cases hmk : makesObject e with
+                  | false => rfl
+                  | true => exact absurd hmk hmakes
+                simp only [hrecv, hmakes', Bool.false_eq_true, ↓reduceIte, AState.setVal, AState.setCtx, ↓reduceIte] at h
+                by_cases hresult : e.result = .none
+                · simp only [hresult, ↓reduceIte, AState.setVal, AState.setCtx, ↓reduceIte] at h
+                · simp only [hresult, ↓reduceIte, AState.setVal, AState.setCtx, ↓reduceIte] at h
+                  exact Or.inr (Or.inr (Or.inl h))
+            | event =>
+              simp only [hrecv, AState.setVal, AState.setCtx, ↓reduceIte] at h
+              exact Or.inr (Or.inr (Or.inl h))
+            | logger =>
+              simp only [hrecv, AState.setVal, AState.setCtx, ↓reduceIte] at h
+              exact Or.inr (Or.inr (Or.inl h))
+            | context =>
+              simp only [hrecv, AState.setVal, AState.setCtx, ↓reduceIte] at h
+              exact Or.inr (Or.inr (Or.inl h))
+          | some r =>
+            cases heffect : e.effect with
+            | writes =>
+              simp only [heffect, AState.setVal, AState.setCtx, ↓reduceIte] at h
+            | logsDirectly =>
+              simp only [heffect, AState.setVal, AState.setCtx, ↓reduceIte] at h
+            | returnsSelf =>
+              simp only [heffect, AState.setVal, AState.setCtx, ↓reduceIte] at h
+              exact Or.inl ⟨r, h⟩
+            | setsSlot b =>
+              cases b with
+              | true =>
+                simp only [heffect, AState.setVal, AState.setCtx, ↓reduceIte] at h
+                exact Or.inl ⟨r, h⟩
+              | false =>
+                simp only [heffect, AState.setVal, AState.setCtx, ↓reduceIte] at h
+                rcases h with ⟨-, rfl⟩ | ⟨⟨-, -, rfl⟩⟩ | ⟨-, rfl⟩
+                · exact Or.inr (Or.inr (Or.inr (Or.inr (Or.inl rfl))))
+                · exact Or.inr (Or.inr (Or.inr (Or.inl rfl)))
+                · exact Or.inr (Or.inr (Or.inl rfl))
+            | returnsNil =>
+              simp only [heffect, AState.setVal, AState.setCtx, ↓reduceIte] at h
+              exact Or.inr (Or.inr (Or.inr (Or.inl h.2)))
+            | updatesInPlace =>
+              simp only [heffect, AState.setVal, AState.setCtx, ↓reduceIte] at h
+            | unrelated =>
+              simp only [heffect, AState.setVal, AState.setCtx, ↓reduceIte] at h
+              by_cases hresult : e.result = .none
+              · simp only [hresult, ↓reduceIte, AState.setVal, AState.setCtx, ↓reduceIte] at h
+              · simp only [hresult, ↓reduceIte, AState.setVal, AState.setCtx, ↓reduceIte] at h
+                exact Or.inr (Or.inr (Or.inl h.2))
+            | copiesSlot =>
+              simp only [heffect, AState.setVal, AState.setCtx, ↓reduceIte] at h
+              rcases h with ⟨-, rfl⟩ | ⟨⟨-, -, rfl⟩⟩ | ⟨-, rfl⟩
+              · exact Or.inr (Or.inr (Or.inr (Or.inr (Or.inl rfl))))
+              · exact Or.inr (Or.inr (Or.inr (Or.inl rfl)))
+              · exact Or.inr (Or.inr (Or.inl rfl))
+            | dropsSlot =>
+              simp only [heffect, AState.setVal, AState.setCtx, ↓reduceIte] at h
+              rcases h with ⟨-, rfl⟩ | ⟨⟨-, -, rfl⟩⟩ | ⟨-, rfl⟩
+              · exact Or.inr (Or.inr (Or.inr (Or.inr (Or.inl rfl))))
+              · exact Or.inr (Or.inr (Or.inr (Or.inl rfl)))
+              · exact Or.inr (Or.inr (Or.inl rfl))
+            | emptySlot =>
+              simp only [heffect, AState.setVal, AState.setCtx, ↓reduceIte] at h
+              rcases h with ⟨-, rfl⟩ | ⟨⟨-, -, rfl⟩⟩ | ⟨-, rfl⟩
+              · exact Or.inr (Or.inr (Or.inr (Or.inr (Or.inl rfl))))
+              · exact Or.inr (Or.inr (Or.inr (Or.inl rfl)))
+              · exact Or.inr (Or.inr (Or.inl rfl))
+            | fromGlobal =>
+              simp only [heffect, AState.setVal, AState.setCtx, ↓reduceIte] at h
+              rcases h with ⟨-, rfl⟩ | ⟨⟨-, -, rfl⟩⟩ | ⟨-, rfl⟩
+              · exact Or.inr (Or.inr (Or.inr (Or.inr (Or.inl rfl))))
+              · exact Or.inr (Or.inr (Or.inr (Or.inl rfl)))
+              · exact Or.inr (Or.inr (Or.inl rfl))
+            | returnsStored =>
+              simp only [heffect, AState.setVal, AState.setCtx, ↓reduceIte] at h
+              rcases h with ⟨-, rfl⟩ | ⟨⟨-, -, rfl⟩⟩ | ⟨-, rfl⟩
+              · exact Or.inr (Or.inr (Or.inr (Or.inr (Or.inl rfl))))
+              · exact Or.inr (Or.inr (Or.inr (Or.inl rfl)))
+              · exact Or.inr (Or.inr (Or.inl rfl))
+      | litCall param arg =>
+        simp only [hop, AState.setVal, AState.setCtx, ↓reduceIte] at h
+        by_cases hparam : y = param
+        · simp only [hparam, ↓reduceIte, AState.setVal, AState.setCtx, ↓reduceIte] at h
+          exact Or.inl ⟨arg, h⟩
+        · simp only [hparam, ↓reduceIte, AState.setVal, AState.setCtx, ↓reduceIte] at h
+          exact Or.inl ⟨arg, h⟩
+      | root known =>
+        cases known with
+        | true =>
+          simp only [hop, AState.setVal, AState.setCtx, ↓reduceIte] at h
+          exact Or.inr (Or.inr (Or.inr (Or.inr (Or.inr h))))
+        | false =>
+          simp only [hop, AState.setVal, AState.setCtx, ↓reduceIte] at h
+          exact Or.inl ⟨y, h⟩
+      | store a v =>
+        simp only [hop, storeTokens_vals, AState.setVal, AState.setCtx, ↓reduceIte] at h
+        exact Or.inl ⟨y, h⟩
+      | load a =>
+        simp only [hop, AState.setVal, AState.setCtx, ↓reduceIte] at h
+        rcases loadTokens_cases h with ⟨c, -, hc⟩ | ⟨-, rfl⟩
+        · exact Or.inr (Or.inl ⟨c, hc⟩)
+        · exact Or.inr (Or.inr (Or.inl rfl))
+      | mkClosure e =>
+        simp only [hop, AState.setVal, AState.setCtx, ↓reduceIte] at h
+        exact Or.inr (Or.inr (Or.inr (Or.inr (Or.inl h))))
+      | phi edges =>
+        simp only [hop, AState.setVal, AState.setCtx, ↓reduceIte] at h
+        exact Or.inl ⟨y, h⟩
+      | litParam args =>
+        simp only [hop, AState.setVal, AState.setCtx, ↓reduceIte] at h
+        exact Or.inl ⟨y, h⟩
+      | fieldAddr b k =>
+        simp only [hop, AState.setVal, AState.setCtx, ↓reduceIte] at h
+        exact Or.inl ⟨y, h⟩
+      | indexAddr b ix =>
+        simp only [hop, AState.setVal, AState.setCtx, ↓reduceIte] at h
+        exact Or.inl ⟨y, h⟩
+      | callFn e =>
+        simp only [hop, AState.setVal, AState.setCtx, ↓reduceIte] at h
+        exact Or.inl ⟨y, h⟩
+      | deferFn e =>
+        simp only [hop, AState.setVal, AState.setCtx, ↓reduceIte] at h
+        exact Or.inl ⟨y, h⟩
+  · by_cases hparam : ∃ param arg,
+        p.ops[x]? = some (.litCall param arg) ∧ y = param
+    · obtain ⟨param, arg, hop, rfl⟩ := hparam
+      unfold transfer at h
+      simp only [hop, ↓reduceIte, AState.setVal, AState.setCtx, ↓reduceIte] at h
+      exact Or.inl ⟨arg, h⟩
+    · have hne := transfer_vals_ne (p := p) (s := s) (x := x) (y := y)
+        hyx (fun param arg hop hyparam =>
+          hparam ⟨param, arg, hop, hyparam⟩)
+      rw [hne] at h
+      exact Or.inl ⟨y, h⟩
+
+theorem transfer_cells_token_origin {p : Prog} {s : AState}
+    {x : Nat} {c : ACell} {t : Token}
+    (h : (transfer p s x).cells c t) :
+    s.cells c t ∨ (∃ v, s.vals v t) ∨ t = .unknown ∨ t = .nil := by
+  unfold transfer at h
+  cases hop : p.ops[x]? with
+  | none =>
+    simp only [hop] at h
+    exact Or.inl h
+  | some op =>
+    cases op with
+    | unknown =>
+      simp only [hop, AState.setVal_cells, AState.setCtx] at h
+      rcases havoc_cells_cases h with h | ⟨-, rfl⟩
+      · exact Or.inl h
+      · exact Or.inr (Or.inr (Or.inl rfl))
+    | nilConst =>
+      simp only [hop, AState.setVal_cells] at h
+      exact Or.inl h
+    | call ei recv fresh =>
+      simp only [hop] at h
+      cases hcat : catalog[ei]? with
+      | none =>
+        simp only [hcat, AState.setVal_cells] at h
+        rcases havoc_cells_cases h with h | ⟨-, rfl⟩
+        · exact Or.inl h
+        · exact Or.inr (Or.inr (Or.inl rfl))
+      | some e =>
+        simp only [hcat] at h
+        unfold callTransfer at h
+        cases recv with
+        | none =>
+          cases hrecv : e.recv with
+          | none =>
+            by_cases hmakes : makesObject e = true
+            · simp only [hrecv, hmakes, ↓reduceIte,
+                AState.setVal_cells, AState.joinProv_cells] at h
+              exact Or.inl h
+            · have hmakes' : makesObject e = false := by
+                cases hmk : makesObject e with
+                | false => rfl
+                | true => exact absurd hmk hmakes
+              by_cases hresult : e.result = .none <;>
+                simp only [hrecv, hmakes', Bool.false_eq_true, ↓reduceIte,
+                  hresult, AState.setVal_cells] at h <;>
+                exact Or.inl h
+          | event =>
+            simp only [hrecv, AState.setVal_cells] at h
+            rcases havoc_cells_cases h with h | ⟨-, rfl⟩
+            · exact Or.inl h
+            · exact Or.inr (Or.inr (Or.inl rfl))
+          | logger =>
+            simp only [hrecv, AState.setVal_cells] at h
+            rcases havoc_cells_cases h with h | ⟨-, rfl⟩
+            · exact Or.inl h
+            · exact Or.inr (Or.inr (Or.inl rfl))
+          | context =>
+            simp only [hrecv, AState.setVal_cells] at h
+            rcases havoc_cells_cases h with h | ⟨-, rfl⟩
+            · exact Or.inl h
+            · exact Or.inr (Or.inr (Or.inl rfl))
+        | some r =>
+          cases heffect : e.effect with
+          | writes =>
+            simp only [heffect, AState.setVal_cells] at h
+            exact Or.inl h
+          | logsDirectly =>
+            simp only [heffect, AState.setVal_cells] at h
+            exact Or.inl h
+          | returnsSelf =>
+            simp only [heffect, AState.setVal_cells] at h
+            exact Or.inl h
+          | setsSlot b =>
+            cases b with
+            | true =>
+              simp only [heffect, AState.setVal_cells] at h
+              exact Or.inl h
+            | false =>
+              simp only [heffect, AState.setVal_cells,
+                AState.joinProv_cells] at h
+              exact Or.inl h
+          | returnsNil =>
+            simp only [heffect, AState.setVal_cells] at h
+            exact Or.inl h
+          | updatesInPlace =>
+            simp only [heffect, AState.setVal_cells] at h
+            exact Or.inl h
+          | unrelated =>
+            simp only [heffect] at h
+            by_cases hresult : e.result = .none
+            · simp only [hresult, ↓reduceIte, AState.setVal_cells] at h
+              exact Or.inl h
+            · simp only [hresult, ↓reduceIte, AState.setVal_cells] at h
+              exact Or.inl h
+          | copiesSlot =>
+            simp only [heffect, AState.setVal_cells,
+              AState.joinProv_cells] at h
+            exact Or.inl h
+          | dropsSlot =>
+            simp only [heffect, AState.setVal_cells,
+              AState.joinProv_cells] at h
+            exact Or.inl h
+          | emptySlot =>
+            simp only [heffect, AState.setVal_cells,
+              AState.joinProv_cells] at h
+            exact Or.inl h
+          | fromGlobal =>
+            simp only [heffect, AState.setVal_cells,
+              AState.joinProv_cells] at h
+            exact Or.inl h
+          | returnsStored =>
+            simp only [heffect, AState.setVal_cells,
+              AState.joinProv_cells] at h
+            exact Or.inl h
+    | litCall param arg =>
+      simp only [hop] at h
+      exact Or.inl h
+    | root known =>
+      cases known with
+      | true =>
+        simp only [hop, AState.setVal_cells] at h
+        rcases h with h | ⟨-, rfl⟩
+        · exact Or.inl h
+        · exact Or.inr (Or.inr (Or.inr rfl))
+      | false =>
+        simp only [hop] at h
+        exact Or.inl h
+    | store a v =>
+      simp only [hop] at h
+      rcases storeTokens_cells_cases h with h | hv
+      · exact Or.inl h
+      · exact Or.inr (Or.inl ⟨v, hv⟩)
+    | load a =>
+      simp only [hop, AState.setVal_cells, AState.setCtx] at h
+      exact Or.inl h
+    | mkClosure e =>
+      simp only [hop, AState.setVal_cells] at h
+      exact Or.inl h
+    | phi edges =>
+      simp only [hop] at h
+      exact Or.inl h
+    | litParam args =>
+      simp only [hop] at h
+      exact Or.inl h
+    | fieldAddr b k =>
+      simp only [hop] at h
+      exact Or.inl h
+    | indexAddr b ix =>
+      simp only [hop] at h
+      exact Or.inl h
+    | callFn e =>
+      simp only [hop] at h
+      exact Or.inl h
+    | deferFn e =>
+      simp only [hop] at h
+      exact Or.inl h
 
 
 end Abstract
