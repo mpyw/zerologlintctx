@@ -6,11 +6,13 @@
 package abstract
 
 import (
-	"github.com/mpyw/zerologlintctx/internal/zerologapi"
 	"go/token"
 	"go/types"
-	"golang.org/x/tools/go/ssa"
 	"strconv"
+
+	"golang.org/x/tools/go/ssa"
+
+	"github.com/mpyw/zerologlintctx/internal/zerologapi"
 )
 
 // transferAlloc transfers a local variable allocation.

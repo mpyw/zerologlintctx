@@ -7,14 +7,16 @@ package abstract
 
 import (
 	"fmt"
-	"github.com/mpyw/zerologlintctx/internal/zerologapi"
 	"go/constant"
 	"go/token"
 	"go/types"
-	"golang.org/x/tools/go/ssa"
 	"reflect"
 	"sort"
 	"strconv"
+
+	"golang.org/x/tools/go/ssa"
+
+	"github.com/mpyw/zerologlintctx/internal/zerologapi"
 )
 
 // transferBlock transfers one block from its entry state. It

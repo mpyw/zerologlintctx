@@ -5,8 +5,9 @@ package abstract
 
 import (
 	"go/types"
-	"golang.org/x/tools/go/ssa"
 	"strings"
+
+	"golang.org/x/tools/go/ssa"
 )
 
 // domainObjectKind is what an abstract object stands for.

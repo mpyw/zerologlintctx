@@ -8,10 +8,9 @@ import (
 	"go/token"
 	"sort"
 
-	"golang.org/x/tools/go/ssa"
-
 	"golang.org/x/tools/go/analysis"
 	"golang.org/x/tools/go/analysis/passes/buildssa"
+	"golang.org/x/tools/go/ssa"
 
 	"github.com/mpyw/zerologlintctx/internal/abstract"
 	"github.com/mpyw/zerologlintctx/internal/chain"

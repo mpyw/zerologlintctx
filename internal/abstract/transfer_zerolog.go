@@ -5,9 +5,11 @@
 package abstract
 
 import (
-	"github.com/mpyw/zerologlintctx/internal/zerologapi"
 	"go/types"
+
 	"golang.org/x/tools/go/ssa"
+
+	"github.com/mpyw/zerologlintctx/internal/zerologapi"
 )
 
 // transferZerolog transfers a zerolog call by what Classify says
@@ -164,7 +166,7 @@ func (ctx *fixpointContext) transferVerdictRecv(plan transferCallPlan, st *domai
 	if prov, ok := st.domainMustProvOf(recv, ctx.transferMustIdentity(plan.recvVal)); ok {
 		// The in-place call on this same token set set the
 		// provenance this verdict reads.
-		return !(prov.mustHaveContext() || prov == domainProvDisabled)
+		return !prov.mustHaveContext() && prov != domainProvDisabled
 	}
 	return ctx.e.checkVerdict(recv, st)
 }

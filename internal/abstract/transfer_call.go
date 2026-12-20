@@ -6,11 +6,13 @@ package abstract
 
 import (
 	"fmt"
-	"github.com/mpyw/zerologlintctx/internal/zerologapi"
 	"go/token"
 	"go/types"
-	"golang.org/x/tools/go/ssa"
 	"strconv"
+
+	"golang.org/x/tools/go/ssa"
+
+	"github.com/mpyw/zerologlintctx/internal/zerologapi"
 )
 
 // transferMakeClosure transfers making a func literal value: its

@@ -5,10 +5,12 @@ package abstract
 
 import (
 	"fmt"
-	"github.com/mpyw/zerologlintctx/internal/zerologapi"
 	"go/types"
-	"golang.org/x/tools/go/ssa"
 	"strconv"
+
+	"golang.org/x/tools/go/ssa"
+
+	"github.com/mpyw/zerologlintctx/internal/zerologapi"
 )
 
 // domainRelevantType reports whether a value of type t may carry
