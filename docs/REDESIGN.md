@@ -62,7 +62,7 @@ site makes, over every run and every iteration of a loop:
 | A call that makes an Event (`Logger.Info`, `Event.CreateDict`, …) | An event object |
 | A call that makes a Logger or a Context (`Logger.With`, `Context.Logger`, `zerolog.Ctx`, `Logger.Output`, …) | A logger object |
 | `ssa.Alloc`, `ssa.MakeSlice`, `ssa.MakeMap`, `ssa.MakeChan`, a composite literal | A cell object, with a cell per field or element |
-| A parameter, a global, a value a call the analysis cannot see returns | An unknown object of its type, one per type |
+| A parameter, a global, a value a call the analysis cannot see returns | An unknown object of its origin and type, one per origin (step 4) |
 
 Which call makes what is `zerologapi.Classify`, as now: the API table
 ported from zerolog's source does not change. A chain method of Event
@@ -73,14 +73,15 @@ its receiver's (below).
 
 Two choices in that table carry the soundness of the whole design:
 
-- **One unknown object per type.** Two pointer parameters of the same
-  type may be equal, so `p` and `q` in #453 hold the same abstract
-  object, and a store through `q.e` is a store to the cell a read of
-  `p.e` sees. The price is false positives where two parameters of a
-  type are in fact distinct and only one is written. The corpus
-  measures that price; splitting unknown objects by parameter, with a
-  may-alias relation between them, is the refinement if it is too
-  high, and it changes no other part of the design.
+- **One unknown object per origin, may-aliasing the others of its
+  type.** Two pointer parameters of the same type may be equal, so
+  `p` and `q` in #453 hold different unknown objects that may
+  alias: a store through `q.e` is strong on `q`'s cell and a weak
+  write into the cell a read of `p.e` sees. Step 3 took one
+  unknown object per type instead, and measured its price in false
+  positives where a store through one parameter is read back
+  through the same one; step 4 is the refinement, pinned in the
+  step-4 decisions below.
 - **A site in a loop is one object.** The event of the latest
   iteration and the event kept from an earlier one are the same
   abstract object, so its context state is the join of both. That is
@@ -109,26 +110,28 @@ A cell is a place that holds an abstract value and can be written:
 a field or element of an abstract object, a local variable that SSA
 keeps in memory (`ssa.Alloc`), a captured variable, a global. A cell
 of an unknown object is a cell like any other, so a field of a
-caller's struct is tracked, as one summary cell for every caller
-struct of that type.
+caller's struct is tracked, as the cell of that parameter's object.
 
-A store is a **weak update**: the cell holds the join of what it held
-and what is stored. A store through a value that may hold several
-objects writes the cell of each. Weak updates are what make the
-transfer functions monotone, and they are the reason #453 is caught:
-`q.e = l.Info()` joins the plain event into the one cell, and
-`p.e.Msg("")` then sees an object that may have no context.
-
-A **strong update** (the cell holds only what is stored) is allowed
-only where the cell is known to be one concrete cell and the store
-runs on every path that reaches the read after it: a local variable
-that has not escaped, written in the function that made it. That is
-the common case (`e = l.Info(); e = e.Ctx(ctx); e.Msg("")` through a
-variable SSA keeps in memory), and without it every reassignment
-would join the old value in and report. The condition is stated once,
-as a predicate on cells, and the Lean proof takes it as a hypothesis
-with a counterexample for each way it can fail, as the guards have
-now. Everywhere else, weak.
+A store through a value that may hold several objects writes the
+cell of each. Of its own cell it may be a **strong update** (the
+cell holds only what is stored) where the cell is known to be one
+concrete cell: a local variable that has not escaped, written in
+the function that made it, or a pointer parameter, whose one
+instance the store overwrites. That is the common case
+(`e = l.Info(); e = e.Ctx(ctx); e.Msg("")` through a variable SSA
+keeps in memory, `*b.p = b.p.With().Ctx(ctx).Logger()` read back
+through `b.p`), and without it every reassignment would join the
+old value in and report. Of every cell it may alias — the same
+path in another object of the type, at least one of them unknown —
+the store is a **weak update**: the cell holds the join of what it
+held and what is stored. Weak updates are what make the transfer
+functions monotone, and they are the reason #453 is caught:
+`q.e = l.Info()` joins the plain event into the cell `p.e` reads,
+and `p.e.Msg("")` then sees an object that may have no context.
+The condition for a strong update is stated once, as a predicate
+on cells, and the Lean proof takes it as a hypothesis with a
+counterexample for each way it can fail, as the guards have now.
+Everywhere else, weak. The step-4 decisions pin the predicate.
 
 ### Context state
 
@@ -326,7 +329,7 @@ context in scope do not change.
 | #446 | State flows forwards along edges that reach a point | Closed. A fresh call that cannot reach the terminator never enters its state |
 | #447 | Nil refinement on the edges of a nil check | Closed |
 | #448 | Two variables can hold the same object token; `Ctx` writes the object, not the variable | Closed |
-| #453 | One unknown object per type, so two pointer parameters may alias; a store through one is a weak update of the cell the other reads | Closed, at the price of false positives where same-type parameters are distinct. See the unknown-object choice above |
+| #453 | One unknown object per origin, may-aliasing the others of its type, so a store through one parameter weak-writes the cell the other reads | Closed, at the price of false positives where same-type parameters are distinct and one is written. See the step-4 decisions |
 
 ## What the domain keeps, limitation by limitation
 
@@ -354,7 +357,7 @@ and the limitation and its fixture stay, with the reason.
 | A pointer read in a closure that is not only called | Closed, with joins | Captured cells are shared, and a deferred or escaping closure reads the joined state at its points. The join may hold a store no single run sees, which can report |
 | A Phi in a field that may hold another pointer | Closed | The field cell holds a set of pointer tokens; a store through the Phi weak-updates each target's cell |
 | A pointer made again in a loop, with a `defer` | Kept in part | The deferred summary is applied at the returns, but the pointer's site is one object over iterations, so the pointee of an earlier iteration stays joined. Recency is the missing fact, as above |
-| A struct loaded through a pointer a call returns | Closed, with joins | The returned pointer holds the unknown object of its type, whose field cell every read shares, so two reads are the same event. Every caller struct of the type shares it too, which can report |
+| A struct loaded through a pointer a call returns | Closed, with joins | The returned pointer holds the unknown object of that call, whose field cell every read of it shares, so two reads are the same event; a store through another pointer of the type weak-writes that cell, which can report |
 | `Context.CreateDict` | Closed | The transfer uses `Recv`, `Result` and `Keeps` for every kind, so a dict event is made in the state of its Context. `Classify` keeps the exception row; only the kind stops mattering |
 | An IIFE with an unreachable return | Closed | A terminator is checked in the state that reaches it; an unreachable return has the bottom state and reports nothing |
 | A pointer put in a field, with a call after it (#390) | Closed, unless the call is unseen | Points-to and cells need no quiet interval. An unseen call between the store and the read havocs what it can reach, which can report again |
@@ -539,6 +542,151 @@ them:
   the goroutine may run at either. A closure that escapes is
   judged in the join of its creation point and the returns of the
   function that makes it, with unknown parameters.
+
+### Step 4 decisions
+
+Step 3 measured the first options (see
+[ABSTRACT_SHADOW.md](./ABSTRACT_SHADOW.md)): 273 of the 310 new-only
+diagnostics were in `good` fixtures, concentrated in `memory`,
+`inplace` and `phi`, and the dominant shape was a store through a
+pointer parameter read back through the same pointer, which the one
+unknown object per type makes a weak update of a cell whose initial
+value is unknown. That is the price the unknown-object choice above
+said the corpus would measure, and it is too high. Step 4 takes the
+refinement that choice named, as the Lean domain now defines it
+(`mayAlias`, `strongStore`, `strongProvObject` in
+`proof/ZerologLintCtx/Abstract.lean`): **one unknown object per
+unknown origin, with may-alias weak writes**. The rest of this
+section pins how the Go domain carries that, where it differs from
+the Lean definitions, and the bounds that keep a corpus module
+inside memory. A transfer rule that is not here or in the prototype
+decisions above does not go into the prototype.
+
+- **Origins.** An unknown object is keyed by its origin and its
+  type: a parameter or free variable of a function, the result of
+  one unseen call, the value one load of an unknown or global cell
+  first materializes, a value asserted or converted to a type its
+  token does not have, and one generic unknown object per type for
+  a value with no origin the analysis can name (what havoc joins
+  into a cell, a zero value with no site). The type is part of the
+  identity: two origins of different types never may-alias, and a
+  token whose type is not the type of the value it flows into — an
+  interface assertion, a conversion between pointer types — is
+  replaced by the unknown object of that instruction and the new
+  type, so may-alias is only ever between objects of one type. An
+  embedded field is a field path of its holder, so its address
+  needs no special case. A global is its own object, of unknown
+  class for may-alias: a parameter may point at it.
+- **May-alias and weak writes.** Two different objects of one type
+  may alias when at least one is unknown (a global counts as
+  unknown); two allocation sites never do. Every modeled write —
+  a store, an in-place `Ctx`, `Event.Discard`,
+  `Logger.UpdateContext` with a callback the analysis cannot see,
+  the havoc of an unseen call, and the application of a summary —
+  weak-writes its may-alias cells and objects: a store through a
+  parameter joins what it stores into the same-path cell of every
+  same-type object it may alias, a store to a known site joins it
+  into the unknown objects of its type, and a provenance write
+  joins into the may-alias objects likewise. Making an object
+  weak-writes no alias: a new instance is distinct from every
+  object that already exists, and an unknown origin that arises
+  later and may be it starts from `unknown`. A load reads its own
+  cell, joined with the weak writes that reached it; that is what
+  makes `*b.p = …; b.p.Info()` silent (the store is strong on its
+  own cell, below) while #453 still reports (the store through
+  `q` weak-writes the cell `p` reads).
+- **How the weak writes are kept.** The state does not materialize
+  a cell per may-alias object. It keeps, per object type and cell
+  path, the weak writes by writer object, and a load joins the
+  writes of every writer but its own object, and of a known-site
+  writer only when the cell read is an unknown object's; the
+  provenance of an object is read the same way from the weak
+  provenance writes of its type. That is the fan-out above with
+  the unmaterialized cells left unmaterialized, which the Lean
+  header warns against dropping: nothing is dropped, the write is
+  kept once per writer instead of once per alias, and a cell
+  materialized later joins it at its first load. Two prices are
+  stated. A must-write of a summary replacing a caller's cell
+  does not clear weak writes from before the call, as the fan-out
+  into that cell would have been cleared; the load still joins
+  them, which can report. And the writers kept per type and path
+  are capped: past the cap they collapse into one summary writer
+  whose writes every load joins, including the writer's own
+  object, which can report where a store through one parameter
+  overwrites its own earlier store. The cap is a precision bound,
+  not a cutoff in the verdict, and the corpus measurement reads
+  whether it is reached.
+- **Strong updates.** A store replaces its own cell, and an
+  in-place `Ctx` or `Discard` replaces its object's provenance,
+  only where the target is one exact cell or object: the address
+  or receiver holds that one token alone (no `nil`, no `unknown`
+  token, no second object), the path is a field or constant-index
+  path, no goroutine or escaping closure may write it
+  concurrently, and the object is one instance for the whole run
+  or no other live reference may hold another instance of it.
+  One instance is: an unknown origin that is a parameter, a free
+  variable, or one unseen call outside a loop — a store through
+  it overwrites that instance, and the weak writes cover its
+  aliases, however many other references are live. Everything
+  else needs the no-other-live-reference condition, where a
+  reference through the same derivation chain as the address or
+  receiver (the holder a field was selected from, the value a
+  bound method was taken from) is the same instance and does not
+  count, and any other live value, deferred call, or global or
+  unknown cell that may reach the object does: a site in a loop,
+  a site of another function (a holder a helper returns, whose
+  other instances other calls made), an unknown origin that
+  summarizes many instances (an unseen call in a loop, a value
+  read from a channel, map or global, the generic unknown
+  object), and a global, which is never strongly updated. This
+  replaces the step-3 predicate, under which no unknown object
+  was ever strongly updated and a returned site always was.
+  `Event.Discard` under this predicate replaces the provenance
+  with `disabled` alone; otherwise it joins `disabled` into its
+  objects and, as a weak write, into their aliases, as the Lean
+  domain does — the weak `disabled` can report a terminator that
+  in fact logs nothing, and is kept so every in-place write
+  weak-writes the same way.
+- **Summary application.** Joining a summary's may-writes into a
+  caller is a write, and weak-writes its aliases through the same
+  weak-write layer: the exit state's weak writes join the
+  caller's, by writer. A must-write replaces a caller's cell or
+  provenance only where that cell is exact in the caller under
+  the strong-update predicate above — a cell of an object that
+  may alias the argument but is not the argument's own cell is
+  weak-written, never replaced, however exact its path is. The
+  entry state of a callee is joined only with what it can reach:
+  the cells and provenances reachable from its arguments and
+  bindings and from globals, and the weak writes, which a load
+  in the callee joins whether or not the writer is reachable.
+  A cell of a caller-local object the arguments do not reach is
+  not copied in; the callee cannot name it, and copying it is
+  what made entry states grow package-wide on the corpus.
+- **Where the Go domain differs from the Lean definitions.**
+  `Logger.UpdateContext` with a callback of the package applies
+  the callback's summary instead of joining `unknown` into the
+  Logger and its aliases; the join is taken only when the
+  callback cannot be seen. A `Ctx` argument that may be fresh
+  and may be the context in scope still gives the source
+  provenance alone (the step-3 fresh decision), where the Lean
+  transfer joins `fresh` as well. Both are precision choices the
+  shadow and oracle measurements read; neither is in the Lean
+  statement yet.
+- **State bounds.** The corpus run of step 3 did not finish
+  topaz: it was killed for memory. The state is therefore kept
+  to what is live: at a block entry, cells of objects not
+  reachable from the live values, the deferred calls, the
+  escaped closures, globals, and the cells the function has
+  written are dropped, as entry states are filtered above; a
+  function is re-analyzed only when its entry state grew or a
+  summary it applies changed; and token sets are kept as sorted
+  slices shared between state copies, not a map per value. These
+  change no verdict: a dropped cell is one no later load in the
+  function can name, and a summary's exit keeps every cell the
+  function may write. The one bound that can change a verdict is
+  the weak-writer cap above. If a corpus module still does not
+  finish, the next bound is stated here before it is taken, as a
+  coarser cell for that function, not a silent cutoff.
 
 ## Migration
 
