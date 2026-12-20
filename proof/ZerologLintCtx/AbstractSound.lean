@@ -3251,6 +3251,304 @@ theorem transfer_vals_ne {p : Prog} {s : AState} {x y : Nat}
     | _ => rfl
 
 
+/-! ## The invariant at the entry -/
+
+def Inv.initial {p : Prog} {s : CState} (hwf : p.wf = true)
+    (hs : CInitial p s) : Inv p s := by
+  obtain ⟨hblk, hidx, -, hframes, hdefers, hroot, hdefs⟩ := hs
+  have hpt : (s.blk, s.idx) = (0, 0) := by rw [hblk, hidx]
+  have hclosed := closed_abstractStates p (0, 0)
+  have hinitial := initial_le_abstractStates p
+  have hcellUnknown : ∀ r path, (abstractStates p (0, 0)).cells
+      ⟨.unknown r (.other 0), path⟩ .unknown :=
+    fun r path => hinitial.2.1 _ _ ⟨rfl, rfl⟩
+  have hprovUnknown : ∀ r, ∃ q, (abstractStates p (0, 0)).prov
+      (.unknown r (.other 0)) q :=
+    fun r => ⟨.unknown, hinitial.2.2.1 _ _ ⟨rfl, rfl⟩⟩
+  refine
+    { R := initialRel p s
+      ghost := ⟨fun _ => False, fun _ => 0, fun _ => 0,
+        fun _ => none, fun _ => 0⟩
+      alpha := ?_
+      pointValid := ?_
+      aliasComplete := ?_
+      unknownUnique := ?_
+      unknownOrigin := ?_
+      siteOrigin := ?_
+      rootRel := ?_
+      defsShape := ?_
+      snapShape := ?_
+      deferShape := ?_
+      frameVals := ?_
+      execBefore := fun _ h => h.elim
+      allocExec := ?_
+      latestRel := fun _ _ h => by simp at h
+      uniqueHolder := ?_
+      uniqueAddrHolder := ?_
+      bodyHolder := ?_
+      provNonempty := ?_ }
+  · rw [hblk, hidx]
+    refine ⟨?_, ?_, ?_, ?_, ?_⟩
+    · intro v hv
+      have hop : p.ops[v]? = some (.root false) := hdefs v hv
+      obtain ⟨-, inst, henv⟩ := hroot v hop
+      refine ⟨.addr ⟨.unknown v (.other 0), []⟩, ?_, ?_⟩
+      · rw [henv]
+        exact ⟨⟨v, hop, henv, rfl⟩, PathCorr.nil⟩
+      · apply hclosed.1
+        show derivedVals p (abstractStates p (0, 0)) v _
+        unfold derivedVals
+        simp only [hop]
+    · intro v hv
+      have hop : p.ops[v]? = some (.root false) := hdefs v hv
+      apply hclosed.2.2.2.2
+      show derivedDefs p (abstractStates p (0, 0)) v
+      unfold derivedDefs
+      simp only [hop]
+    · intro w T hholder hsilent o aobj hw _ _
+      cases hholder with
+      | env hdefsv _ =>
+        have hop := hdefs _ hdefsv
+        obtain ⟨-, inst, henv⟩ := hroot _ hop
+        rw [henv] at hw
+        cases hw
+      | cell hR _ _ hload =>
+        obtain ⟨r, known, inst, hop, hdefsr, henv, -, hobj⟩ := hload
+        obtain ⟨r', -, -, hEq⟩ := hR
+        have hunk := hinitial.2.1 _ Token.unknown
+          ⟨by rw [hEq]; rfl, rfl⟩
+        have hsil := hsilent Token.unknown hunk
+        cases hsil
+      | frame hf _ _ => rw [hframes] at hf; cases hf
+      | defer hd _ _ => rw [hdefers] at hd; cases hd
+      | snap hdefsm hm _ _ _ =>
+        have hop := hdefs _ hdefsm
+        rw [hop] at hm
+        cases hm
+    · intro w T hholder haddr inst path o path' hw hT hval
+      cases hholder with
+      | env hdefsv _ =>
+        have hop := hdefs _ hdefsv
+        obtain ⟨-, inst₀, henv⟩ := hroot _ hop
+        rw [henv] at hw
+        obtain ⟨rfl, rfl⟩ := by
+          injection hw with h1 h2
+        rw [henv] at hval
+        unfold ValToken at hval
+        obtain ⟨hR, -⟩ := hval
+        obtain ⟨r, hopr, henvr, rfl⟩ := hR
+        refine ⟨fun v _ => ⟨.unknown, by cases v <;> trivial,
+          hcellUnknown r path'⟩, fun _ => Or.inr (hcellUnknown r path')⟩
+      | cell hR _ _ hload =>
+        obtain ⟨r, known, inst₀, hop, hdefsr, henv, -, hobj⟩ := hload
+        obtain ⟨r', -, -, hEq⟩ := hR
+        have hunk := hinitial.2.1 _ Token.unknown
+          ⟨by rw [hEq]; rfl, rfl⟩
+        obtain ⟨c, hc⟩ := haddr Token.unknown hunk
+        cases hc
+      | frame hf _ _ => rw [hframes] at hf; cases hf
+      | defer hd _ _ => rw [hdefers] at hd; cases hd
+      | snap hdefsm hm _ _ _ =>
+        have hop := hdefs _ hdefsm
+        rw [hop] at hm
+        cases hm
+    · intro r known inst hop hdefsr henv hR path path' _
+      have hop' : p.ops[r]? = some (.root false) := hdefs r hdefsr
+      rw [hop'] at hop
+      have hknown : known = false := by
+        injection hop with h
+        injection h with h
+        exact h.symm
+      subst hknown
+      obtain ⟨r', -, -, hEq⟩ := hR
+      have hr : r' = r := by
+        unfold rootObj at hEq
+        simp only [Bool.false_eq_true, if_false] at hEq
+        injection hEq with h
+        exact h.symm
+      subst hr
+      refine ⟨fun v _ => ⟨.unknown, by cases v <;> trivial, ?_⟩,
+        fun _ => Or.inr ?_⟩ <;>
+        · unfold rootObj
+          simp only [Bool.false_eq_true, if_false]
+          exact hcellUnknown r' path'
+  · obtain ⟨blk, hb, -⟩ := Prog.wf_entry hwf
+    rw [hblk, hidx]
+    exact ⟨(List.getElem?_eq_some_iff.mp hb).1, Nat.zero_le _⟩
+  · intro o a a' ha ha'
+    obtain ⟨r, -, -, rfl⟩ := ha
+    obtain ⟨r', -, -, rfl⟩ := ha'
+    by_cases hrr : r = r'
+    · exact Or.inl (by rw [hrr])
+    · refine Or.inr ?_
+      simp [mayAlias, hrr, AObj.isUnknown, objTy]
+  · intro o o' origin ty ho ho'
+    obtain ⟨r, -, henv, hEq⟩ := ho
+    obtain ⟨r', -, henv', hEq'⟩ := ho'
+    injection hEq with h1 h2
+    injection hEq' with h1' h2'
+    subst h1
+    subst h1'
+    rw [henv] at henv'
+    injection henv' with h
+  · intro o origin ty ho
+    obtain ⟨r, hop, -, hEq⟩ := ho
+    injection hEq with h1 h2
+    subst h1
+    exact ⟨h2, hop⟩
+  · intro o x ho
+    obtain ⟨r, -, -, hEq⟩ := ho
+    cases hEq
+  · intro r known inst hop hdefsr henv
+    have hop' : p.ops[r]? = some (.root false) := hdefs r hdefsr
+    rw [hop'] at hop
+    have hknown : known = false := by
+      injection hop with h
+      injection h with h
+      exact h.symm
+    subst hknown
+    exact ⟨r, hop', henv, by unfold rootObj; simp⟩
+  · intro v hv
+    have hop : p.ops[v]? = some (.root false) := hdefs v hv
+    refine ⟨fun b k h => ?_, fun b ix h => ?_⟩ <;> rw [hop] at h <;> cases h
+  · intro m e hm hdefsm
+    have hop := hdefs m hdefsm
+    rw [hop] at hm
+    cases hm
+  · intro d hd
+    rw [hdefers] at hd
+    cases hd
+  · intro f hf
+    rw [hframes] at hf
+    cases hf
+  · intro x inst ho
+    obtain ⟨r, -, -, hEq⟩ := ho
+    cases hEq
+  · intro aobj _ w T w' T' hholder _ hsilent _ o o' hw _ hT _ _ _
+    rw [hblk, hidx] at hsilent
+    cases hholder with
+    | env hdefsv _ =>
+      have hop := hdefs _ hdefsv
+      obtain ⟨-, inst, henv⟩ := hroot _ hop
+      rw [henv] at hw
+      cases hw
+    | cell hR _ _ hload =>
+      obtain ⟨r', -, -, hEq⟩ := hR
+      have hunk := hinitial.2.1 _ Token.unknown
+        ⟨by rw [hEq]; rfl, rfl⟩
+      rw [← hpt] at hunk
+      have hsil := hsilent Token.unknown hunk
+      rcases hsil with hEq' | hsil
+      · cases hEq'
+      · cases hsil
+    | frame hf _ _ => rw [hframes] at hf; cases hf
+    | defer hd _ _ => rw [hdefers] at hd; cases hd
+    | snap hdefsm hm _ _ _ =>
+      have hop := hdefs _ hdefsm
+      rw [hop] at hm
+      cases hm
+  · intro a c _ w T w' T' hholder hholder' haddr haddr' inst path inst' path'
+      hw hw' _ _ hval hval'
+    cases hholder with
+    | env hdefsv _ =>
+      have hop := hdefs _ hdefsv
+      obtain ⟨-, inst₀, henv⟩ := hroot _ hop
+      rw [henv] at hw
+      obtain ⟨rfl, -⟩ := by
+        injection hw with h1 h2
+      rw [henv] at hval
+      unfold ValToken at hval
+      obtain ⟨hR, -⟩ := hval
+      obtain ⟨r, hopr, henvr, hEq⟩ := hR
+      cases hholder' with
+      | env hdefsv' _ =>
+        have hop' := hdefs _ hdefsv'
+        obtain ⟨-, inst₀', henv'⟩ := hroot _ hop'
+        rw [henv'] at hw'
+        obtain ⟨rfl, -⟩ := by
+          injection hw' with h1 h2
+        rw [henv'] at hval'
+        unfold ValToken at hval'
+        obtain ⟨hR', -⟩ := hval'
+        obtain ⟨r'', -, henvr', hEq'⟩ := hR'
+        rw [hEq] at hEq'
+        injection hEq' with hr
+        subst hr
+        rw [henvr] at henvr'
+        injection henvr' with h
+        cases hw
+        cases hw'
+        exact h
+      | cell hR' _ _ hload =>
+        obtain ⟨r'', -, -, hEq'⟩ := hR'
+        have hunk := hinitial.2.1 _ Token.unknown
+          ⟨by rw [hEq']; rfl, rfl⟩
+        rw [← hpt] at hunk
+        obtain ⟨c', hc'⟩ := haddr' Token.unknown hunk
+        cases hc'
+      | frame hf _ _ => rw [hframes] at hf; cases hf
+      | defer hd _ _ => rw [hdefers] at hd; cases hd
+      | snap hdefsm hm _ _ _ =>
+        have hop'' := hdefs _ hdefsm
+        rw [hop''] at hm
+        cases hm
+    | cell hR _ _ hload =>
+      obtain ⟨r', -, -, hEq⟩ := hR
+      have hunk := hinitial.2.1 _ Token.unknown
+        ⟨by rw [hEq]; rfl, rfl⟩
+      rw [← hpt] at hunk
+      obtain ⟨c', hc'⟩ := haddr Token.unknown hunk
+      cases hc'
+    | frame hf _ _ => rw [hframes] at hf; cases hf
+    | defer hd _ _ => rw [hdefers] at hd; cases hd
+    | snap hdefsm hm _ _ _ =>
+      have hop := hdefs _ hdefsm
+      rw [hop] at hm
+      cases hm
+  · intro e x _ _ w T hholder hsilent o hw _ _
+    rw [hblk, hidx] at hsilent
+    cases hholder with
+    | env hdefsv _ =>
+      have hop := hdefs _ hdefsv
+      obtain ⟨-, inst, henv⟩ := hroot _ hop
+      rw [henv] at hw
+      cases hw
+    | cell hR _ _ hload =>
+      obtain ⟨r', -, -, hEq⟩ := hR
+      have hunk := hinitial.2.1 _ Token.unknown
+        ⟨by rw [hEq]; rfl, rfl⟩
+      rw [← hpt] at hunk
+      have hsil := hsilent Token.unknown hunk
+      rcases hsil with hEq' | hsil
+      · cases hEq'
+      · cases hsil
+    | frame hf _ _ => rw [hframes] at hf; cases hf
+    | defer hd _ _ => rw [hdefers] at hd; cases hd
+    | snap hdefsm hm _ _ _ =>
+      have hop := hdefs _ hdefsm
+      rw [hop] at hm
+      cases hm
+  · intro w T aobj hholder o hw _ hval
+    rw [hblk, hidx]
+    cases hholder with
+    | env hdefsv _ =>
+      have hop := hdefs _ hdefsv
+      obtain ⟨-, inst, henv⟩ := hroot _ hop
+      rw [henv] at hw
+      cases hw
+    | cell _ _ _ _ =>
+      rw [hw] at hval
+      unfold ValToken at hval
+      obtain ⟨r, -, -, rfl⟩ := hval
+      exact hprovUnknown r
+    | frame hf _ _ => rw [hframes] at hf; cases hf
+    | defer hd _ _ => rw [hdefers] at hd; cases hd
+    | snap hdefsm hm _ _ _ =>
+      have hop := hdefs _ hdefsm
+      rw [hop] at hm
+      cases hm
+
+
 end Abstract
 
 end ZerologLintCtx
