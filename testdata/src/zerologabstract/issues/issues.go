@@ -338,3 +338,40 @@ func step5PoolWithoutCtx(ctx context.Context, log zerolog.Logger) {
 	e := pool.Get().(*zerolog.Event)
 	e.Msg("pool without ctx") // want `zerolog call chain missing .Ctx\(ctx\)`
 }
+
+// ===== Corpus: a nil check on an unknown value keeps both edges =====
+
+// An unknown object may be nil although its value holds no nil
+// token: the edge past an error check is reachable, and the field
+// Logger logged there without Ctx reports. Taking that edge for
+// unreachable silenced most of the corpus current-only diff.
+type corpusService struct {
+	log zerolog.Logger
+}
+
+func corpusErrCheck(ctx context.Context, s *corpusService, err error) error {
+	if err != nil {
+		return err
+	}
+	s.log.Info().Msg("after err check") // want `zerolog call chain missing .Ctx\(ctx\)`
+	return nil
+}
+
+func corpusNilCheck(ctx context.Context, s *corpusService, p *int) {
+	if p == nil {
+		s.log.Info().Msg("p is nil") // want `zerolog call chain missing .Ctx\(ctx\)`
+		return
+	}
+	s.log.Info().Msg("p is not nil") // want `zerolog call chain missing .Ctx\(ctx\)`
+}
+
+// A known object cannot be nil: the edge where it is nil is
+// unreachable, and nothing there reports.
+func corpusKnownNotNil(ctx context.Context, log zerolog.Logger) {
+	e := log.Info().Ctx(ctx)
+	if e == nil {
+		log.Info().Msg("unreachable")
+		return
+	}
+	e.Msg("known") // OK
+}

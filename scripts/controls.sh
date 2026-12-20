@@ -522,6 +522,10 @@ control "the capped fixpoint fallback is dropped" internal/abstract/check.go \
     's/!f\.report && !c\.engine\.capped/!f.report/' \
     go test -count=1 -run TestAbstractCappedFallback .
 
+control "an unknown value cannot be nil in the abstract domain" internal/abstract/transfer_block.go \
+    's/ctx\.transferMayBeNil\(val\)/false/' \
+    go test -count=1 -run TestAbstractIssues .
+
 # The abstract interpretation against the Lean domain
 # (lean_abstract_test.go): a bug in a Go transfer or in the Lean
 # finite iteration widens a verdict difference past the budget the

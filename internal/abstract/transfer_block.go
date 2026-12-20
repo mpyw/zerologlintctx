@@ -104,12 +104,16 @@ func (ctx *fixpointContext) transferIfEdge(st *domainState, instr *ssa.If, i int
 	edge := st.clone()
 	// Nil refinement: on the edge where v != nil holds, nil is
 	// removed from what v may hold; where v == nil holds, v holds
-	// only nil. That is #447.
+	// only nil. That is #447. An unknown object may be nil — a
+	// parameter error, a pointer a call returned — although its
+	// value holds no nil token, so the edge where it is nil is
+	// reachable however the tokens read; only a value of known
+	// objects alone cannot be nil.
 	if v, isNilCheck, negated := transferNilCheck(instr.Cond); isNilCheck {
 		holds := (i == 0) != negated // v == nil holds on this edge
 		if val, ok := edge.vals[v]; ok {
 			if holds {
-				if !val.hasToken(domainTokenNil) && len(val.points.tokens) > 0 {
+				if len(val.points.tokens) > 0 && !ctx.transferMayBeNil(val) {
 					return nil // v cannot be nil here
 				}
 				val.points.tokens = []domainToken{domainTokenNil}
@@ -123,6 +127,20 @@ func (ctx *fixpointContext) transferIfEdge(st *domainState, instr *ssa.If, i int
 		}
 	}
 	return edge
+}
+
+// transferMayBeNil reports whether val may hold nil: a nil or
+// unknown token, or an unknown object, whose concrete value the
+// caller or an unseen call chose and may have chosen nil. A known
+// object — an allocation site, a func literal, a global's address
+// — is never nil.
+func (ctx *fixpointContext) transferMayBeNil(val domainValue) bool {
+	for _, t := range val.points.tokens {
+		if t < 0 || ctx.e.objects[t].unknown {
+			return true
+		}
+	}
+	return false
 }
 
 // transferNilCheck recognizes v == nil and v != nil.

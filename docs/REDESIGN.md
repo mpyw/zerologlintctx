@@ -236,7 +236,12 @@ state. The first domain refines two things:
   holds, `e` holds only `nil`. That is #447: under the check, the
   receiver of `e.Ctx(ctx)` is the one event, never nil, so the call
   writes it, and `o.Msg` after it is silent. It also covers
-  `if e == nil { return }`.
+  `if e == nil { return }`. An unknown object may be nil although
+  its value holds no `nil` token — a parameter error, a pointer a
+  call returned — so only a value of known objects alone makes
+  the `e == nil` edge unreachable; taking the edge past an error
+  check for unreachable silenced most of the corpus diff measured
+  in `docs/ABSTRACT_SHADOW.md`.
 - **Branches on constants**, as `LiveFlow` does now: an edge no run
   takes carries no state. `for range 1` and its kin stay folded.
 
