@@ -2300,6 +2300,16 @@ structure Inv (p : Prog) (s : CState) where
         ∀ v, defs v → capturedBy p e v = true ∧ f.defs v ∧
           ∃ known inst, p.ops[v]? = some (.root known) ∧
             env v = .addr inst [] ∧ R inst (rootObj v known))
+  /-- A frame's defined values persist in the invariant state: the
+  tokens the return point gives a frame value are in the state the
+  body is read in, so a havoc there reaches them. The entry state
+  joins the call point, the body's transfers do not replace a
+  caller value, and the tokens the return point gains from the
+  body's exits and the escaping writes are at the entry
+  (`BodyQual.return_vals_entry`). -/
+  framePersist : ∀ f ∈ s.frames, ∀ v, f.defs v →
+    a.defs v ∧ ∀ t, (abstractStates p (f.blk, f.idx)).vals v t →
+      a.vals v t
   /-- Executed points are behind the run, and a site identity was
   allocated at an executed point. -/
   execBefore : ∀ pt, ghost.exec pt → Before p pt s
@@ -3399,6 +3409,7 @@ def Inv.initial {p : Prog} {s : CState} (hwf : p.wf = true)
       snapShape := ?_
       deferShape := ?_
       frameVals := ?_
+      framePersist := ?_
       execBefore := fun _ h => h.elim
       allocExec := ?_
       latestRel := fun _ _ h => by simp at h
@@ -3548,6 +3559,9 @@ def Inv.initial {p : Prog} {s : CState} (hwf : p.wf = true)
   · intro d hd
     rw [hdefers] at hd
     cases hd
+  · intro f hf
+    rw [hframes] at hf
+    cases hf
   · intro f hf
     rw [hframes] at hf
     cases hf
@@ -5821,6 +5835,9 @@ theorem Inv.transport {p : Prog} {s s' : CState} (h : Inv p s)
           ∀ v, defs v → capturedBy p e v = true ∧ f.defs v ∧
             ∃ known inst, p.ops[v]? = some (.root known) ∧
               env v = .addr inst [] ∧ h.R inst (rootObj v known)))
+    (hframePersist : ∀ f ∈ s'.frames, ∀ v, f.defs v →
+      a'.defs v ∧ ∀ t, (abstractStates p (f.blk, f.idx)).vals v t →
+        a'.vals v t)
     (hexecBefore : ∀ pt, ghost'.exec pt → Before p pt s')
     (hallocExec : ∀ x inst, h.R inst (.site x) →
       ∃ pt, ghost'.exec pt ∧ (instrsOf p pt.1)[pt.2]? = some x)
@@ -5942,6 +5959,7 @@ theorem Inv.transport {p : Prog} {s s' : CState} (h : Inv p s)
             snapShape := hsnapShape
             deferShape := hdeferShape
             frameVals := hframeVals
+            framePersist := hframePersist
             execBefore := hexecBefore
             allocExec := hallocExec
             latestRel := hlatestRel
@@ -9084,5 +9102,99 @@ theorem BodyQual.return_vals_entry {p : Prog} (hwf : p.wf = true)
     rw [hop'] at hop''
     cases hop''
     exact ih a ha b' i' x' t' hx' hop''' h'
+
+
+/-- Every token of a holder is reachable in the state the holder is
+read in, given the fields of the invariant that say so: an
+environment holder by its own definedness, a cell holder by the
+root whose address covers its cell, a frame holder by persistence,
+and a deferred or snapshot root by its root token. No silence
+condition is needed. -/
+theorem holderReachTok_of_fields {p : Prog} (hwf : p.wf = true)
+    {R : Nat → AObj → Prop} {s : CState} {a : AState}
+    (hclosed : Closed p a)
+    (halphaDefs : ∀ v, s.defs v → a.defs v)
+    (hsnapShape : ∀ m e, p.ops[m]? = some (Op.mkClosure e) →
+      s.defs m → ∃ env defs, s.env m = .closure e env defs ∧
+        ∀ v, defs v → capturedBy p e v = true ∧ s.defs v ∧
+          ∃ known inst, p.ops[v]? = some (.root known) ∧
+            env v = .addr inst [] ∧ R inst (rootObj v known))
+    (hdeferShape : ∀ d ∈ s.defers, ∃ m : Nat,
+      p.ops[m]? = some (Op.mkClosure d.1) ∧
+      (∃ b i x : Nat, (instrsOf p b)[i]? = some x ∧
+        p.ops[x]? = some (Op.deferFn d.1)) ∧
+      ∀ v, d.2.2 v → capturedBy p d.1 v = true ∧
+        ∃ known inst, p.ops[v]? = some (.root known) ∧
+          d.2.1 v = .addr inst [] ∧ R inst (rootObj v known))
+    (hframePersist : ∀ f ∈ s.frames, ∀ v, f.defs v →
+      a.defs v ∧ ∀ t, (abstractStates p (f.blk, f.idx)).vals v t →
+        a.vals v t)
+    (hrootHolderDefs : ∀ r known, p.ops[r]? = some (.root known) →
+      (∃ inst, (s.defs r ∧ s.env r = .addr inst []) ∨
+        (∃ f ∈ s.frames, f.defs r ∧ f.env r = .addr inst []) ∨
+        (∃ d ∈ s.defers, d.2.2 r ∧ d.2.1 r = .addr inst []) ∨
+        (∃ m e env defs, s.defs m ∧
+          p.ops[m]? = some (Op.mkClosure e) ∧
+          s.env m = .closure e env defs ∧ defs r ∧
+          env r = .addr inst [])) →
+      a.defs r)
+    {w : CVal} {T : AVal} (hholder : Holder p R s a w T)
+    {t : Token} (ht : T t) : HolderReachTok p a T t := by
+  cases hholder with
+  | env hdefs hop =>
+    rename_i v
+    exact Or.inl (ReachTok.val (halphaDefs v hdefs) ht)
+  | cell hR hpath hcell hload =>
+    rename_i cc inst path
+    obtain ⟨r, known, hr, hdefs, henv, -, hobj⟩ := hload
+    refine Or.inr (Or.inr (Or.inr ⟨cc, fun u hu => hu,
+      ⟨rootObj r known, []⟩, ?_, ?_⟩))
+    · exact root_addr_reach hclosed hr
+        (hrootHolderDefs r known hr
+          ⟨inst, Or.inl ⟨hdefs, henv⟩⟩)
+    · cases cc with
+      | mk obj path' =>
+        simp only [] at hobj
+        subst hobj
+        exact cellCover_root_self
+  | frame hf hdefs hop =>
+    rename_i f v
+    obtain ⟨hdefs', hvals⟩ := hframePersist f hf v hdefs
+    exact Or.inl (ReachTok.val hdefs' (hvals t ht))
+  | defer hd hdefs hr =>
+    rename_i d v known
+    have ht' : t = .addr ⟨rootObj v known, []⟩ :=
+      vals_root_abstractStates hwf hr ht
+    subst ht'
+    obtain ⟨m, -, -, hshape⟩ := hdeferShape d hd
+    obtain ⟨-, known', inst, hr', henv, -⟩ := hshape v hdefs
+    rw [hr] at hr'
+    cases hr'
+    refine Or.inl (ReachTok.val (v := v) ?_ ?_)
+    · exact hrootHolderDefs v known hr
+        ⟨inst, Or.inr (Or.inr (Or.inl ⟨d, hd, hdefs, henv⟩))⟩
+    · apply hclosed.1
+      show derivedVals p a v _
+      unfold derivedVals rootObj
+      cases known <;> simp [hr]
+  | snap hdefs hm henv hdefs' hr =>
+    rename_i m e v env defs known
+    have ht' : t = .addr ⟨rootObj v known, []⟩ :=
+      vals_root_abstractStates hwf hr ht
+    subst ht'
+    obtain ⟨env', defs', henv', hshape⟩ := hsnapShape m e hm hdefs
+    rw [henv] at henv'
+    cases henv'
+    obtain ⟨-, -, known', inst, hr', henvv, -⟩ := hshape v hdefs'
+    rw [hr] at hr'
+    cases hr'
+    refine Or.inl (ReachTok.val (v := v) ?_ ?_)
+    · exact hrootHolderDefs v known hr
+        ⟨inst, Or.inr (Or.inr (Or.inr
+          ⟨m, e, env, defs, hdefs, hm, henv, hdefs', henvv⟩))⟩
+    · apply hclosed.1
+      show derivedVals p a v _
+      unfold derivedVals rootObj
+      cases known <;> simp [hr]
 
 end Abstract
