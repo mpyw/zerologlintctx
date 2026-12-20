@@ -77,6 +77,7 @@ import ZerologLintCtx
 #print axioms ZerologLintCtx.Abstract.closed_preFix
 #print axioms ZerologLintCtx.Abstract.closureEntryState_cells_mem
 #print axioms ZerologLintCtx.Abstract.closureEntryState_cells_subset
+#print axioms ZerologLintCtx.Abstract.closureEntryState_defs_mem
 #print axioms ZerologLintCtx.Abstract.closureEntryState_defs_subset
 #print axioms ZerologLintCtx.Abstract.closureEntryState_mono
 #print axioms ZerologLintCtx.Abstract.closureEntryState_prov_of_cells_token
@@ -109,6 +110,7 @@ import ZerologLintCtx
 #print axioms ZerologLintCtx.Abstract.entry_le_flow
 #print axioms ZerologLintCtx.Abstract.escapingWrites_cells_mem
 #print axioms ZerologLintCtx.Abstract.escapingWrites_cells_subset
+#print axioms ZerologLintCtx.Abstract.escapingWrites_defs_mem
 #print axioms ZerologLintCtx.Abstract.escapingWrites_defs_subset
 #print axioms ZerologLintCtx.Abstract.escapingWrites_le_abstractStates
 #print axioms ZerologLintCtx.Abstract.escapingWrites_le_flow
@@ -120,12 +122,14 @@ import ZerologLintCtx
 #print axioms ZerologLintCtx.Abstract.escaping_le_closureEntryState
 #print axioms ZerologLintCtx.Abstract.exitsJoin_cells_mem
 #print axioms ZerologLintCtx.Abstract.exitsJoin_cells_subset
+#print axioms ZerologLintCtx.Abstract.exitsJoin_defs_mem
 #print axioms ZerologLintCtx.Abstract.exitsJoin_defs_subset
 #print axioms ZerologLintCtx.Abstract.exitsJoin_mono
 #print axioms ZerologLintCtx.Abstract.exitsJoin_prov_nonempty
 #print axioms ZerologLintCtx.Abstract.exitsJoin_vals_mem
 #print axioms ZerologLintCtx.Abstract.exitsJoin_vals_subset
 #print axioms ZerologLintCtx.Abstract.flow_cells_cases
+#print axioms ZerologLintCtx.Abstract.flow_defs_cases
 #print axioms ZerologLintCtx.Abstract.flow_vals_cases
 #print axioms ZerologLintCtx.Abstract.following_succ_mem
 #print axioms ZerologLintCtx.Abstract.havoc_cells_cases
