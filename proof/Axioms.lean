@@ -39,6 +39,7 @@ import ZerologLintCtx
 #print axioms ZerologLintCtx.Abstract.Inv.holderFine_of_le
 #print axioms ZerologLintCtx.Abstract.Inv.holderReach_of_le
 #print axioms ZerologLintCtx.Abstract.Inv.provNonempty_of_le
+#print axioms ZerologLintCtx.Abstract.Inv.transport
 #print axioms ZerologLintCtx.Abstract.LoggedFineObj.update
 #print axioms ZerologLintCtx.Abstract.PathCorr.append_elem
 #print axioms ZerologLintCtx.Abstract.PathCorr.append_fld
