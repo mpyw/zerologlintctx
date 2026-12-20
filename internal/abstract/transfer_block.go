@@ -208,7 +208,7 @@ func transferConstBool(ctx *fixpointContext, st *domain.State, cond ssa.Value) (
 			}
 		}
 		// A value the state knows is one constant.
-		if val, ok := st.Vals[cond]; ok && val.Constant.Has {
+		if val, ok := st.Vals[cond]; ok && val.Constant != nil {
 			return val.Constant.Str == "true", true
 		}
 	}
@@ -716,12 +716,12 @@ func transferConstValue(c *ssa.Const) domain.Value {
 		}
 		return v
 	}
-	v := domain.Value{Constant: domain.Const{Str: c.Value.String(), Has: true}}
+	v := domain.Value{Constant: &domain.Const{Str: c.Value.String()}}
 	if c.Value.Kind() == constant.Int {
 		if n, ok := constant.Int64Val(c.Value); ok {
 			v.Constant.Num = n
 		} else {
-			v.Constant.Has = false
+			v.Constant = nil
 		}
 	}
 	if c.Value.Kind() == constant.Bool {

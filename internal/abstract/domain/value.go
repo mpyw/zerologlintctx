@@ -266,22 +266,12 @@ func (p PointsTo) Equal(o PointsTo) bool {
 // Const is the flat constant lattice of an abstract value:
 // one constant when every run gives the same one, and nothing
 // when they may differ. It is outside the domain the verdict
-// reads; it folds branches and indexes.
+// reads; it folds branches and indexes. A value holds it by
+// pointer, nil for no constant: most values hold none, and the
+// constant inline would pad every value the state copies.
 type Const struct {
 	Str string
 	Num int64
-	Has bool
-}
-
-// JoinInto joins o into c and reports whether c changed: two
-// different constants, or a constant and no constant, join to no
-// constant.
-func (c *Const) JoinInto(o Const) bool {
-	if c.Has && (!o.Has || o.Str != c.Str) {
-		*c = Const{}
-		return true
-	}
-	return false
 }
 
 // Value is an abstract value: its points-to set, the
@@ -292,7 +282,7 @@ func (c *Const) JoinInto(o Const) bool {
 type Value struct {
 	Points   PointsTo
 	Fields   map[int]*Value
-	Constant Const
+	Constant *Const
 	Fresh    Freshness
 	//
 	//declscope:private
@@ -372,7 +362,10 @@ func (v *Value) JoinInto(o Value) bool {
 	if fields != nil {
 		v.Fields = fields
 	}
-	if v.Constant.JoinInto(o.Constant) {
+	if v.Constant != nil && (o.Constant == nil || o.Constant.Str != v.Constant.Str) {
+		// Two different constants, or a constant and no
+		// constant, join to no constant.
+		v.Constant = nil
 		changed = true
 	}
 	return changed
@@ -414,7 +407,9 @@ func BottomValue() Value {
 // Equal reports whether v and o are the same abstract value.
 func (v Value) Equal(o Value) bool {
 	if v.Bottom != o.Bottom || !v.Points.Equal(o.Points) || v.Fresh != o.Fresh ||
-		v.Constant != o.Constant || len(v.Fields) != len(o.Fields) {
+		(v.Constant == nil) != (o.Constant == nil) ||
+		v.Constant != nil && *v.Constant != *o.Constant ||
+		len(v.Fields) != len(o.Fields) {
 		return false
 	}
 	for i, f := range v.Fields {

@@ -256,7 +256,7 @@ func (ctx *fixpointContext) transferSelect(st *domain.State, instr *ssa.Select) 
 func (ctx *fixpointContext) transferBinOp(st *domain.State, instr *ssa.BinOp) domain.Value {
 	x := ctx.transferValue(st, instr.X)
 	y := ctx.transferValue(st, instr.Y)
-	if x.Constant.Has && y.Constant.Has {
+	if x.Constant != nil && y.Constant != nil {
 		switch instr.Op {
 		case token.ADD, token.SUB, token.MUL, token.QUO, token.REM,
 			token.AND, token.OR, token.XOR, token.SHL, token.SHR, token.AND_NOT:
@@ -291,7 +291,7 @@ func (ctx *fixpointContext) transferBinOp(st *domain.State, instr *ssa.BinOp) do
 			case token.AND_NOT:
 				n = x.Constant.Num &^ y.Constant.Num
 			}
-			return domain.Value{Constant: domain.Const{Str: strconv.FormatInt(n, 10), Num: n, Has: true}}
+			return domain.Value{Constant: &domain.Const{Str: strconv.FormatInt(n, 10), Num: n}}
 		case token.EQL, token.NEQ, token.LSS, token.LEQ, token.GTR, token.GEQ:
 			var holds bool
 			switch instr.Op {
@@ -308,7 +308,7 @@ func (ctx *fixpointContext) transferBinOp(st *domain.State, instr *ssa.BinOp) do
 			case token.GEQ:
 				holds = x.Constant.Num >= y.Constant.Num
 			}
-			return domain.Value{Constant: domain.Const{Str: strconv.FormatBool(holds), Has: true}}
+			return domain.Value{Constant: &domain.Const{Str: strconv.FormatBool(holds)}}
 		}
 	}
 	if _, isPtr := instr.Type().Underlying().(*types.Pointer); isPtr {
@@ -326,16 +326,16 @@ func (ctx *fixpointContext) transferUnOp(st *domain.State, instr *ssa.UnOp) doma
 	case token.ARROW: // <-ch
 		return ctx.transferLoadElem(st, ctx.transferValue(st, instr.X), instr.Type())
 	case token.NOT:
-		if x := ctx.transferValue(st, instr.X); x.Constant.Has {
-			return domain.Value{Constant: domain.Const{Str: strconv.FormatBool(x.Constant.Str != "true"), Has: true}}
+		if x := ctx.transferValue(st, instr.X); x.Constant != nil {
+			return domain.Value{Constant: &domain.Const{Str: strconv.FormatBool(x.Constant.Str != "true")}}
 		}
 	case token.SUB:
-		if x := ctx.transferValue(st, instr.X); x.Constant.Has {
-			return domain.Value{Constant: domain.Const{Str: strconv.FormatInt(-x.Constant.Num, 10), Num: -x.Constant.Num, Has: true}}
+		if x := ctx.transferValue(st, instr.X); x.Constant != nil {
+			return domain.Value{Constant: &domain.Const{Str: strconv.FormatInt(-x.Constant.Num, 10), Num: -x.Constant.Num}}
 		}
 	case token.XOR:
-		if x := ctx.transferValue(st, instr.X); x.Constant.Has {
-			return domain.Value{Constant: domain.Const{Str: strconv.FormatInt(^x.Constant.Num, 10), Num: ^x.Constant.Num, Has: true}}
+		if x := ctx.transferValue(st, instr.X); x.Constant != nil {
+			return domain.Value{Constant: &domain.Const{Str: strconv.FormatInt(^x.Constant.Num, 10), Num: ^x.Constant.Num}}
 		}
 	}
 	if _, isPtr := instr.Type().Underlying().(*types.Pointer); isPtr {
@@ -347,7 +347,7 @@ func (ctx *fixpointContext) transferUnOp(st *domain.State, instr *ssa.UnOp) doma
 // transferConstIndex is the constant index of an index value, if it has one.
 func (ctx *fixpointContext) transferConstIndex(st *domain.State, index ssa.Value) (int, bool) {
 	val := ctx.transferValue(st, index)
-	if val.Constant.Has && val.Constant.Num >= 0 && val.Constant.Num < 1<<20 {
+	if val.Constant != nil && val.Constant.Num >= 0 && val.Constant.Num < 1<<20 {
 		return int(val.Constant.Num), true
 	}
 	return 0, false
