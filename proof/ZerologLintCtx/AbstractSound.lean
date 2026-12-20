@@ -2491,8 +2491,8 @@ structure Inv (p : Prog) (s : CState) where
     LoggedFineObj s o ∨
     (∃ x, except = .site x ∧ ghost.latest x = some o ∧
       ∀ e, (∃ b ∈ bodyBlocks p e, x ∈ instrsOf p b) →
-        ghost.instEpoch o = ghost.epoch e ∧
-        ghost.allocEpoch x = ghost.epoch e ∧
+        ghost.instEpoch o = ghost.allocEpoch x ∧
+        ghost.allocEpoch x ≤ ghost.epoch e ∧
         HolderPlace p R s w) ∨
     (∃ origin ty, except = .unknown origin ty) ∨
     a.prov except .unknown
@@ -5953,8 +5953,8 @@ theorem Inv.exceptionLatest_of_le {p : Prog} {s : CState}
     LoggedFineObj s o ∨
     (∃ x, except = .site x ∧ h.ghost.latest x = some o ∧
       ∀ e, (∃ b ∈ bodyBlocks p e, x ∈ instrsOf p b) →
-        h.ghost.instEpoch o = h.ghost.epoch e ∧
-        h.ghost.allocEpoch x = h.ghost.epoch e ∧
+        h.ghost.instEpoch o = h.ghost.allocEpoch x ∧
+        h.ghost.allocEpoch x ≤ h.ghost.epoch e ∧
         HolderPlace p h.R s w) ∨
     (∃ origin ty, except = .unknown origin ty) ∨
     a'.prov except .unknown := by
@@ -6045,8 +6045,8 @@ def HolderDirect (p : Prog) (R : Nat → AObj → Prop) (s' : CState)
     LoggedFineObj s' o ∨
     (∃ x, except = .site x ∧ ghost'.latest x = some o ∧
       ∀ e, (∃ b ∈ bodyBlocks p e, x ∈ instrsOf p b) →
-        ghost'.instEpoch o = ghost'.epoch e ∧
-        ghost'.allocEpoch x = ghost'.epoch e ∧
+        ghost'.instEpoch o = ghost'.allocEpoch x ∧
+        ghost'.allocEpoch x ≤ ghost'.epoch e ∧
         HolderPlace p R s' w) ∨
     (∃ origin ty, except = .unknown origin ty) ∨
     a'.prov except .unknown)
@@ -6200,14 +6200,14 @@ theorem Inv.transport {p : Prog} {s s' : CState} (h : Inv p s)
       StrongAObj p except →
       (∃ x, except = .site x ∧ h.ghost.latest x = some o ∧
         ∀ e, (∃ b ∈ bodyBlocks p e, x ∈ instrsOf p b) →
-          h.ghost.instEpoch o = h.ghost.epoch e ∧
-          h.ghost.allocEpoch x = h.ghost.epoch e ∧
+          h.ghost.instEpoch o = h.ghost.allocEpoch x ∧
+          h.ghost.allocEpoch x ≤ h.ghost.epoch e ∧
           HolderPlace p h.R s w) →
       LoggedFineObj s' o ∨
       (∃ x, except = .site x ∧ ghost'.latest x = some o ∧
         ∀ e, (∃ b ∈ bodyBlocks p e, x ∈ instrsOf p b) →
-          ghost'.instEpoch o = ghost'.epoch e ∧
-          ghost'.allocEpoch x = ghost'.epoch e ∧
+          ghost'.instEpoch o = ghost'.allocEpoch x ∧
+          ghost'.allocEpoch x ≤ ghost'.epoch e ∧
           HolderPlace p h.R s' w)) :
     ∃ h' : Inv p s', h'.R = h.R ∧ h'.ghost = ghost' ∧ h'.a = a' := by
   have hprov : ∀ w T, Holder p h.R s h.a w T → ∀ except,
@@ -10957,14 +10957,14 @@ theorem Inv.transport_sequential {p : Prog} (hwf : p.wf = true)
       ValToken p h.R s'.iv w (.obj except) → StrongAObj p except →
       (∃ x, except = .site x ∧ h.ghost.latest x = some o ∧
         ∀ e, (∃ b ∈ bodyBlocks p e, x ∈ instrsOf p b) →
-          h.ghost.instEpoch o = h.ghost.epoch e ∧
-          h.ghost.allocEpoch x = h.ghost.epoch e ∧
+          h.ghost.instEpoch o = h.ghost.allocEpoch x ∧
+          h.ghost.allocEpoch x ≤ h.ghost.epoch e ∧
           HolderPlace p h.R s w) →
       LoggedFineObj s' o ∨
       (∃ x, except = .site x ∧ ghost'.latest x = some o ∧
         ∀ e, (∃ b ∈ bodyBlocks p e, x ∈ instrsOf p b) →
-          ghost'.instEpoch o = ghost'.epoch e ∧
-          ghost'.allocEpoch x = ghost'.epoch e ∧
+          ghost'.instEpoch o = ghost'.allocEpoch x ∧
+          ghost'.allocEpoch x ≤ ghost'.epoch e ∧
           HolderPlace p h.R s' w)) :
     ∃ h' : Inv p s', h'.R = h.R ∧ h'.ghost = ghost' ∧
       h'.a = abstractStates p (s.blk, s.idx + 1) := by
@@ -11644,16 +11644,16 @@ theorem Inv.exceptionGhost_seqExec {p : Prog} {s s' : CState}
       ValToken p h.R s'.iv w (.obj except) → StrongAObj p except →
       (∃ x, except = .site x ∧ h.ghost.latest x = some o ∧
         ∀ e, (∃ b ∈ bodyBlocks p e, x ∈ instrsOf p b) →
-          h.ghost.instEpoch o = h.ghost.epoch e ∧
-          h.ghost.allocEpoch x = h.ghost.epoch e ∧
+          h.ghost.instEpoch o = h.ghost.allocEpoch x ∧
+          h.ghost.allocEpoch x ≤ h.ghost.epoch e ∧
           HolderPlace p h.R s w) →
       LoggedFineObj s' o ∨
       (∃ x, except = .site x ∧
         (h.ghost.seqExec (s.blk, s.idx)).latest x = some o ∧
         ∀ e, (∃ b ∈ bodyBlocks p e, x ∈ instrsOf p b) →
           (h.ghost.seqExec (s.blk, s.idx)).instEpoch o =
-            (h.ghost.seqExec (s.blk, s.idx)).epoch e ∧
-          (h.ghost.seqExec (s.blk, s.idx)).allocEpoch x =
+            (h.ghost.seqExec (s.blk, s.idx)).allocEpoch x ∧
+          (h.ghost.seqExec (s.blk, s.idx)).allocEpoch x ≤
             (h.ghost.seqExec (s.blk, s.idx)).epoch e ∧
           HolderPlace p h.R s' w) := by
   intro w T' except o hholder _ _ _ _ _ _ hexc
@@ -14309,8 +14309,8 @@ theorem Inv.transport_R {p : Prog} {s s' : CState} (h : Inv p s)
       LoggedFineObj s' o ∨
       (∃ x, except = .site x ∧ ghost'.latest x = some o ∧
         ∀ e, (∃ b ∈ bodyBlocks p e, x ∈ instrsOf p b) →
-          ghost'.instEpoch o = ghost'.epoch e ∧
-          ghost'.allocEpoch x = ghost'.epoch e ∧
+          ghost'.instEpoch o = ghost'.allocEpoch x ∧
+          ghost'.allocEpoch x ≤ ghost'.epoch e ∧
           HolderPlace p R' s' w) ∨
       (∃ origin ty, except = .unknown origin ty) ∨
     a'.prov except .unknown)
@@ -14459,14 +14459,14 @@ theorem Inv.transport_R {p : Prog} {s s' : CState} (h : Inv p s)
       StrongAObj p except →
       (∃ x, except = .site x ∧ h.ghost.latest x = some o ∧
         ∀ e, (∃ b ∈ bodyBlocks p e, x ∈ instrsOf p b) →
-          h.ghost.instEpoch o = h.ghost.epoch e ∧
-          h.ghost.allocEpoch x = h.ghost.epoch e ∧
+          h.ghost.instEpoch o = h.ghost.allocEpoch x ∧
+          h.ghost.allocEpoch x ≤ h.ghost.epoch e ∧
           HolderPlace p h.R s w) →
       LoggedFineObj s' o ∨
       (∃ x, except = .site x ∧ ghost'.latest x = some o ∧
         ∀ e, (∃ b ∈ bodyBlocks p e, x ∈ instrsOf p b) →
-          ghost'.instEpoch o = ghost'.epoch e ∧
-          ghost'.allocEpoch x = ghost'.epoch e ∧
+          ghost'.instEpoch o = ghost'.allocEpoch x ∧
+          ghost'.allocEpoch x ≤ ghost'.epoch e ∧
           HolderPlace p R' s' w)) :
     ∃ h' : Inv p s', h'.R = R' ∧ h'.ghost = ghost' ∧ h'.a = a' := by
   have hprov : ∀ w T, Holder p h.R s h.a w T → ∀ except,
@@ -14627,8 +14627,8 @@ theorem Inv.transport_sequential_R {p : Prog} (hwf : p.wf = true)
       LoggedFineObj s' o ∨
       (∃ x, except = .site x ∧ ghost'.latest x = some o ∧
         ∀ e, (∃ b ∈ bodyBlocks p e, x ∈ instrsOf p b) →
-          ghost'.instEpoch o = ghost'.epoch e ∧
-          ghost'.allocEpoch x = ghost'.epoch e ∧
+          ghost'.instEpoch o = ghost'.allocEpoch x ∧
+          ghost'.allocEpoch x ≤ ghost'.epoch e ∧
           HolderPlace p R' s' w) ∨
       (∃ origin ty, except = .unknown origin ty) ∨
       (abstractStates p (s.blk, s.idx + 1)).prov except .unknown)
@@ -14743,14 +14743,14 @@ theorem Inv.transport_sequential_R {p : Prog} (hwf : p.wf = true)
       ValToken p R' s'.iv w (.obj except) → StrongAObj p except →
       (∃ x, except = .site x ∧ h.ghost.latest x = some o ∧
         ∀ e, (∃ b ∈ bodyBlocks p e, x ∈ instrsOf p b) →
-          h.ghost.instEpoch o = h.ghost.epoch e ∧
-          h.ghost.allocEpoch x = h.ghost.epoch e ∧
+          h.ghost.instEpoch o = h.ghost.allocEpoch x ∧
+          h.ghost.allocEpoch x ≤ h.ghost.epoch e ∧
           HolderPlace p h.R s w) →
       LoggedFineObj s' o ∨
       (∃ x, except = .site x ∧ ghost'.latest x = some o ∧
         ∀ e, (∃ b ∈ bodyBlocks p e, x ∈ instrsOf p b) →
-          ghost'.instEpoch o = ghost'.epoch e ∧
-          ghost'.allocEpoch x = ghost'.epoch e ∧
+          ghost'.instEpoch o = ghost'.allocEpoch x ∧
+          ghost'.allocEpoch x ≤ ghost'.epoch e ∧
           HolderPlace p R' s' w)) :
     ∃ h' : Inv p s', h'.R = R' ∧ h'.ghost = ghost' ∧
       h'.a = abstractStates p (s.blk, s.idx + 1) := by
