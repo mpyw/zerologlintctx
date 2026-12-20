@@ -192,8 +192,14 @@ func transferConstBool(ctx *fixpointContext, st *domain.State, cond ssa.Value) (
 // one does not clone the whole state of its function.
 func (ctx *fixpointContext) transferFilteredState(st *domain.State, roots []domain.Value) *domain.State {
 	e := ctx.e
+	reachable := e.transferReachableObjects(st, roots, false, true, nil)
 	out := domain.NewState()
-	reachable := e.transferReachableObjects(st, roots, false, true, nil, 0)
+	out.Cells = make(map[domain.Cell]domain.Value, len(reachable)*2)
+	out.Prov = make(map[int]domain.Prov, len(reachable))
+	out.Concurrent = make(map[int]bool, len(reachable))
+	out.MustCells = make(map[string]domain.MustCell, len(st.MustCells))
+	out.MustProv = make(map[string]domain.Prov, len(st.MustProv))
+	out.MustAlias = make(map[string]string, len(st.MustAlias))
 	for obj := range reachable {
 		for _, cell := range e.cellsByObj[obj] {
 			if val, ok := st.Cells[cell]; ok {
@@ -268,6 +274,12 @@ func (ctx *fixpointContext) transferReturn(st *domain.State, instr *ssa.Return) 
 	// function wrote or from the entry state it still holds in
 	// the block states. Values and deferred calls are dropped.
 	retState := domain.NewState()
+	retState.Cells = make(map[domain.Cell]domain.Value, len(ctx.e.writtenCells[ctx.fn])+16)
+	retState.Prov = make(map[int]domain.Prov, len(st.Prov))
+	retState.Concurrent = make(map[int]bool, len(st.Concurrent))
+	retState.MustCells = make(map[string]domain.MustCell, len(st.MustCells))
+	retState.MustProv = make(map[string]domain.Prov, len(st.MustProv))
+	retState.MustAlias = make(map[string]string, len(st.MustAlias))
 	for cell := range ctx.e.writtenCells[ctx.fn] {
 		if val, ok := st.Cells[cell]; ok {
 			retState.Cells[cell] = val
@@ -281,7 +293,7 @@ func (ctx *fixpointContext) transferReturn(st *domain.State, instr *ssa.Return) 
 	for _, check := range ctx.goChecks {
 		roots := []domain.Value{check.plan.recv, check.plan.recvAddr}
 		roots = append(roots, check.plan.args...)
-		for obj := range ctx.e.transferReachableObjects(st, roots, false, true, nil, 0) {
+		for obj := range ctx.e.transferReachableObjects(st, roots, false, true, nil) {
 			for _, cell := range ctx.e.cellsByObj[obj] {
 				if val, ok := st.Cells[cell]; ok {
 					retState.Cells[cell] = val

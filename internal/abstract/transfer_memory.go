@@ -968,25 +968,23 @@ func (ctx *fixpointContext) transferElemAddr(st *domain.State, x domain.Value, x
 // field stored on both branches and read back still reported.
 //
 //declscope:shared // the transfer, used by summary and check
-func (e *fixpointEngine) transferReachableObjects(st *domain.State, roots []domain.Value, unknownRoots, globalRoots bool, excludedCells map[domain.Cell]bool, maxDepth int) map[int]bool {
-	seen := make(map[int]bool)
-	depth := make(map[int]int)
-	var queue []int
-	var add func(val domain.Value, d int)
-	add = func(val domain.Value, d int) {
+func (e *fixpointEngine) transferReachableObjects(st *domain.State, roots []domain.Value, unknownRoots, globalRoots bool, excludedCells map[domain.Cell]bool) map[int]bool {
+	seen := make(map[int]bool, 16)
+	queue := make([]int, 0, 16)
+	var add func(val domain.Value)
+	add = func(val domain.Value) {
 		for _, t := range val.Points.Tokens {
 			if obj, isObj := t.Object(); isObj && !seen[obj] {
 				seen[obj] = true
-				depth[obj] = d
 				queue = append(queue, obj)
 			}
 		}
 		for _, f := range val.Fields {
-			add(*f, d)
+			add(*f)
 		}
 	}
 	for _, root := range roots {
-		add(root, 0)
+		add(root)
 	}
 	// Global cells are roots, and unknown cells when asked: what
 	// they hold is kept whether or not a live value names them.
@@ -1001,7 +999,7 @@ func (e *fixpointEngine) transferReachableObjects(st *domain.State, roots []doma
 					seen[cell.Obj] = true
 					queue = append(queue, cell.Obj)
 				}
-				add(st.Cells[cell], 1)
+				add(st.Cells[cell])
 			}
 		}
 	}
@@ -1015,7 +1013,7 @@ func (e *fixpointEngine) transferReachableObjects(st *domain.State, roots []doma
 					seen[obj] = true
 					queue = append(queue, obj)
 				}
-				add(val, 1)
+				add(val)
 			}
 		}
 	}
@@ -1026,16 +1024,12 @@ func (e *fixpointEngine) transferReachableObjects(st *domain.State, roots []doma
 			base := e.Objects[obj].AddrBase
 			if !seen[base] {
 				seen[base] = true
-				depth[base] = depth[obj]
 				queue = append(queue, base)
 			}
 		}
-		if maxDepth > 0 && depth[obj] >= maxDepth {
-			continue
-		}
 		for _, cell := range e.cellsByObj[obj] {
 			if val, ok := st.Cells[cell]; ok {
-				add(val, depth[obj]+1)
+				add(val)
 			}
 		}
 	}
@@ -1168,5 +1162,5 @@ func (ctx *fixpointContext) transferOtherLiveReachable(st *domain.State, exclude
 			}
 		}
 	}
-	return ctx.e.transferReachableObjects(st, roots, true, true, excludedCells, 0)
+	return ctx.e.transferReachableObjects(st, roots, true, true, excludedCells)
 }

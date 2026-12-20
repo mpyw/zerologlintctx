@@ -92,7 +92,7 @@ func (ctx *fixpointContext) transferEscapeFuncs(st *domain.State, val domain.Val
 		e.recordCallEdge(ctx.fn, fn)
 		bindings := ctx.transferBindingsOf(st, int(t))
 		// The objects it captured may be written concurrently.
-		for obj := range e.transferReachableObjects(st, bindings, false, false, nil, 0) {
+		for obj := range e.transferReachableObjects(st, bindings, false, false, nil) {
 			st.Concurrent[obj] = true
 		}
 		args := make([]domain.Value, len(fn.Params))
@@ -727,7 +727,7 @@ func (ctx *fixpointContext) transferApplyPlan(st *domain.State, instr ssa.Instru
 			e.dirty = true
 		}
 		if mode == transferModeGo {
-			for obj := range e.transferReachableObjects(st, append(summaryCloneValues(plan.args), plan.bindings...), false, false, nil, 0) {
+			for obj := range e.transferReachableObjects(st, append(summaryCloneValues(plan.args), plan.bindings...), false, false, nil) {
 				st.Concurrent[obj] = true
 			}
 			ctx.transferApplyInterference(st, plan.fn)
@@ -764,7 +764,7 @@ func (ctx *fixpointContext) transferApplyPlan(st *domain.State, instr ssa.Instru
 	default: // transferCallUnseen
 		ctx.transferHavoc(st, plan)
 		if mode == transferModeGo {
-			for obj := range e.transferReachableObjects(st, plan.args, false, false, nil, 0) {
+			for obj := range e.transferReachableObjects(st, plan.args, false, false, nil) {
 				st.Concurrent[obj] = true
 			}
 		}
@@ -830,7 +830,7 @@ func (ctx *fixpointContext) transferHavoc(st *domain.State, plan transferCallPla
 	for _, root := range roots {
 		ctx.transferEscapeFuncs(st, root)
 	}
-	reachable := e.transferReachableObjects(st, roots, false, false, nil, 0)
+	reachable := e.transferReachableObjects(st, roots, false, false, nil)
 	for obj := range reachable {
 		// A func literal in a cell it can reach escapes too, as
 		// the address of a func variable passed to it does.
@@ -857,31 +857,18 @@ func (ctx *fixpointContext) transferHavoc(st *domain.State, plan transferCallPla
 			ctx.transferWriteProv(st, obj, domain.ProvUnknown, false)
 		}
 		st.Concurrent[obj] = true
-		var cells []domain.Cell
-		for _, cell := range e.cellsByObj[obj] {
-			if _, ok := st.Cells[cell]; ok {
-				cells = append(cells, cell)
-			}
-		}
+		// The cells it may write join unknown: the cells the
+		// state holds, and the base cell whether it holds it
+		// or not.
 		base := e.transferCellOfAddr(obj)
 		hasBase := false
-		for _, cell := range cells {
-			if cell == base {
-				hasBase = true
-				break
-			}
-		}
-		if !hasBase {
-			cells = append(cells, base)
-		}
-		// The cells it may write join unknown.
-		for _, cell := range cells {
+		havocCell := func(cell domain.Cell) {
 			typ := e.CellTypes[cell]
 			if typ == nil {
 				typ = transferHavocCellType(o)
 			}
 			if !e.RelevantType(typ) {
-				continue
+				return
 			}
 			e.registerCell(cell)
 			unknown := e.UnknownValue(typ)
@@ -891,11 +878,22 @@ func (ctx *fixpointContext) transferHavoc(st *domain.State, plan transferCallPla
 			key := domain.WeakKey{TypeKey: e.Objects[cell.Obj].TypeKey, Path: cell.Path}
 			st.WeakCellWrite(key, cell.Obj, unknown)
 			ctx.writes.recordWeakCell(key, cell.Obj)
-			ctx.writes.cells[cell] = true
+			ctx.writes.recordCell(cell)
 			if e.writtenCells[ctx.fn] == nil {
 				e.writtenCells[ctx.fn] = make(map[domain.Cell]bool)
 			}
 			e.writtenCells[ctx.fn][cell] = true
+		}
+		for _, cell := range e.cellsByObj[obj] {
+			if _, ok := st.Cells[cell]; ok {
+				if cell == base {
+					hasBase = true
+				}
+				havocCell(cell)
+			}
+		}
+		if !hasBase {
+			havocCell(base)
 		}
 	}
 }
