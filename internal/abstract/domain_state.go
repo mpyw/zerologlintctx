@@ -417,30 +417,49 @@ func (s *domainState) domainClearMust() {
 var domainWeakNextID atomic.Int64
 
 // domainWeakCopy copies the weak layer of s for writing, when it
-// is shared with a clone.
+// is shared with a clone. The copy is shallow: the writers map
+// of a key is copied by the write that changes that key, so a
+// write copies the key maps and one writers map, not every
+// weak write the state holds.
 func (s *domainState) domainWeakCopy() {
 	if !s.weakShared {
 		return
 	}
 	weakCells := make(map[domainWeakKey]map[int]domainValue, len(s.weakCells))
 	for key, writers := range s.weakCells {
-		copied := make(map[int]domainValue, len(writers))
-		for writer, val := range writers {
-			copied[writer] = val
-		}
-		weakCells[key] = copied
+		weakCells[key] = writers
 	}
 	weakProv := make(map[string]map[int]domainProv, len(s.weakProv))
 	for typeKey, writers := range s.weakProv {
-		copied := make(map[int]domainProv, len(writers))
-		for writer, prov := range writers {
-			copied[writer] = prov
-		}
-		weakProv[typeKey] = copied
+		weakProv[typeKey] = writers
 	}
 	s.weakCells, s.weakProv = weakCells, weakProv
 	s.weakShared = false
 	s.weakID = domainWeakNextID.Add(1)
+}
+
+// domainWeakCellWriters is the writers map of key, copied for
+// writing: the layer it came from may be shared with a clone
+// even when this state's layer is not.
+func (s *domainState) domainWeakCellWriters(key domainWeakKey) map[int]domainValue {
+	writers := s.weakCells[key]
+	copied := make(map[int]domainValue, len(writers)+1)
+	for writer, val := range writers {
+		copied[writer] = val
+	}
+	s.weakCells[key] = copied
+	return copied
+}
+
+// domainWeakProvWriters is domainWeakCellWriters for provenance.
+func (s *domainState) domainWeakProvWriters(typeKey string) map[int]domainProv {
+	writers := s.weakProv[typeKey]
+	copied := make(map[int]domainProv, len(writers)+1)
+	for writer, prov := range writers {
+		copied[writer] = prov
+	}
+	s.weakProv[typeKey] = copied
+	return copied
 }
 
 // domainWeakCellWrite weak-writes val into the cells key names, by
@@ -455,19 +474,14 @@ func (s *domainState) domainWeakCellWrite(key domainWeakKey, writer int, val dom
 			return false
 		}
 		s.domainWeakCopy()
-		s.weakCells[key][writer] = joined
+		s.domainWeakCellWriters(key)[writer] = joined
 		return true
 	}
 	s.domainWeakCopy()
 	if s.weakCells == nil {
 		s.weakCells = make(map[domainWeakKey]map[int]domainValue)
 	}
-	writers = s.weakCells[key]
-	if writers == nil {
-		writers = make(map[int]domainValue)
-		s.weakCells[key] = writers
-	}
-	writers[writer] = val
+	s.domainWeakCellWriters(key)[writer] = val
 	return true
 }
 
@@ -489,12 +503,7 @@ func (s *domainState) domainWeakProvWrite(typeKey string, writer int, prov domai
 	if s.weakProv == nil {
 		s.weakProv = make(map[string]map[int]domainProv)
 	}
-	writers := s.weakProv[typeKey]
-	if writers == nil {
-		writers = make(map[int]domainProv)
-		s.weakProv[typeKey] = writers
-	}
-	writers[writer] |= prov
+	s.domainWeakProvWriters(typeKey)[writer] |= prov
 	return true
 }
 
