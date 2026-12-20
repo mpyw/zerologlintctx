@@ -1614,8 +1614,12 @@ drops the slot, a `Ctx` call that returns a copy sets it, a value
 built with no context has none, a value from the global Logger has
 whatever the global Logger has, and the Logger stored in a context has
 `stored`, or nothing when the context is fresh. `Event.CreateDict` on
-a nil event is nil. `Logger.UpdateContext` leaves the Logger in a
-state the program does not name. A call that touches no context gives
+a nil event is nil. `Logger.UpdateContext` changes the Logger's
+fields but not its context, so its source and disabled state stay:
+an arbitrary source there would let a receiver the analysis cannot
+name — an unrelated call's result, say — strip the context from an
+event another holder still holds silently, which no zerolog call
+does. A call that touches no context gives
 any value of its result type, and no value when it has none. -/
 inductive CallEffect (s : CState) (e : Entry) (fresh : Bool) (rv : CVal) :
     (Nat → Option CProv) → Option CVal → Prop where
@@ -1645,7 +1649,7 @@ inductive CallEffect (s : CState) (e : Entry) (fresh : Bool) (rv : CVal) :
       CallEffect s e fresh rv s.heap (some .nil)
   | updatesInPlaceObj {o : Nat} {pr pr' : CProv} :
       e.effect = .updatesInPlace → rv = .obj o → s.heap o = some pr →
-      pr'.disabled = pr.disabled →
+      pr'.disabled = pr.disabled → pr'.src = pr.src →
       CallEffect s e fresh rv
         (fun o' => if o' = o then some pr' else s.heap o') none
   | copiesObj {o o' : Nat} {pr : CProv} : e.effect = .copiesSlot →

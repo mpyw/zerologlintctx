@@ -2316,6 +2316,16 @@ structure Inv (p : Prog) (s : CState) where
     ∀ o, w = .obj o → T (.obj aobj) →
     ValToken p R s.iv w (.obj aobj) →
     ∃ q, a.prov aobj q
+  /-- A holder silent but for one object logs fine, unless the
+  object it holds is that one, a strong update may replace its
+  provenance, and it is not silent yet: the holder a strong
+  `Ctx` or `Discard` is about to make fine, and the only holder
+  whose silence the analysis has not yet earned. -/
+  holderFine : ∀ w T, Holder p R s a w T → ∀ except,
+    SilentExcept a T except → ∀ o bobj, w = .obj o →
+    T (.obj bobj) → ValToken p R s.iv w (.obj bobj) →
+    LoggedFineObj s o ∨ (bobj = except ∧ StrongAObj p except ∧
+      ¬ TokenSilent a (.obj except))
   /-- A holder the analysis can see holds tokens the state can
   reach, but nil and the unknown token: what a havoc must join
   `unknown` into, for the holder to stop being silent. -/
@@ -3304,6 +3314,7 @@ def Inv.initial {p : Prog} {s : CState} (hwf : p.wf = true)
       uniqueAddrHolder := ?_
       bodyHolder := ?_
       provNonempty := ?_
+      holderFine := ?_
       holderReach := ?_ }
   · refine ⟨?_, ?_, ?_, ?_, ?_⟩
     · intro v hv
@@ -3559,6 +3570,26 @@ def Inv.initial {p : Prog} {s : CState} (hwf : p.wf = true)
       cases hm
 
 
+  · intro w T hholder except hsilent o bobj hw _ _
+    cases hholder with
+    | env hdefsv _ =>
+      have hop := hdefs _ hdefsv
+      obtain ⟨-, inst, henv⟩ := hroot _ hop
+      rw [henv] at hw
+      cases hw
+    | cell hR _ _ hload =>
+      obtain ⟨r', -, -, hEq⟩ := hR
+      have hunk := hinitial.2.1 _ Token.unknown
+        ⟨by rw [hEq]; rfl, rfl⟩
+      rcases hsilent Token.unknown hunk with hEq' | hsil
+      · cases hEq'
+      · cases hsil
+    | frame hf _ _ => rw [hframes] at hf; cases hf
+    | defer hd _ _ => rw [hdefers] at hd; cases hd
+    | snap hdefsm hm _ _ _ =>
+      have hop := hdefs _ hdefsm
+      rw [hop] at hm
+      cases hm
   · intro w T hholder hkind t ht
     cases hholder with
     | env hdefsv _ =>
