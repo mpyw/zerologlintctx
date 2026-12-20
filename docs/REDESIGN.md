@@ -810,35 +810,47 @@ cells and functions the state holds at all.
   and provenance joins keep the initial unknown value and the
   provenances the write replaced, because another reference may
   read a different target. Step 5 therefore adds guarded
-  must-write facts beside the may state. A store through an
-  address value whose token set names no unknown object and
-  whose target paths are exact records, under that token set,
-  the value stored; a load through an address with the same
-  token set reads that value instead of the joined cells. An
-  in-place `Ctx` or `Discard` call likewise records, under its
-  receiver token set, the provenance it sets, and a verdict or
-  handoff on a receiver with the same token set reads it. The
-  guard is the token set itself, so a read through a subset or
-  another reference does not use the fact and still sees the
-  may state. A token set guards a fact only when every object
-  it names is one concrete instance for the activation — a
-  parameter, a site of the function outside a loop, a global
-  address — and none is concurrent: a loop site, a site of
-  another function and an origin summarizing many instances
-  name different concrete objects on different iterations,
-  calls or receives, and a fact guarded by them would silence
-  a read of another instance. Facts intersect at a path join (the value or
+  must-write facts beside the may state. A store records,
+  under its address token set and the derivation identity of
+  the address value, the value stored; a load through an
+  address with the same token set and identity reads that
+  value instead of the joined cells. An in-place `Ctx` or
+  `Discard` call likewise records, under its receiver token
+  set and identity, the provenance it sets, and a verdict or
+  handoff on a receiver with the same token set and identity
+  reads it. The identity is the derivation of the value,
+  normalized through chain calls, conversions, field and
+  tuple extractions, loads and field addresses of a place,
+  and a Phi whose edges hold one choice; a store into a place
+  aliases the place's load identity to the stored value's
+  identity, as a prefix for field loads through a copy. Two
+  receives, two calls and two Phis are different identities
+  however alike their token sets are, so a fact does not
+  silence a read of another instance; a read through a subset
+  or another reference does not use the fact and still sees
+  the may state. A concurrent object may not guard, since a
+  concurrent write may land between the write and the read.
+  A provenance fact is not recorded for a loop site, whose
+  later iteration is another instance a deferred verdict
+  cannot tell from the first, nor for a receiver read through
+  a global, which another goroutine may replace between the
+  two reads. Facts intersect at a path join (the value or
   provenance joins where both sides wrote), so a write on one
   branch or one loop iteration does not become a fact at the
   merge or loop header. A may-write that may alias a fact's
-  cells, a provenance write to a may-alias object, havoc, an
-  unseen call and a summary application invalidate the facts
-  they may reach; a summary then installs the must-write facts
-  present at all its returns. Summary-element, map and channel
-  stores make no fact: which element they wrote is not the
-  element a later read names. This is a refinement of the
-  state, not a new verdict rule: the fact says only that this
-  read is the write the same token set made.
+  cells — a composite cell and its field cell, a summary
+  element cell and a constant-index cell of one object — a
+  provenance write to a may-alias object, a store of the
+  guarded tokens into another place, havoc, an unseen call
+  and a summary application invalidate the facts they may
+  reach; a summary then installs the must-write facts present
+  at all its returns. A store at a computed index makes a
+  fact guarded by that index's identity, so a read at the
+  same index in the same iteration reads it; map and channel
+  stores make no fact, since which element they wrote is not
+  the element a later read names. This is a refinement of
+  the state, not a new verdict rule: the fact says only that
+  this read is the write the same choice made.
 - **Bounds that remain.** A value naming more than a cap of
   objects collapses to the unknown token, keeping `nil`, and
   the collapse is sticky: a collapsed value stays collapsed

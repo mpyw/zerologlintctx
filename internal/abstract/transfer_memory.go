@@ -493,11 +493,14 @@ func (ctx *fixpointContext) transferLoadCell(st *domainState, cell domainCell, t
 			f := ctx.transferLoadCell(st, sub, ft)
 			val.fields[i] = &f
 		}
-		if any {
-			return val
-		}
-		if cur, ok := st.cells[cell]; ok && len(cur.fields) > 0 {
-			return cur.clone()
+		if cur, ok := st.cells[cell]; ok {
+			for _, t := range cur.points.tokens {
+				val.addToken(t)
+			}
+			val.fresh |= cur.fresh
+			if !any && len(cur.fields) > 0 {
+				return cur.clone()
+			}
 		}
 		return val
 	}
@@ -762,6 +765,23 @@ func (ctx *fixpointContext) transferStoreCell(st *domainState, cell domainCell, 
 		}
 	}
 	if domainIsComposite(typ) {
+		if len(val.points.tokens) > 0 {
+			// A composite value that is also a token — a
+			// defined Logger, a struct value made by a
+			// call — keeps its token in the base cell, so
+			// a load and a conversion back read the same
+			// object the store wrote.
+			tokenVal := domainValue{points: val.points, fresh: val.fresh}
+			if strong {
+				st.cells[cell] = tokenVal
+			} else if cur, ok := st.cells[cell]; ok {
+				joined := cur
+				joined.joinInto(tokenVal)
+				st.cells[cell] = joined
+			} else {
+				st.cells[cell] = tokenVal
+			}
+		}
 		for i, ft := range domainFieldTypes(typ) {
 			if !e.domainKeepType(ft) {
 				continue

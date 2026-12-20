@@ -54,12 +54,29 @@ type domainState struct {
 func (s *domainState) domainMustResolve(identity string) string {
 	seen := make(map[string]bool)
 	for {
-		next, ok := s.mustAlias[identity]
-		if !ok || next == identity || seen[identity] {
+		if seen[identity] {
 			return identity
 		}
 		seen[identity] = true
-		identity = next
+		if next, ok := s.mustAlias[identity]; ok && next != identity {
+			identity = next
+			continue
+		}
+		// A place alias substitutes as a prefix: a field
+		// load through a copy of a struct is a field load
+		// through the struct it was copied from.
+		substituted := false
+		for place, alias := range s.mustAlias {
+			if len(identity) > len(place) && identity[:len(place)] == place &&
+				(identity[len(place)] == '.' || identity[len(place)] == '[') {
+				identity = alias + identity[len(place):]
+				substituted = true
+				break
+			}
+		}
+		if !substituted {
+			return identity
+		}
 	}
 }
 
@@ -123,15 +140,13 @@ func domainMustKey(val domainValue, identity string) (string, bool) {
 }
 
 // domainMustGuardable reports whether val can guard a fact in
-// fn: every object it names is one concrete instance for this
-// activation, so a later read through the same token set is a
-// read of the same choice. A site of another function, a loop
-// site and an origin summarizing many instances (a channel
-// receive, a materialized cell) name different concrete
-// objects on different runs or calls, and a fact guarded by
-// them would silence a read of another instance. A global
-// address is one cell, and may guard; a concurrent object may
-// be written between the write and the read, and may not.
+// fn. The identity of the value and the invalidation rules
+// carry which concrete instance the fact is about: a read
+// through another receive, call or place has another identity,
+// and a store of the guarded tokens into a place drops the
+// fact. What identity cannot carry is a concurrent write
+// between the write and the read, so a concurrent object may
+// not guard.
 func (e *fixpointEngine) domainMustGuardable(s *domainState, fn *ssa.Function, val domainValue) bool {
 	for _, t := range val.points.tokens {
 		if t == domainTokenNil {
@@ -141,26 +156,9 @@ func (e *fixpointEngine) domainMustGuardable(s *domainState, fn *ssa.Function, v
 			return false
 		}
 		obj := e.objects[t]
-		if obj.kind == domainObjectAddr {
-			base := e.objects[obj.addrBase]
-			if base.global {
-				continue
-			}
-			if s.concurrent[obj.addrBase] {
-				return false
-			}
-			obj = base
+		if obj.kind == domainObjectAddr && s.concurrent[obj.addrBase] {
+			return false
 		}
-		if obj.global {
-			continue
-		}
-		if obj.single {
-			continue
-		}
-		if !obj.unknown && !obj.loop && obj.siteFn == fn {
-			continue
-		}
-		return false
 	}
 	return true
 }
@@ -224,11 +222,7 @@ func (e *fixpointEngine) domainSetMustCell(s *domainState, fn *ssa.Function, val
 			return
 		}
 	}
-	for _, cell := range cells {
-		if cell.isSummary() {
-			return
-		}
-	}
+
 	e.domainDropMustCells(s, cells, key)
 	if s.mustCells == nil {
 		s.mustCells = make(map[string]domainMustCell)
@@ -301,6 +295,12 @@ func (e *fixpointEngine) domainDropMustCells(s *domainState, cells []domainCell,
 	}
 }
 
+// domainSummaryPath reports whether path ends in a summary
+// element selection.
+func domainSummaryPath(path string) bool {
+	return path == "*" || strings.HasSuffix(path, ".*")
+}
+
 // domainCellsMayAlias reports whether a write to a may reach b.
 func (e *fixpointEngine) domainCellsMayAlias(a, b domainCell) bool {
 	if a == b {
@@ -314,6 +314,11 @@ func (e *fixpointEngine) domainCellsMayAlias(a, b domainCell) bool {
 		// field makes a fact about the composite stale, and
 		// a store of the composite makes a fact about the
 		// field stale.
+		return true
+	}
+	if a.obj == b.obj && (domainSummaryPath(a.path) || domainSummaryPath(b.path)) {
+		// A summary element cell and a constant-index cell
+		// of the same object may be the same element.
 		return true
 	}
 	if a.path != b.path {

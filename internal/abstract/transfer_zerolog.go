@@ -89,7 +89,7 @@ func (ctx *fixpointContext) transferZerolog(st *domainState, instr ssa.Instructi
 				ctx.transferWriteProv(st, int(t), domainProvDisabled, strong)
 			}
 		}
-		if mode != transferModeGo {
+		if mode != transferModeGo && ctx.transferMustProvGuardable(plan) {
 			ctx.e.domainSetMustProv(st, ctx.fn, plan.recv, ctx.transferMustIdentity(plan.recvVal), domainProvDisabled)
 		}
 		return domainTokenValue(domainTokenNil)
@@ -259,7 +259,7 @@ func (ctx *fixpointContext) transferSource(st *domainState, instr ssa.Instructio
 				ctx.transferWriteProv(st, int(t), prov, false)
 			}
 		}
-		if mode != transferModeGo {
+		if mode != transferModeGo && ctx.transferMustProvGuardable(plan) {
 			ctx.e.domainSetMustProv(st, ctx.fn, plan.recv, ctx.transferMustIdentity(plan.recvVal), prov)
 		}
 		return plan.recv.clone()
@@ -274,6 +274,61 @@ func (ctx *fixpointContext) transferSource(st *domainState, instr ssa.Instructio
 		// context, or a fresh one.
 		return ctx.transferMakeZerologValue(st, instr, api.Result, plan.result, prov, domainValue{})
 	}
+}
+
+// transferMustProvGuardable reports whether an in-place call
+// may record a provenance fact. A loop site written in a loop
+// is another instance on a later iteration, and a deferred
+// verdict at a return cannot tell which iteration wrote it.
+// A receiver read through a global may be another object on
+// the next read, as another goroutine may replace it.
+func (ctx *fixpointContext) transferMustProvGuardable(plan transferCallPlan) bool {
+	for _, t := range plan.recv.points.tokens {
+		if t >= 0 && ctx.e.objects[t].loop {
+			return false
+		}
+	}
+	seen := make(map[ssa.Value]bool)
+	var walk func(v ssa.Value) bool
+	walk = func(v ssa.Value) bool {
+		if v == nil || seen[v] {
+			return true
+		}
+		seen[v] = true
+		if _, isGlobal := v.(*ssa.Global); isGlobal {
+			return false
+		}
+		switch v := v.(type) {
+		case *ssa.UnOp:
+			return walk(v.X)
+		case *ssa.FieldAddr:
+			return walk(v.X)
+		case *ssa.Field:
+			return walk(v.X)
+		case *ssa.Extract:
+			return walk(v.Tuple)
+		case *ssa.Convert:
+			return walk(v.X)
+		case *ssa.ChangeType:
+			return walk(v.X)
+		case *ssa.TypeAssert:
+			return walk(v.X)
+		case *ssa.Call:
+			for _, arg := range v.Call.Args {
+				if !walk(arg) {
+					return false
+				}
+			}
+		case *ssa.Phi:
+			for _, edge := range v.Edges {
+				if !walk(edge) {
+					return false
+				}
+			}
+		}
+		return true
+	}
+	return walk(plan.recvVal)
 }
 
 // transferStrongProv reports whether an in-place call may replace
