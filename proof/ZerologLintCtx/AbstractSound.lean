@@ -7477,4 +7477,328 @@ theorem transfer_cells_subset_of_addr_token {p : Prog} {s a : AState}
       simp only [hop, AState.setVal, AState.setCtx] at h ⊢
       exact hc c t h
 
+/-- A component point of a closure body's entry state: a call
+point, a return or body exit where a deferred body runs, or any
+point where an escaping body may run. -/
+def ClosureComponent (p : Prog) (e : Nat) (pt : Point) : Prop :=
+  pt ∈ pointsOf p (fun op => op == .callFn e) ∨
+    ((pointsOf p (fun op => op == .deferFn e)).isEmpty = false ∧
+      ∃ b, pt = exitPoint p b ∧
+        (b ∈ (List.range p.blocks.length).filter
+            (fun b => !(p.cloOf b) && (p.succsOf b).isEmpty) ∨
+          b ∈ (closureEntries p).flatMap (bodyBlocks p))) ∨
+    (p.escaping e = true ∧ pt ∈ allPoints p)
+
+/- Where a token at a point comes from, as a derivation: a
+derived id's base or argument, the state before a transfer, a
+called or escaping body's exit, a predecessor's edge, or a
+closure entry's component.  A leaf is a token a transfer itself
+makes: unknown, nil, or its own site's object or address.  The
+derivation is what a holder's token is traced back along to a
+witness the run holds.  Value and cell tokens are one family,
+indexed by which they are. -/
+inductive Support (p : Prog) :
+    Point → (Nat × Token) ⊕ (ACell × Token) → Prop where
+  | valDerivedRoot {pt : Point} {x : Nat} {known : Bool}
+      (hop : p.ops[x]? = some (.root known)) :
+      Support p pt (.inl (x,
+        .addr ⟨if known then .site x else .unknown x (.other 0),
+          []⟩))
+  | valDerivedField {pt : Point} {x base k : Nat} {t₀ t : Token}
+      (hop : p.ops[x]? = some (.fieldAddr base k))
+      (hsel : selTokens (fun u => u = t₀) (.fld k) t)
+      (h : Support p pt (.inl (base, t₀))) :
+      Support p pt (.inl (x, t))
+  | valDerivedIndex {pt : Point} {x base : Nat} {ix : Ix}
+      {t₀ t : Token} (hop : p.ops[x]? = some (.indexAddr base ix))
+      (hsel : selTokens (fun u => u = t₀) (.elem ix) t)
+      (h : Support p pt (.inl (base, t₀))) :
+      Support p pt (.inl (x, t))
+  | valDerivedLitParam {pt : Point} {x a : Nat} {args : List Nat}
+      {t : Token} (hop : p.ops[x]? = some (.litParam args))
+      (ha : a ∈ args) (h : Support p pt (.inl (a, t))) :
+      Support p pt (.inl (x, t))
+  | valSequentialVal {b i x y v : Nat} {t : Token}
+      (hx : (instrsOf p b)[i]? = some x)
+      (h : Support p (b, i) (.inl (v, t)))
+      (ht : (transfer p (abstractStates p (b, i)) x).vals y t) :
+      Support p (b, i + 1) (.inl (y, t))
+  | valSequentialCell {b i x y : Nat} {c : ACell} {t : Token}
+      (hx : (instrsOf p b)[i]? = some x)
+      (h : Support p (b, i) (.inr (c, t)))
+      (ht : (transfer p (abstractStates p (b, i)) x).vals y t) :
+      Support p (b, i + 1) (.inl (y, t))
+  | valSequentialLeaf {b i x y : Nat} {t : Token}
+      (hx : (instrsOf p b)[i]? = some x)
+      (ht : (transfer p (abstractStates p (b, i)) x).vals y t)
+      (hleaf : t = .unknown ∨ t = .nil ∨ t = .obj (.site x) ∨
+        t = .addr ⟨.site x, []⟩) :
+      Support p (b, i + 1) (.inl (y, t))
+  | valCallFnBody {b i x e bb y : Nat} {t : Token}
+      (hx : (instrsOf p b)[i]? = some x)
+      (hop : p.ops[x]? = some (.callFn e))
+      (hbb : bb ∈ bodyBlocks p e)
+      (h : Support p (exitPoint p bb) (.inl (y, t))) :
+      Support p (b, i + 1) (.inl (y, t))
+  | valEnter {q b y c : Nat} {t : Token}
+      (hq : q ∈ ((p.blocks[b]?).map (·.preds)).getD [])
+      (hrel : ∀ s : AState, s.vals c t →
+        (enterBlock p q b s).vals y t)
+      (h : Support p (exitPoint p q) (.inl (c, t))) :
+      Support p (b, 0) (.inl (y, t))
+  | valClosure {e y : Nat} {pt : Point} {t : Token}
+      (he : e ∈ closureEntries p) (hcomp : ClosureComponent p e pt)
+      (h : Support p pt (.inl (y, t))) :
+      Support p (e, 0) (.inl (y, t))
+  | valEscaping {pt : Point} {bb y : Nat} {t : Token}
+      (hbb : bb ∈ ((closureEntries p).filter
+        (p.escaping ·)).flatMap (bodyBlocks p))
+      (h : Support p (exitPoint p bb) (.inl (y, t))) :
+      Support p pt (.inl (y, t))
+  | cellInitial {c : ACell} (hobj : c.obj.isUnknown = true) :
+      Support p (0, 0) (.inr (c, .unknown))
+  | cellSequentialCell {b i x : Nat} {c c₀ : ACell} {t : Token}
+      (hx : (instrsOf p b)[i]? = some x)
+      (h : Support p (b, i) (.inr (c₀, t)))
+      (ht : (transfer p (abstractStates p (b, i)) x).cells c t) :
+      Support p (b, i + 1) (.inr (c, t))
+  | cellSequentialVal {b i x v : Nat} {c : ACell} {t : Token}
+      (hx : (instrsOf p b)[i]? = some x)
+      (h : Support p (b, i) (.inl (v, t)))
+      (ht : (transfer p (abstractStates p (b, i)) x).cells c t) :
+      Support p (b, i + 1) (.inr (c, t))
+  | cellSequentialLeaf {b i x : Nat} {c : ACell} {t : Token}
+      (hx : (instrsOf p b)[i]? = some x)
+      (ht : (transfer p (abstractStates p (b, i)) x).cells c t)
+      (hleaf : t = .unknown ∨ t = .nil) :
+      Support p (b, i + 1) (.inr (c, t))
+  | cellCallFnBody {b i x e bb : Nat} {c : ACell} {t : Token}
+      (hx : (instrsOf p b)[i]? = some x)
+      (hop : p.ops[x]? = some (.callFn e))
+      (hbb : bb ∈ bodyBlocks p e)
+      (h : Support p (exitPoint p bb) (.inr (c, t))) :
+      Support p (b, i + 1) (.inr (c, t))
+  | cellEnter {q b : Nat} {c : ACell} {t : Token}
+      (hq : q ∈ ((p.blocks[b]?).map (·.preds)).getD [])
+      (h : Support p (exitPoint p q) (.inr (c, t))) :
+      Support p (b, 0) (.inr (c, t))
+  | cellClosure {e : Nat} {pt : Point} {c : ACell} {t : Token}
+      (he : e ∈ closureEntries p) (hcomp : ClosureComponent p e pt)
+      (h : Support p pt (.inr (c, t))) :
+      Support p (e, 0) (.inr (c, t))
+  | cellEscaping {pt : Point} {bb : Nat} {c : ACell} {t : Token}
+      (hbb : bb ∈ ((closureEntries p).filter
+        (p.escaping ·)).flatMap (bodyBlocks p))
+      (h : Support p (exitPoint p bb) (.inr (c, t))) :
+      Support p pt (.inr (c, t))
+
+/-- A value token's support derivation. -/
+abbrev ValSupport (p : Prog) (pt : Point) (y : Nat) (t : Token) :
+    Prop :=
+  Support p pt (.inl (y, t))
+
+/-- A cell token's support derivation. -/
+abbrev CellSupport (p : Prog) (pt : Point) (c : ACell) (t : Token) :
+    Prop :=
+  Support p pt (.inr (c, t))
+
+/-- A component point's token is in the closure entry state. -/
+theorem closureEntryState_vals_of_component {p : Prog} {e y : Nat}
+    {pt : Point} {t : Token} (hcomp : ClosureComponent p e pt)
+    (h : (abstractStates p pt).vals y t) :
+    (closureEntryState p (abstractStates p) e).vals y t := by
+  rcases hcomp with hcomp | ⟨hne, b, rfl, hb⟩ | ⟨hesc, hpt⟩
+  · exact AState.le_trans
+      (AState.le_joinList_of_mem
+        (List.mem_map.mpr ⟨pt, hcomp, rfl⟩))
+      (called_le_closureEntryState p (abstractStates p) e) |>.1 y t h
+  · have hexits : ∀ bs : List Nat, b ∈ bs →
+        (exitsJoin p (abstractStates p) bs).vals y t := by
+      intro bs hb
+      unfold exitsJoin
+      exact (AState.le_joinList_of_mem
+        (List.mem_map.mpr ⟨b, hb, rfl⟩)).1 y t h
+    have hdef := deferred_le_closureEntryState (p := p)
+      (X := abstractStates p) (e := e) hne
+    rcases hb with hb | hb
+    · exact AState.le_trans (AState.le_join_left _ _) hdef |>.1 y t
+        (hexits _ hb)
+    · exact AState.le_trans (AState.le_join_right _ _) hdef |>.1 y t
+        (hexits _ hb)
+  · exact AState.le_trans
+      (AState.le_joinList_of_mem
+        (List.mem_map.mpr ⟨pt, hpt, rfl⟩))
+      (escaping_le_closureEntryState hesc) |>.1 y t h
+
+theorem closureEntryState_cells_of_component {p : Prog} {e : Nat}
+    {pt : Point} {c : ACell} {t : Token}
+    (hcomp : ClosureComponent p e pt)
+    (h : (abstractStates p pt).cells c t) :
+    (closureEntryState p (abstractStates p) e).cells c t := by
+  rcases hcomp with hcomp | ⟨hne, b, rfl, hb⟩ | ⟨hesc, hpt⟩
+  · exact AState.le_trans
+      (AState.le_joinList_of_mem
+        (List.mem_map.mpr ⟨pt, hcomp, rfl⟩))
+      (called_le_closureEntryState p (abstractStates p) e) |>.2.1 c t h
+  · have hexits : ∀ bs : List Nat, b ∈ bs →
+        (exitsJoin p (abstractStates p) bs).cells c t := by
+      intro bs hb
+      unfold exitsJoin
+      exact (AState.le_joinList_of_mem
+        (List.mem_map.mpr ⟨b, hb, rfl⟩)).2.1 c t h
+    have hdef := deferred_le_closureEntryState (p := p)
+      (X := abstractStates p) (e := e) hne
+    rcases hb with hb | hb
+    · exact AState.le_trans (AState.le_join_left _ _) hdef |>.2.1 c t
+        (hexits _ hb)
+    · exact AState.le_trans (AState.le_join_right _ _) hdef |>.2.1 c t
+        (hexits _ hb)
+  · exact AState.le_trans
+      (AState.le_joinList_of_mem
+        (List.mem_map.mpr ⟨pt, hpt, rfl⟩))
+      (escaping_le_closureEntryState hesc) |>.2.1 c t h
+
+theorem closureEntryState_defs_of_component {p : Prog} {e y : Nat}
+    {pt : Point} (hcomp : ClosureComponent p e pt)
+    (h : (abstractStates p pt).defs y) :
+    (closureEntryState p (abstractStates p) e).defs y := by
+  rcases hcomp with hcomp | ⟨hne, b, rfl, hb⟩ | ⟨hesc, hpt⟩
+  · exact AState.le_trans
+      (AState.le_joinList_of_mem
+        (List.mem_map.mpr ⟨pt, hcomp, rfl⟩))
+      (called_le_closureEntryState p (abstractStates p) e)
+      |>.2.2.2.2 y h
+  · have hexits : ∀ bs : List Nat, b ∈ bs →
+        (exitsJoin p (abstractStates p) bs).defs y := by
+      intro bs hb
+      unfold exitsJoin
+      exact (AState.le_joinList_of_mem
+        (List.mem_map.mpr ⟨b, hb, rfl⟩)).2.2.2.2 y h
+    have hdef := deferred_le_closureEntryState (p := p)
+      (X := abstractStates p) (e := e) hne
+    rcases hb with hb | hb
+    · exact AState.le_trans (AState.le_join_left _ _) hdef
+        |>.2.2.2.2 y (hexits _ hb)
+    · exact AState.le_trans (AState.le_join_right _ _) hdef
+        |>.2.2.2.2 y (hexits _ hb)
+  · exact AState.le_trans
+      (AState.le_joinList_of_mem
+        (List.mem_map.mpr ⟨pt, hpt, rfl⟩))
+      (escaping_le_closureEntryState hesc) |>.2.2.2.2 y h
+
+
+theorem enterBlock_cells_of_mem_pred {p : Prog} {q b : Nat}
+    {s : AState} (hq : q ∈ ((p.blocks[b]?).map (·.preds)).getD []) :
+    (enterBlock p q b s).cells = s.cells := by
+  cases hb : p.blocks[b]? with
+  | none =>
+    simp only [hb, Option.map_none, Option.getD_none] at hq
+    cases hq
+  | some blk =>
+    unfold enterBlock
+    simp only [hb]
+
+/- A supported token is in the abstract state. -/
+theorem Support.abstract {p : Prog} {pt : Point}
+    {s : (Nat × Token) ⊕ (ACell × Token)} (h : Support p pt s) :
+    match s with
+    | .inl (y, t) => (abstractStates p pt).vals y t
+    | .inr (c, t) => (abstractStates p pt).cells c t := by
+  induction h with
+  | valDerivedRoot hop =>
+    rename_i pt x known
+    apply (closed_abstractStates p _).1
+    show derivedVals p (abstractStates p _) _ _
+    cases known <;> simp [derivedVals, hop]
+  | valDerivedField hop hsel _ ih =>
+    apply (closed_abstractStates p _).1
+    show derivedVals p (abstractStates p _) _ _
+    unfold derivedVals
+    simp only [hop]
+    rcases hsel with ⟨c, rfl, rfl⟩ | ⟨o, rfl, rfl⟩ | ⟨rfl, rfl⟩ |
+      ⟨rfl, rfl⟩
+    · exact Or.inl ⟨c, ih, rfl⟩
+    · exact Or.inr (Or.inl ⟨o, ih, rfl⟩)
+    · exact Or.inr (Or.inr (Or.inl ⟨ih, rfl⟩))
+    · exact Or.inr (Or.inr (Or.inr ⟨ih, rfl⟩))
+  | valDerivedIndex hop hsel _ ih =>
+    apply (closed_abstractStates p _).1
+    show derivedVals p (abstractStates p _) _ _
+    unfold derivedVals
+    simp only [hop]
+    rcases hsel with ⟨c, rfl, rfl⟩ | ⟨o, rfl, rfl⟩ | ⟨rfl, rfl⟩ |
+      ⟨rfl, rfl⟩
+    · exact Or.inl ⟨c, ih, rfl⟩
+    · exact Or.inr (Or.inl ⟨o, ih, rfl⟩)
+    · exact Or.inr (Or.inr (Or.inl ⟨ih, rfl⟩))
+    · exact Or.inr (Or.inr (Or.inr ⟨ih, rfl⟩))
+  | valDerivedLitParam hop ha _ ih =>
+    apply (closed_abstractStates p _).1
+    show derivedVals p (abstractStates p _) _ _
+    unfold derivedVals
+    simp only [hop]
+    exact ⟨_, ha, ih⟩
+  | valSequentialVal hx _ ht _ =>
+    exact sequential_vals_le_abstractStates hx ht
+  | valSequentialCell hx _ ht _ =>
+    exact sequential_vals_le_abstractStates hx ht
+  | valSequentialLeaf hx ht _ =>
+    exact sequential_vals_le_abstractStates hx ht
+  | valCallFnBody hx hop hbb _ ih =>
+    have ih' : (abstractStates p _).vals _ _ := ih
+    have hexits := (AState.le_joinList_of_mem
+      ((List.mem_map (f := fun b => abstractStates p (exitPoint p b))).2 ⟨_, hbb, rfl⟩)).1 _ _ ih'
+    exact AState.le_trans (AState.le_join_right _ _)
+      (callFn_le_abstractStates hx hop) |>.1 _ _ hexits
+  | valEnter hq hrel _ ih =>
+    exact (enterBlock_le_abstractStates_of_pred hq).1 _ _
+      (hrel _ ih)
+  | valClosure he hcomp _ ih =>
+    exact (closureEntry_le_abstractStates
+      (List.contains_iff_mem.2 he)).1 _ _
+      (closureEntryState_vals_of_component hcomp ih)
+  | valEscaping hbb _ ih =>
+    have ih' : (abstractStates p _).vals _ _ := ih
+    have hesc := (AState.le_joinList_of_mem
+      ((List.mem_map (f := fun b => abstractStates p (exitPoint p b))).2 ⟨_, hbb, rfl⟩)).1 _ _ ih'
+    exact (escapingWrites_le_abstractStates p _).1 _ _ hesc
+  | cellInitial hobj =>
+    rename_i c
+    exact (initial_le_abstractStates p).2.1 c .unknown ⟨hobj, rfl⟩
+  | cellSequentialCell hx _ ht _ =>
+    exact sequential_cells_le_abstractStates hx ht
+  | cellSequentialVal hx _ ht _ =>
+    exact sequential_cells_le_abstractStates hx ht
+  | cellSequentialLeaf hx ht _ =>
+    exact sequential_cells_le_abstractStates hx ht
+  | cellCallFnBody hx hop hbb _ ih =>
+    have ih' : (abstractStates p _).cells _ _ := ih
+    have hexits := (AState.le_joinList_of_mem
+      ((List.mem_map (f := fun b => abstractStates p (exitPoint p b))).2 ⟨_, hbb, rfl⟩)).2.1 _ _ ih'
+    exact AState.le_trans (AState.le_join_right _ _)
+      (callFn_le_abstractStates hx hop) |>.2.1 _ _ hexits
+  | cellEnter hq _ ih =>
+    exact (enterBlock_le_abstractStates_of_pred hq).2.1 _ _ (by
+      rw [enterBlock_cells_of_mem_pred hq]
+      exact ih)
+  | cellClosure he hcomp _ ih =>
+    exact (closureEntry_le_abstractStates
+      (List.contains_iff_mem.2 he)).2.1 _ _
+      (closureEntryState_cells_of_component hcomp ih)
+  | cellEscaping hbb _ ih =>
+    have ih' : (abstractStates p _).cells _ _ := ih
+    have hesc := (AState.le_joinList_of_mem
+      ((List.mem_map (f := fun b => abstractStates p (exitPoint p b))).2 ⟨_, hbb, rfl⟩)).2.1 _ _ ih'
+    exact (escapingWrites_le_abstractStates p _).2.1 _ _ hesc
+
+theorem ValSupport.abstract {p : Prog} {pt : Point} {y : Nat}
+    {t : Token} (h : ValSupport p pt y t) :
+    (abstractStates p pt).vals y t :=
+  Support.abstract h
+
+theorem CellSupport.abstract {p : Prog} {pt : Point} {c : ACell}
+    {t : Token} (h : CellSupport p pt c t) :
+    (abstractStates p pt).cells c t :=
+  Support.abstract h
+
 end Abstract
