@@ -1265,7 +1265,12 @@ function. The Go side must keep each of these: they are what
 only where its `MakeClosure` is the callee, a captured variable read
 by a load through its root, no func literal called in a closure
 body, and no nested closure — and a shape
-that breaks one is refused there or needs its own entry equations. -/
+that breaks one is refused there or needs its own entry equations.
+An instruction and a Phi each stand at one point, as go/ssa gives
+each instruction once: a strong update at a site listed twice could
+replace the provenance of an instance the first listing made and a
+holder still holds, with no cycle back to the first listing for
+`strongObject` to see. -/
 def Shape (p : Prog) : Prop :=
   (∀ b x, x ∈ instrsOf p b → ∀ y ∈ operandsOf p x, operandOK p b y) ∧
   (∀ b x, x ∈ phisOf p b → ∀ y ∈ operandsOf p x, operandOK p b y) ∧
@@ -1279,7 +1284,10 @@ def Shape (p : Prog) : Prop :=
     ∀ a ∈ args, operandOK p 0 a) ∧
   (∀ b x, p.cloOf b = true → x ∈ instrsOf p b →
     (∀ param arg, p.ops[x]? ≠ some (.litCall param arg)) ∧
-    ∀ y ∈ operandsOf p x, ∀ args, p.ops[y]? ≠ some (Op.litParam args))
+    ∀ y ∈ operandsOf p x, ∀ args, p.ops[y]? ≠ some (Op.litParam args)) ∧
+  (∀ b (i : Nat) b' (i' : Nat) x, (instrsOf p b)[i]? = some x →
+    (instrsOf p b')[i']? = some x → b = b' ∧ i = i') ∧
+  (∀ b b' x, x ∈ phisOf p b → x ∈ phisOf p b' → b = b')
 
 /-- The root `r` is captured by the closure whose body starts at
 `e`: its body loads or stores through an address of `r`. Those roots

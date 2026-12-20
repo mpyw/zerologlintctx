@@ -2204,7 +2204,16 @@ its point. -/
 structure Inv (p : Prog) (s : CState) where
   R : Nat → AObj → Prop
   ghost : Ghost
-  alpha : Alpha2 p R s (abstractStates p (s.blk, s.idx))
+  /-- The abstract state the invariant is read in: the least
+  fixpoint state of the point, except at a return a deferred body
+  has just run at, where it also joins the closure bodies' exits,
+  as the next deferred body's entry does. No instruction stands
+  there, so no verdict is read there. -/
+  a : AState
+  alpha : Alpha2 p R s a
+  /-- At an instruction, the invariant state is the point's. -/
+  alphaPoint : ∀ x, (instrsOf p s.blk)[s.idx]? = some x →
+    a = abstractStates p (s.blk, s.idx)
   /-- The point is in the program. -/
   pointValid : s.blk < p.blocks.length ∧
     s.idx ≤ (instrsOf p s.blk).length
@@ -2266,18 +2275,18 @@ structure Inv (p : Prog) (s : CState) where
   may replace, is the one instance: two such holders hold one
   object. -/
   uniqueHolder : ∀ aobj, StrongAObj p aobj →
-    ∀ w T w' T', Holder p R s (abstractStates p (s.blk, s.idx)) w T →
-      Holder p R s (abstractStates p (s.blk, s.idx)) w' T' →
-      SilentExcept (abstractStates p (s.blk, s.idx)) T aobj →
-      SilentExcept (abstractStates p (s.blk, s.idx)) T' aobj →
+    ∀ w T w' T', Holder p R s a w T →
+      Holder p R s a w' T' →
+      SilentExcept a T aobj →
+      SilentExcept a T' aobj →
       ∀ o o', w = .obj o → w' = .obj o' → T (.obj aobj) →
       T' (.obj aobj) → ValToken p R s.iv w (.obj aobj) →
       ValToken p R s.iv w' (.obj aobj) → o = o'
   /-- The same for an address holder of a cell a strong store may
   replace. -/
-  uniqueAddrHolder : ∀ a c, strongStore p a = some c →
-    ∀ w T w' T', Holder p R s (abstractStates p (s.blk, s.idx)) w T →
-      Holder p R s (abstractStates p (s.blk, s.idx)) w' T' →
+  uniqueAddrHolder : ∀ addrId c, strongStore p addrId = some c →
+    ∀ w T w' T', Holder p R s a w T →
+      Holder p R s a w' T' →
       AddressOnly T → AddressOnly T' →
       ∀ inst path inst' path', w = .addr inst path →
       w' = .addr inst' path' → T (.addr c) → T' (.addr c) →
@@ -2291,23 +2300,29 @@ structure Inv (p : Prog) (s : CState) where
   called there, a snapshot of roots alone. -/
   bodyHolder : ∀ e x, (∃ b ∈ bodyBlocks p e,
       x ∈ instrsOf p b) → strongObject p x = true →
-    ∀ w T, Holder p R s (abstractStates p (s.blk, s.idx)) w T →
-      SilentExcept (abstractStates p (s.blk, s.idx)) T (.site x) →
+    ∀ w T, Holder p R s a w T →
+      SilentExcept a T (.site x) →
       ∀ o, w = .obj o → T (.obj (.site x)) →
       ValToken p R s.iv w (.obj (.site x)) →
       (∃ v, s.defs v ∧ operandOK p s.blk v ∧ w = s.env v ∧
-        T = (abstractStates p (s.blk, s.idx)).vals v ∧
+        T = a.vals v ∧
         ∃ b ∈ bodyBlocks p e, v ∈ instrsOf p b ∨ v ∈ phisOf p b) ∧
       ghost.instEpoch o = ghost.epoch e ∧
       ghost.allocEpoch x = ghost.epoch e ∧
       ghost.latest x = some o
   /-- A known holder's object has a provenance in the state. -/
   provNonempty : ∀ w T aobj,
-    Holder p R s (abstractStates p (s.blk, s.idx)) w T →
+    Holder p R s a w T →
     ∀ o, w = .obj o → T (.obj aobj) →
     ValToken p R s.iv w (.obj aobj) →
-    ∃ q, (abstractStates p (s.blk, s.idx)).prov aobj q
-
+    ∃ q, a.prov aobj q
+  /-- A holder the analysis can see holds tokens the state can
+  reach, but nil and the unknown token: what a havoc must join
+  `unknown` into, for the holder to stop being silent. -/
+  holderReach : ∀ w T, Holder p R s a w T →
+    (SilentCapable a T ∨ (∃ aobj, SilentExcept a T aobj) ∨
+      AddressOnly T) →
+    ∀ t, T t → ReachTok a t ∨ t = .unknown ∨ t = .nil
 
 /-! ## The flow components at the least fixpoint
 
@@ -3269,7 +3284,9 @@ def Inv.initial {p : Prog} {s : CState} (hwf : p.wf = true)
     { R := initialRel p s
       ghost := ⟨fun _ => False, fun _ => 0, fun _ => 0,
         fun _ => none, fun _ => 0⟩
+      a := abstractStates p (0, 0)
       alpha := ?_
+      alphaPoint := fun _ _ => by rw [hpt]
       pointValid := ?_
       aliasComplete := ?_
       unknownUnique := ?_
@@ -3286,9 +3303,9 @@ def Inv.initial {p : Prog} {s : CState} (hwf : p.wf = true)
       uniqueHolder := ?_
       uniqueAddrHolder := ?_
       bodyHolder := ?_
-      provNonempty := ?_ }
-  · rw [hblk, hidx]
-    refine ⟨?_, ?_, ?_, ?_, ?_⟩
+      provNonempty := ?_
+      holderReach := ?_ }
+  · refine ⟨?_, ?_, ?_, ?_, ?_⟩
     · intro v hv
       have hop : p.ops[v]? = some (.root false) := hdefs v hv
       obtain ⟨-, inst, henv⟩ := hroot v hop
@@ -3425,7 +3442,6 @@ def Inv.initial {p : Prog} {s : CState} (hwf : p.wf = true)
     obtain ⟨r, -, -, hEq⟩ := ho
     cases hEq
   · intro aobj _ w T w' T' hholder _ hsilent _ o o' hw _ hT _ _ _
-    rw [hblk, hidx] at hsilent
     cases hholder with
     | env hdefsv _ =>
       have hop := hdefs _ hdefsv
@@ -3436,7 +3452,6 @@ def Inv.initial {p : Prog} {s : CState} (hwf : p.wf = true)
       obtain ⟨r', -, -, hEq⟩ := hR
       have hunk := hinitial.2.1 _ Token.unknown
         ⟨by rw [hEq]; rfl, rfl⟩
-      rw [← hpt] at hunk
       have hsil := hsilent Token.unknown hunk
       rcases hsil with hEq' | hsil
       · cases hEq'
@@ -3483,7 +3498,6 @@ def Inv.initial {p : Prog} {s : CState} (hwf : p.wf = true)
         obtain ⟨r'', -, -, hEq'⟩ := hR'
         have hunk := hinitial.2.1 _ Token.unknown
           ⟨by rw [hEq']; rfl, rfl⟩
-        rw [← hpt] at hunk
         obtain ⟨c', hc'⟩ := haddr' Token.unknown hunk
         cases hc'
       | frame hf _ _ => rw [hframes] at hf; cases hf
@@ -3496,7 +3510,6 @@ def Inv.initial {p : Prog} {s : CState} (hwf : p.wf = true)
       obtain ⟨r', -, -, hEq⟩ := hR
       have hunk := hinitial.2.1 _ Token.unknown
         ⟨by rw [hEq]; rfl, rfl⟩
-      rw [← hpt] at hunk
       obtain ⟨c', hc'⟩ := haddr Token.unknown hunk
       cases hc'
     | frame hf _ _ => rw [hframes] at hf; cases hf
@@ -3506,7 +3519,6 @@ def Inv.initial {p : Prog} {s : CState} (hwf : p.wf = true)
       rw [hop] at hm
       cases hm
   · intro e x _ _ w T hholder hsilent o hw _ _
-    rw [hblk, hidx] at hsilent
     cases hholder with
     | env hdefsv _ =>
       have hop := hdefs _ hdefsv
@@ -3517,7 +3529,6 @@ def Inv.initial {p : Prog} {s : CState} (hwf : p.wf = true)
       obtain ⟨r', -, -, hEq⟩ := hR
       have hunk := hinitial.2.1 _ Token.unknown
         ⟨by rw [hEq]; rfl, rfl⟩
-      rw [← hpt] at hunk
       have hsil := hsilent Token.unknown hunk
       rcases hsil with hEq' | hsil
       · cases hEq'
@@ -3529,7 +3540,6 @@ def Inv.initial {p : Prog} {s : CState} (hwf : p.wf = true)
       rw [hop] at hm
       cases hm
   · intro w T aobj hholder o hw _ hval
-    rw [hblk, hidx]
     cases hholder with
     | env hdefsv _ =>
       have hop := hdefs _ hdefsv
@@ -3548,6 +3558,34 @@ def Inv.initial {p : Prog} {s : CState} (hwf : p.wf = true)
       rw [hop] at hm
       cases hm
 
+
+  · intro w T hholder hkind t ht
+    cases hholder with
+    | env hdefsv _ =>
+      have hop := hdefs _ hdefsv
+      obtain ⟨-, inst, henv⟩ := hroot _ hop
+      refine Or.inl (ReachTok.val ?_ ht)
+      apply hclosed.2.2.2.2
+      show derivedDefs p (abstractStates p (0, 0)) _
+      unfold derivedDefs
+      simp only [hop]
+    | cell hR _ _ hload =>
+      obtain ⟨r', -, -, hEq⟩ := hR
+      have hunk := hinitial.2.1 _ Token.unknown
+        ⟨by rw [hEq]; rfl, rfl⟩
+      rcases hkind with hsilent | ⟨aobj, hsilent⟩ | haddr
+      · cases hsilent Token.unknown hunk
+      · rcases hsilent Token.unknown hunk with hEq' | hsil
+        · cases hEq'
+        · cases hsil
+      · obtain ⟨c, hc⟩ := haddr Token.unknown hunk
+        cases hc
+    | frame hf _ _ => rw [hframes] at hf; cases hf
+    | defer hd _ _ => rw [hdefers] at hd; cases hd
+    | snap hdefsm hm _ _ _ =>
+      have hop := hdefs _ hdefsm
+      rw [hop] at hm
+      cases hm
 
 end Abstract
 
