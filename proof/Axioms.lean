@@ -35,6 +35,10 @@ import ZerologLintCtx
 #print axioms ZerologLintCtx.Abstract.Alpha2.mono_cells
 #print axioms ZerologLintCtx.Abstract.EvalAddr.place_of_place
 #print axioms ZerologLintCtx.Abstract.Holder.mono_state
+#print axioms ZerologLintCtx.Abstract.Inv.exceptionLatest_of_le
+#print axioms ZerologLintCtx.Abstract.Inv.holderFine_of_le
+#print axioms ZerologLintCtx.Abstract.Inv.holderReach_of_le
+#print axioms ZerologLintCtx.Abstract.Inv.provNonempty_of_le
 #print axioms ZerologLintCtx.Abstract.LoggedFineObj.update
 #print axioms ZerologLintCtx.Abstract.PathCorr.append_elem
 #print axioms ZerologLintCtx.Abstract.PathCorr.append_fld

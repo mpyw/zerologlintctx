@@ -2299,7 +2299,6 @@ structure Inv (p : Prog) (s : CState) where
         ghost.instEpoch o = ghost.epoch e ∧
         ghost.allocEpoch x = ghost.epoch e ∧
         ∃ v, s.defs v ∧ operandOK p s.blk v ∧ w = s.env v ∧
-          T = a.vals v ∧
           ∃ b ∈ bodyBlocks p e, v ∈ instrsOf p b ∨ v ∈ phisOf p b) ∨
     (∃ origin ty, except = .unknown origin ty)
   /-- A receiver whose chain origin is a site holds the latest
@@ -2313,15 +2312,18 @@ structure Inv (p : Prog) (s : CState) where
     ValToken p R s.iv w (.obj aobj) →
     ∃ q, a.prov aobj q
   /-- A holder silent but for one object logs fine, unless the
-  object it holds is that one, a strong update may replace its
+  object it holds is that one or an alias of it a flow join gave
+  the holder, a strong update may replace that object's
   provenance, and it is not silent yet: the holder a strong
   `Ctx` or `Discard` is about to make fine, and the only holder
   whose silence the analysis has not yet earned. -/
   holderFine : ∀ w T, Holder p R s a w T → ∀ except,
     SilentExcept a T except → ∀ o bobj, w = .obj o →
     T (.obj bobj) → ValToken p R s.iv w (.obj bobj) →
-    LoggedFineObj s o ∨ (bobj = except ∧ StrongAObj p except ∧
-      ¬ TokenSilent a (.obj except) ∧ T (.obj except) ∧ R o except)
+    LoggedFineObj s o ∨
+      ((bobj = except ∨ mayAlias p bobj except = true) ∧
+        StrongAObj p except ∧ ¬ TokenSilent a (.obj except) ∧
+        T (.obj except) ∧ R o except)
   /-- A holder the analysis can see holds tokens the state can
   reach, but nil and the unknown token: what a havoc must join
   `unknown` into, for the holder to stop being silent. -/
@@ -5423,6 +5425,159 @@ theorem enterBlock_le_abstractStates_of_pred {p : Prog} {q b : Nat}
       (AState.le_joinList_of_mem (List.mem_map.mpr ⟨q, hq, rfl⟩))
       (entry_le_flow p X b))
 
+
+
+
+/-! ## Holder transport to a larger abstract state
+
+A holder whose tokens only grow, in a state whose provenance only
+grows, keeps what the invariant says of it, where every object
+token it held had a provenance in the smaller state: a silent
+token there was silent before. This is the transport an entry, a
+closure entry and a return use, where the component state is below
+the point's; a sequential step, whose transfer may replace a
+provenance, discharges the provenance hypothesis from the
+receiver's token instead. The token a holder is judged by may have
+been gained by the join, an alias of the exception it held; the
+exception is then that alias, which a strong update on the
+exception still makes fine, the holder holding its latest
+instance. -/
+
+theorem Inv.holderFine_of_le {p : Prog} {s : CState} (h : Inv p s)
+    {a' : AState} (hle : h.a.le a')
+    (hprov : ∀ w T, Holder p h.R s h.a w T → ∀ except,
+      SilentExcept a' T except → ∀ o, T (.obj o) → ∃ q, h.a.prov o q)
+    {w : CVal} {T T' : AVal} (hholder : Holder p h.R s h.a w T)
+    (hsub : ∀ t, T t → T' t)
+    (htokexists : ∃ tok, T tok ∧ ValToken p h.R s.iv w tok)
+    {except : AObj} (hsil : SilentExcept a' T' except)
+    {o : Nat} {bobj : AObj} (hw : w = .obj o)
+    (htok : T' (.obj bobj))
+    (hval : ValToken p h.R s.iv w (.obj bobj)) :
+    LoggedFineObj s o ∨
+      ((bobj = except ∨ mayAlias p bobj except = true) ∧
+        StrongAObj p except ∧ ¬ TokenSilent a' (.obj except) ∧
+        T' (.obj except) ∧ h.R o except) := by
+  have hsil0 : SilentExcept h.a T except :=
+    SilentExcept.of_le hle hsub (hprov w T hholder except
+      (hsil.subset hsub)) hsil
+  obtain ⟨tok, htok0, hval0⟩ := htokexists
+  cases tok with
+  | obj bobj' =>
+    rcases h.holderFine w T hholder except hsil0 o bobj' hw htok0 hval0
+      with hfine | ⟨-, hstrong, hnotsil, htokexcept, hR⟩
+    · exact Or.inl hfine
+    · refine Or.inr ⟨?_, hstrong, ?_, hsub _ htokexcept, hR⟩
+      · rcases h.aliasComplete o bobj except (by rw [hw] at hval; exact hval) hR with rfl | halias
+        · exact Or.inl rfl
+        · exact Or.inr halias
+      · intro hsil'
+        exact hnotsil (tokenSilent_of_le
+          (fun q hq => hle.2.2.1 except q hq)
+          (hprov w T hholder except (hsil.subset hsub) except
+            htokexcept) hsil')
+  | nil =>
+    rw [hw] at hval0
+    cases hval0
+  | unknown =>
+    rcases hsil0 .unknown htok0 with hEq | hsil'
+    · cases hEq
+    · cases hsil'
+  | addr c =>
+    rcases hsil0 (.addr c) htok0 with hEq | hsil'
+    · cases hEq
+    · cases hsil'
+
+theorem Inv.exceptionLatest_of_le {p : Prog} {s : CState}
+    (h : Inv p s) {a' : AState} (hle : h.a.le a')
+    (hprov : ∀ w T, Holder p h.R s h.a w T → ∀ except,
+      SilentExcept a' T except → ∀ o, T (.obj o) → ∃ q, h.a.prov o q)
+    {w : CVal} {T T' : AVal} (hholder : Holder p h.R s h.a w T)
+    (hsub : ∀ t, T t → T' t)
+    (htokexists : ∃ tok, T tok ∧ ValToken p h.R s.iv w tok)
+    {except : AObj} (hsil : SilentExcept a' T' except)
+    (hnotsil : ¬ TokenSilent a' (.obj except))
+    (htok : T' (.obj except)) {o : Nat} (hw : w = .obj o)
+    (hval : ValToken p h.R s.iv w (.obj except))
+    (hstrong : StrongAObj p except) :
+    LoggedFineObj s o ∨
+    (∃ x, except = .site x ∧ h.ghost.latest x = some o ∧
+      ∀ e, (∃ b ∈ bodyBlocks p e, x ∈ instrsOf p b) →
+        h.ghost.instEpoch o = h.ghost.epoch e ∧
+        h.ghost.allocEpoch x = h.ghost.epoch e ∧
+        ∃ v, s.defs v ∧ operandOK p s.blk v ∧ w = s.env v ∧
+          ∃ b ∈ bodyBlocks p e, v ∈ instrsOf p b ∨ v ∈ phisOf p b) ∨
+    (∃ origin ty, except = .unknown origin ty) := by
+  have hsil0 : SilentExcept h.a T except :=
+    SilentExcept.of_le hle hsub (hprov w T hholder except
+      (hsil.subset hsub)) hsil
+  obtain ⟨tok, htok0, hval0⟩ := htokexists
+  cases tok with
+  | obj bobj' =>
+    rcases h.holderFine w T hholder except hsil0 o bobj' hw htok0 hval0
+      with hfine | ⟨-, -, -, htokexcept, hR⟩
+    · exact Or.inl hfine
+    · by_cases hsil_except : TokenSilent h.a (.obj except)
+      · refine Or.inl (h.alpha.2.2.1 w T hholder ?_ o except hw
+          htokexcept hval)
+        intro t ht
+        rcases hsil0 t ht with rfl | hsil_t
+        · exact hsil_except
+        · exact hsil_t
+      · exact h.exceptionLatest w T hholder except hsil0 hsil_except
+          htokexcept o hw hval hstrong
+  | nil =>
+    rw [hw] at hval0
+    cases hval0
+  | unknown =>
+    rcases hsil0 .unknown htok0 with hEq | hsil'
+    · cases hEq
+    · cases hsil'
+  | addr c =>
+    rcases hsil0 (.addr c) htok0 with hEq | hsil'
+    · cases hEq
+    · cases hsil'
+
+theorem Inv.provNonempty_of_le {p : Prog} {s : CState} (h : Inv p s)
+    {a' : AState} (hle : h.a.le a')
+    {w : CVal} {T : AVal} (hholder : Holder p h.R s h.a w T)
+    {o : Nat} {aobj : AObj} (hw : w = .obj o) (htok : T (.obj aobj))
+    (hval : ValToken p h.R s.iv w (.obj aobj)) :
+    ∃ q, a'.prov aobj q := by
+  obtain ⟨q, hq⟩ := h.provNonempty w T aobj hholder o hw htok hval
+  exact ⟨q, hle.2.2.1 aobj q hq⟩
+
+theorem Inv.holderReach_of_le {p : Prog} {s : CState} (h : Inv p s)
+    {a' : AState} (hle : h.a.le a')
+    (hprov : ∀ w T, Holder p h.R s h.a w T →
+      (SilentCapable a' T ∨ (∃ aobj, SilentExcept a' T aobj) ∨
+        AddressOnly T) →
+      ∀ o, T (.obj o) → ∃ q, h.a.prov o q)
+    {w : CVal} {T T' : AVal} (hholder : Holder p h.R s h.a w T)
+    (hsub : ∀ t, T t → T' t)
+    (hkind : SilentCapable a' T' ∨ (∃ aobj, SilentExcept a' T' aobj) ∨
+      AddressOnly T')
+    (hreach : ∀ t, T' t → (∀ u, T u → u ≠ t) →
+      ReachTok a' t ∨ t = .unknown ∨ t = .nil)
+    {t : Token} (ht : T' t) :
+    ReachTok a' t ∨ t = .unknown ∨ t = .nil := by
+  by_cases ht0 : T t
+  · have hkind0 : SilentCapable h.a T ∨
+        (∃ aobj, SilentExcept h.a T aobj) ∨ AddressOnly T := by
+      rcases hkind with hkind | ⟨aobj, hkind⟩ | hkind
+      · refine Or.inl (SilentCapable.of_le hle hsub ?_ hkind)
+        exact hprov w T hholder (Or.inl (hkind.subset hsub))
+      · refine Or.inr (Or.inl ⟨aobj, SilentExcept.of_le hle hsub ?_
+          hkind⟩)
+        exact hprov w T hholder
+          (Or.inr (Or.inl ⟨aobj, hkind.subset hsub⟩))
+      · exact Or.inr (Or.inr (hkind.subset hsub))
+    rcases h.holderReach w T hholder hkind0 t ht0 with hreach0 |
+      rfl | rfl
+    · exact Or.inl (ReachTok.mono hle hreach0)
+    · exact Or.inr (Or.inl rfl)
+    · exact Or.inr (Or.inr rfl)
+  · exact hreach t ht (fun u hu hEq => ht0 (hEq ▸ hu))
 
 
 end Abstract
