@@ -2608,6 +2608,23 @@ structure Inv (p : Prog) (s : CState) where
           HolderPlace p R s (s.env v)) ∨
       (∃ origin ty, except = .unknown origin ty) ∨
       a.prov except .unknown
+  /-- At such a return, a defined value still holds a token of
+  its value at the return point itself, is defined there, and
+  every object has a provenance there: the frame a body is
+  entered with from there returns to that point, and its values
+  are read there.  The join's token may be one a body exit gave
+  the value, which the return point does not hold. -/
+  valsCurrentToken :
+    ((instrsOf p s.blk)[s.idx]? = none ∧ p.succsOf s.blk = [] ∧
+      s.frames = [] ∧ s.defers ≠ [] ∧
+      a = (abstractStates p (s.blk, s.idx)).join
+        (exitsJoin p (abstractStates p)
+          ((closureEntries p).flatMap (bodyBlocks p)))) →
+    (∀ v, s.defs v →
+      (∃ t, ValToken p R s.iv (s.env v) t ∧
+        (abstractStates p (s.blk, s.idx)).vals v t) ∧
+      (abstractStates p (s.blk, s.idx)).defs v) ∧
+    ∀ o, ∃ q, (abstractStates p (s.blk, s.idx)).prov o q
   /-- A holder the analysis can see holds tokens the state can
   reach, but nil and the unknown token: what a havoc must join
   `unknown` into, for the holder to stop being silent. -/
@@ -3625,6 +3642,7 @@ def Inv.initial {p : Prog} {s : CState} (hwf : p.wf = true)
       holderFine := ?_
       holderFineCurrent := ?_
       exceptionLatestCurrent := ?_
+      valsCurrentToken := ?_
       holderReach := ?_
       rootHolderDefs := ?_ }
   · refine ⟨?_, ?_, ?_, ?_, ?_, ?_⟩
@@ -4027,6 +4045,9 @@ def Inv.initial {p : Prog} {s : CState} (hwf : p.wf = true)
       have hop := hdefs _ hdefsm
       rw [hop] at hm
       cases hm
+  · intro hjoin
+    rw [hdefers] at hjoin
+    exact absurd rfl hjoin.2.2.2.1
   · intro hjoin
     rw [hdefers] at hjoin
     exact absurd rfl hjoin.2.2.2.1
@@ -6284,6 +6305,17 @@ theorem Inv.transport {p : Prog} {s s' : CState} (h : Inv p s)
             HolderPlace p h.R s' (s'.env v)) ∨
         (∃ origin ty, except = .unknown origin ty) ∨
         a'.prov except .unknown)
+    (hvalsCurrentToken :
+      ((instrsOf p s'.blk)[s'.idx]? = none ∧ p.succsOf s'.blk = [] ∧
+        s'.frames = [] ∧ s'.defers ≠ [] ∧
+        a' = (abstractStates p (s'.blk, s'.idx)).join
+          (exitsJoin p (abstractStates p)
+            ((closureEntries p).flatMap (bodyBlocks p)))) →
+      (∀ v, s'.defs v →
+        (∃ t, ValToken p h.R s'.iv (s'.env v) t ∧
+          (abstractStates p (s'.blk, s'.idx)).vals v t) ∧
+        (abstractStates p (s'.blk, s'.idx)).defs v) ∧
+      ∀ o, ∃ q, (abstractStates p (s'.blk, s'.idx)).prov o q)
     (hexceptionGhost : ∀ w T' except o,
       Holder p h.R s' a' w T' → SilentExcept a' T' except →
       ¬ TokenSilent a' (.obj except) →
@@ -6368,6 +6400,7 @@ theorem Inv.transport {p : Prog} {s s' : CState} (h : Inv p s)
             holderFine := hholderFine
             holderFineCurrent := hholderFineCurrent
             exceptionLatestCurrent := hexceptionLatestCurrent
+            valsCurrentToken := hvalsCurrentToken
             holderReach := ?_
             rootHolderDefs := hrootHolderDefs }, rfl, rfl, rfl⟩
   · intro w T' hholder' hsil o aobj hw htok hval
@@ -10776,7 +10809,7 @@ theorem Inv.step_enter {p : Prog} (hwf : p.wf = true)
   refine h.transport (s' := s') (ghost' := h.ghost)
     (a' := abstractStates p (b, 0)) ?_ ?_ ?_ ?_ ?_ ?_ ?_ ?_ ?_ ?_
     ?_ ?_ ?_ ?_ ?_ ?_ ?_ ?_ ?_ ?_ ?_ ?_ ?_ ?_ ?_ ?_ ?_ ?_ ?_ ?_ ?_ ?_
-    ?_ ?_ ?_ ?_
+    ?_ ?_ ?_ ?_ ?_
   · intro o q hq
     apply henter_le.2.2.1
     unfold enterBlock
@@ -10968,6 +11001,12 @@ theorem Inv.step_enter {p : Prog} (hwf : p.wf = true)
       exact ⟨hinst, halloc, hholder'.place⟩
     · exact Or.inr (Or.inr (Or.inl hunk))
     · exact Or.inr (Or.inr (Or.inr hprov_unknown))
+  · intro _
+    have hblk' : s'.blk = b := by rw [← hs']
+    have hidx' : s'.idx = 0 := by rw [← hs']
+    rw [hblk', hidx']
+    exact ⟨fun v hv => ⟨halphaVals' v hv, halphaDefs' v hv⟩,
+      hprovAll'⟩
   · intro w T' except o hholder hsil hnotsil hw hval hstrong
     intro hexc
     obtain ⟨x, rfl, hlatest, hepoch⟩ := hexc
@@ -11442,7 +11481,7 @@ theorem Inv.transport_sequential {p : Prog} (hwf : p.wf = true)
     hle hheap hiv' ?_ ?_ ?_ ?_ hrootRel ?_ ?_ ?_ hsnap ?_ ?_
     hframePersist' ?_ ?_ ?_ ?_ hallocExec hlatestRel hchainLatest
     hprovAll ?_ ?_ hrootHolderDefs' horigin halphaVals' halphaDefs'
-    halphaAddress halphaRoot halphaCells ?_ ?_ ?_ hexceptionGhost
+    halphaAddress halphaRoot halphaCells ?_ ?_ ?_ ?_ hexceptionGhost
   · left
     rw [hblk', hidx']
   · left
@@ -11588,6 +11627,11 @@ theorem Inv.transport_sequential {p : Prog} (hwf : p.wf = true)
       · exact Or.inr (Or.inr (Or.inl hunk))
       · exact Or.inr (Or.inr (Or.inr hprov_unknown))
     · exact hdirect.2 except hsil hnotsil o henv hval hstrong
+
+  · intro _
+    rw [hblk', hidx']
+    exact ⟨fun v hv => ⟨halphaVals' v hv, halphaDefs' v hv⟩,
+      hprovAll⟩
 
 
 /-- The address reading of a sequential step whose cells only grow,
@@ -14690,6 +14734,17 @@ theorem Inv.transport_R {p : Prog} {s s' : CState} (h : Inv p s)
             HolderPlace p R' s' (s'.env v)) ∨
         (∃ origin ty, except = .unknown origin ty) ∨
         a'.prov except .unknown)
+    (hvalsCurrentToken :
+      ((instrsOf p s'.blk)[s'.idx]? = none ∧ p.succsOf s'.blk = [] ∧
+        s'.frames = [] ∧ s'.defers ≠ [] ∧
+        a' = (abstractStates p (s'.blk, s'.idx)).join
+          (exitsJoin p (abstractStates p)
+            ((closureEntries p).flatMap (bodyBlocks p)))) →
+      (∀ v, s'.defs v →
+        (∃ t, ValToken p R' s'.iv (s'.env v) t ∧
+          (abstractStates p (s'.blk, s'.idx)).vals v t) ∧
+        (abstractStates p (s'.blk, s'.idx)).defs v) ∧
+      ∀ o, ∃ q, (abstractStates p (s'.blk, s'.idx)).prov o q)
     (hexceptionGhost : ∀ w T' except o,
       Holder p R' s' a' w T' → SilentExcept a' T' except →
       ¬ TokenSilent a' (.obj except) →
@@ -14771,6 +14826,7 @@ theorem Inv.transport_R {p : Prog} {s s' : CState} (h : Inv p s)
             holderFine := hholderFine
             holderFineCurrent := hholderFineCurrent
             exceptionLatestCurrent := hexceptionLatestCurrent
+            valsCurrentToken := hvalsCurrentToken
             holderReach := ?_
             rootHolderDefs := hrootHolderDefs }, rfl, rfl, rfl⟩
   · intro w T' hholder' hsil o aobj hw htok hval
@@ -15312,7 +15368,7 @@ theorem Inv.transport_sequential_R {p : Prog} (hwf : p.wf = true)
     ?_ ?_ ?_ ?_ hrootRel ?_ ?_ ?_ hsnap ?_ ?_
     hframePersist' ?_ ?_ ?_ ?_ hallocExec hlatestRel hchainLatest
     hprovAll ?_ ?_ hrootHolderDefs' horigin halphaVals' halphaDefs'
-    halphaAddress halphaRoot halphaCells ?_ ?_ ?_ hexceptionGhost
+    halphaAddress halphaRoot halphaCells ?_ ?_ ?_ ?_ hexceptionGhost
   · left
     rw [hblk', hidx']
   · left
@@ -15459,6 +15515,11 @@ theorem Inv.transport_sequential_R {p : Prog} (hwf : p.wf = true)
     · exact hexception_old _ T _ except o hholder' hholder hsub
         htokexists hsil hnotsil henv hval hstrong
     · exact hdirect.2 except hsil hnotsil o henv hval hstrong
+
+  · intro _
+    rw [hblk', hidx']
+    exact ⟨fun v hv => ⟨halphaVals' v hv, halphaDefs' v hv⟩,
+      hprovAll⟩
 
 /-- Making a variable preserves the invariant: the fresh instance is
 related to the variable's site alone, its cells read nil, and no old
