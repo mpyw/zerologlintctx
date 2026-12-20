@@ -16365,4 +16365,510 @@ theorem Inv.reachTok_of_CReachVal {p : Prog} (hwf : p.wf = true)
       exact ⟨hR, PathCorr.nil⟩
 
 
+/-- An unseen call preserves the invariant: it havocs what it can
+reach, and what it changed was reachable, so the provenance of every
+object a changed heap may alias and the cell of every instance a
+changed cell belongs to join `unknown`. The value it returns holds
+the unknown token, and no holder of it is silent. -/
+theorem Inv.step_unknown {p : Prog} (hwf : p.wf = true)
+    (hshape : Shape p) {s : CState} (h : Inv p s)
+    {x : Nat} {v : CVal}
+    {heap' : Nat → Option CProv} {cells' : CCell → Option CVal}
+    (hx : (instrsOf p s.blk)[s.idx]? = some x)
+    (hop : p.ops[x]? = some .unknown)
+    (hheap' : ∀ o, heap' o ≠ s.heap o → CReachVal p s (.obj o))
+    (hcells' : ∀ c, cells' c ≠ s.cells c →
+      ∃ path₀, CReachVal p s (.addr c.1 path₀)) :
+    ∃ h' : Inv p { s with
+        idx := s.idx + 1,
+        env := fun y => if y = x then v else s.env y,
+        defs := fun y => s.defs y ∨ y = x,
+        heap := heap', cells := cells' },
+      h'.R = h.R ∧ h'.ghost = h.ghost.seqExec (s.blk, s.idx) ∧
+      h'.a = abstractStates p (s.blk, s.idx + 1) := by
+  have ha_eq : h.a = abstractStates p (s.blk, s.idx) := by
+    rcases h.alphaPoint with heq | ⟨hnone, -, -, -, -⟩
+    · exact heq
+    · rw [hx] at hnone
+      cases hnone
+  have htransfer : transfer p (abstractStates p (s.blk, s.idx)) x =
+      ((havoc p (abstractStates p (s.blk, s.idx))).setVal x
+        (fun t => t = .unknown)).setCtx x (fun k => k = .other) := by
+    unfold transfer
+    rw [hop]
+  have hle : ∀ o q, h.a.prov o q →
+      (abstractStates p (s.blk, s.idx + 1)).prov o q := by
+    refine prov_le_next_of_transfer hx ?_ ha_eq ?_
+    · intro ei r fresh hcall
+      rw [hop] at hcall
+      cases hcall
+    · intro o q hq
+      rw [htransfer, ← ha_eq]
+      unfold AState.setCtx AState.setVal havoc
+      exact Or.inl hq
+  have hprov : ∀ w T, Holder p h.R s h.a w T → ∀ except,
+      SilentExcept (abstractStates p (s.blk, s.idx + 1)) T except →
+      ∀ o, T (.obj o) → ∃ q, h.a.prov o q :=
+    fun w T hholder except hsil o htok =>
+      h.provTokens w T hholder _ (Or.inr (Or.inl ⟨except, hsil⟩)) o htok
+  have hprov_unknown : ∀ o, CReachVal p s (.obj o) →
+      ∀ bobj, h.R o bobj →
+      (abstractStates p (s.blk, s.idx + 1)).prov bobj .unknown := by
+    intro o hreach bobj hR
+    apply (sequential_le_abstractStates hx (fun ei r fresh hcall => by
+      rw [hop] at hcall
+      cases hcall)).2.2.1
+    rw [htransfer, ← ha_eq]
+    unfold AState.setCtx AState.setVal havoc
+    refine Or.inr ⟨?_, rfl⟩
+    rcases h.reachTok_of_CReachVal hwf hreach with
+      hunknown | ⟨T, -, hreachT, t, ht, hval⟩
+    · exact Or.inr hunknown
+    cases t with
+    | unknown => exact Or.inr (hreachT _ ht)
+    | obj o' =>
+      refine Or.inl ⟨o', hreachT _ ht, ?_⟩
+      rcases h.aliasComplete o o' bobj hval hR with rfl | halias
+      · exact Or.inl rfl
+      · exact Or.inr halias
+    | nil => cases hval
+    | addr c => cases hval
+  have hcell_unknown : ∀ inst path₀, CReachVal p s (.addr inst path₀) →
+      ∀ q, h.R inst q.obj →
+      (abstractStates p (s.blk, s.idx + 1)).cells q .unknown := by
+    intro inst path₀ hreach q hR
+    apply sequential_cells_le_abstractStates hx
+    rw [htransfer, ← ha_eq]
+    unfold AState.setCtx AState.setVal havoc
+    refine Or.inr ⟨?_, rfl⟩
+    rcases h.reachTok_of_CReachVal hwf hreach with
+      hunknown | ⟨T, -, hreachT, t, ht, hval⟩
+    · exact Or.inr hunknown
+    cases t with
+    | unknown => exact Or.inr (hreachT _ ht)
+    | addr c =>
+      refine Or.inl ⟨c, hreachT _ ht, ?_⟩
+      rcases h.aliasComplete inst c.obj q.obj hval.1 hR with
+        heq | halias
+      · exact Or.inl heq.symm
+      · exact Or.inr halias
+    | nil => cases hval
+    | obj a => cases hval
+  have hvals_old : ∀ y, y ≠ x → ∀ t, h.a.vals y t →
+      (abstractStates p (s.blk, s.idx + 1)).vals y t := by
+    intro y hy t ht
+    apply sequential_vals_le_abstractStates hx
+    rw [htransfer, ← ha_eq]
+    unfold AState.setCtx AState.setVal
+    simp only [hy, if_false]
+    exact ht
+  have hcells_old : ∀ q t, h.a.cells q t →
+      (abstractStates p (s.blk, s.idx + 1)).cells q t := by
+    intro q t ht
+    apply sequential_cells_le_abstractStates hx
+    rw [htransfer, ← ha_eq]
+    unfold AState.setCtx AState.setVal havoc
+    exact Or.inl ht
+  have hval_unknown : ∀ w, ValToken p h.R s.iv w .unknown := by
+    intro w
+    cases w <;> exact True.intro
+  have hvals_x_unknown :
+      (abstractStates p (s.blk, s.idx + 1)).vals x .unknown := by
+    apply sequential_vals_le_abstractStates hx
+    rw [htransfer]
+    unfold AState.setCtx AState.setVal
+    simp only [if_pos rfl, if_true]
+  refine h.transport_sequential_R (R' := h.R)
+    (ghost' := h.ghost.seqExec (s.blk, s.idx))
+    (s' := { s with
+        idx := s.idx + 1,
+        env := fun y => if y = x then v else s.env y,
+        defs := fun y => s.defs y ∨ y = x,
+        heap := heap', cells := cells' })
+    hwf hshape ?_ h.aliasComplete
+    h.unknownUnique h.unknownOrigin h.siteOrigin
+    h.strongStoreUnique hx rfl rfl rfl rfl ?_ ?_ ?_ ?_ ?_ ?_ ?_ ?_
+    ?_ ?_ ?_ ?_ ?_ ?_ ?_ ?_ ?_ ?_ ?_ ?_ ?_ ?_ ?_
+  · intro w t _ ht
+    exact ht
+  · exact h.deferShape
+  · intro d hd
+    exact Or.inl hd
+  · intro y hy
+    exact Or.inl hy
+  · intro y hy
+    rcases hy with hy | rfl
+    · exact Or.inl hy
+    · exact Or.inr (Or.inl rfl)
+  · intro y hyx _
+    simp only [hyx, if_false]
+  · exact hle
+  · intro w T T' except o bobj hholder' hholder hsub htokexists hsil
+      hw htok hval
+    by_cases hheap_eq : heap' o = s.heap o
+    · rcases h.holderFine_of_le hle hprov hholder hsub htokexists
+          hsil hw htok hval with hfine | hexc
+      · refine Or.inl ?_
+        unfold LoggedFineObj at hfine ⊢
+        dsimp only []
+        rw [hheap_eq]
+        exact hfine
+      · exact Or.inr hexc
+    · have hprov_unk := hprov_unknown o (hheap' o hheap_eq) bobj
+        (by rw [hw] at hval; exact hval)
+      have hnotsil : ¬ TokenSilent
+          (abstractStates p (s.blk, s.idx + 1)) (.obj bobj) := by
+        intro hsil'
+        unfold TokenSilent at hsil'
+        rcases hsil' with ⟨-, -, -, -, hnot⟩ |
+          ⟨-, -, -, -, -, -, hnot⟩
+        · exact hnot hprov_unk
+        · exact hnot hprov_unk
+      rcases hsil (.obj bobj) htok with heq | hsil'
+      · cases heq
+        refine Or.inr ⟨Or.inl rfl, hnotsil, htok,
+          by rw [hw] at hval; exact hval⟩
+      · exact absurd hsil' hnotsil
+  · intro w T T' except o hholder' hholder hsub htokexists hsil
+      hnotsil htok hw hval hstrong
+    by_cases hheap_eq : heap' o = s.heap o
+    · rcases h.exceptionLatest_of_le hle hprov hholder hsub
+          htokexists hsil hnotsil htok hw hval hstrong with
+        hfine | hsite | hunk | hprov_unk
+      · refine Or.inl ?_
+        unfold LoggedFineObj at hfine ⊢
+        dsimp only []
+        rw [hheap_eq]
+        exact hfine
+      · obtain ⟨y, rfl, hlatest, hepoch⟩ := hsite
+        refine Or.inr (Or.inl ⟨y, rfl, hlatest, fun e he => ?_⟩)
+        obtain ⟨hinst, halloc, -⟩ := hepoch e he
+        exact ⟨hinst, halloc, hholder'.place⟩
+      · exact Or.inr (Or.inr (Or.inl hunk))
+      · exact Or.inr (Or.inr (Or.inr hprov_unk))
+    · exact Or.inr (Or.inr (Or.inr
+        (hprov_unknown o (hheap' o hheap_eq) except
+          (by rw [hw] at hval; exact hval))))
+  · refine provAll_next_of_transfer hx ?_ ha_eq h.provAll
+    intro ei r fresh hcall
+    rw [hop] at hcall
+    cases hcall
+  · intro m e hm hdefs
+    have hmx : m ≠ x := by
+      intro hcon
+      subst hcon
+      rw [hop] at hm
+      cases hm
+    rcases hdefs with hdefs | rfl
+    · obtain ⟨env, defs, henv, hshape'⟩ := h.snapShape m e hm hdefs
+      refine ⟨env, defs, ?_, fun y hy => ?_⟩
+      · simp only [hmx, if_false]
+        exact henv
+      · obtain ⟨hcap, -, known, inst, hr, henv_y, hR⟩ := hshape' y hy
+        exact ⟨hcap, Or.inl (hshape' y hy).2.1,
+          known, inst, hr, henv_y, hR⟩
+    · exact absurd rfl hmx
+  · intro _
+    constructor <;> intro b k hcon <;> rw [hop] at hcon <;> cases hcon
+  · intro r known inst hr hdefs henv
+    have hrx : r ≠ x := by
+      intro hcon
+      subst hcon
+      rw [hop] at hr
+      cases hr
+    rcases hdefs with hdefs | rfl
+    · simp only [hrx, if_false] at henv
+      exact h.rootRel r known inst hr hdefs henv
+    · exact absurd rfl hrx
+  · intro y hy _
+    rcases hy with rfl | ⟨param, arg, hlit, -⟩
+    · refine ⟨.unknown, ?_, hvals_x_unknown⟩
+      dsimp only []
+      simp only [if_true]
+      exact hval_unknown v
+    · rw [hop] at hlit
+      cases hlit
+  · intro y hy
+    rcases hy with rfl | ⟨param, arg, hlit, -⟩
+    · apply sequential_defs_le_abstractStates hx
+      rw [htransfer]
+      unfold AState.setCtx AState.setVal
+      simp only [if_pos rfl, if_true]
+      exact Or.inr True.intro
+    · rw [hop] at hlit
+      cases hlit
+  · intro w T hholder hcase
+    rcases hcase with ⟨y, hy, -, hw, hT⟩ |
+      ⟨m, e, env, defs, y, known, rfl, -, hm, -, -, -, -, -⟩ |
+      ⟨cc, inst₀, path₀, hT, hRcc, hpath, hcell, hload⟩
+    · rcases hy with rfl | ⟨param, arg, hlit, -⟩
+      · refine Or.inr ⟨?_, ?_⟩
+        · intro except hsil o bobj hw' htok hval
+          subst hT
+          rcases hsil .unknown hvals_x_unknown with hcon | hsil'
+          · cases hcon
+          · cases hsil'
+        · intro except hsil hnotsil htok o hw' hval hstrong
+          subst hT
+          rcases hsil .unknown hvals_x_unknown with hcon | hsil'
+          · cases hcon
+          · cases hsil'
+      · rw [hop] at hlit
+        cases hlit
+    · rw [hop] at hm
+      cases hm
+    · have hload_old : LoadableCell p h.R s inst₀ cc := by
+        obtain ⟨r, known, hr, hdefs, henv, hRr, hobj⟩ := hload
+        have hrx : r ≠ x := by
+          intro hcon
+          subst hcon
+          rw [hop] at hr
+          cases hr
+        rcases hdefs with hdefs | rfl
+        · refine ⟨r, known, hr, hdefs, ?_, hRr, hobj⟩
+          simp only [hrx, if_false] at henv
+          exact henv
+        · exact absurd rfl hrx
+      by_cases hcell_eq : cells' (inst₀, path₀) = s.cells (inst₀, path₀)
+      · refine Or.inl ⟨h.a.cells cc,
+          Holder.cell hRcc hpath (by rw [← hcell_eq]; exact hcell)
+            hload_old, fun t ht => by
+            rw [hT]; exact hcells_old cc t ht, ?_⟩
+        exact h.holder_token_exists
+          (Holder.cell hRcc hpath (by rw [← hcell_eq]; exact hcell)
+            hload_old)
+      · obtain ⟨path₁, hreach⟩ := hcells' (inst₀, path₀) hcell_eq
+        refine Or.inr ⟨?_, ?_⟩
+        · intro except hsil o bobj hw' htok hval
+          have hunk : T .unknown := by
+            rw [hT]
+            exact hcell_unknown inst₀ path₁ hreach cc hRcc
+          rcases hsil .unknown hunk with hcon | hsil'
+          · cases hcon
+          · cases hsil'
+        · intro except hsil hnotsil htok o hw' hval hstrong
+          have hunk : T .unknown := by
+            rw [hT]
+            exact hcell_unknown inst₀ path₁ hreach cc hRcc
+          rcases hsil .unknown hunk with hcon | hsil'
+          · cases hcon
+          · cases hsil'
+  · intro w T hholder haddrOnly inst path hw
+    have horigin : ∃ T₀, Holder p h.R s h.a w T₀ ∧
+        ∀ t, T₀ t → T t := by
+      cases hholder with
+      | env hdefs hok =>
+        rename_i y
+        have hyx : y ≠ x := by
+          intro hcon
+          subst hcon
+          obtain ⟨cc, hcc⟩ := haddrOnly .unknown hvals_x_unknown
+          cases hcc
+        rcases hdefs with hdefs | rfl
+        · refine ⟨h.a.vals y, ?_, fun t ht => hvals_old y hyx t ht⟩
+          simp only [hyx, if_false]
+          exact Holder.env hdefs hok
+        · exact absurd rfl hyx
+      | cell hRcc hpath hcell hload =>
+        rename_i cc inst₀ path₀
+        have hload_old : LoadableCell p h.R s inst₀ cc := by
+          obtain ⟨r, known, hr, hdefs, henv, hRr, hobj⟩ := hload
+          have hrx : r ≠ x := by
+            intro hcon
+            subst hcon
+            rw [hop] at hr
+            cases hr
+          rcases hdefs with hdefs | rfl
+          · refine ⟨r, known, hr, hdefs, ?_, hRr, hobj⟩
+            simp only [hrx, if_false] at henv
+            exact henv
+          · exact absurd rfl hrx
+        by_cases hcell_eq : cells' (inst₀, path₀) =
+            s.cells (inst₀, path₀)
+        · exact ⟨h.a.cells cc,
+            Holder.cell hRcc hpath (by rw [← hcell_eq]; exact hcell)
+              hload_old, fun t ht => hcells_old cc t ht⟩
+        · obtain ⟨path₁, hreach⟩ := hcells' (inst₀, path₀) hcell_eq
+          obtain ⟨cc', hcc'⟩ := haddrOnly .unknown
+            (hcell_unknown inst₀ path₁ hreach cc hRcc)
+          cases hcc'
+      | frame hf hdefs hok =>
+        rename_i f y
+        exact ⟨_, Holder.frame hf hdefs hok, fun t ht => ht⟩
+      | defer hd hdefs hr =>
+        rename_i d y known
+        exact ⟨_, Holder.defer hd hdefs hr, fun t ht => ht⟩
+      | snap hdefs hm henv hdefs' hr =>
+        rename_i m e y env defs known
+        have hmx : m ≠ x := by
+          intro hcon
+          subst hcon
+          rw [hop] at hm
+          cases hm
+        rcases hdefs with hdefs | rfl
+        · have henv_old : s.env m = .closure e env defs := by
+            simp only [hmx, if_false] at henv
+            exact henv
+          exact ⟨_, Holder.snap hdefs hm henv_old hdefs' hr,
+            fun t ht => ht⟩
+        · exact absurd rfl hmx
+    obtain ⟨T₀, hholder₀, hsub⟩ := horigin
+    have haddr₀ : AddressOnly T₀ :=
+      fun t ht => haddrOnly t (hsub t ht)
+    obtain ⟨o, path', htok, hval, hread⟩ :=
+      h.alpha.2.2.2.1 w T₀ hholder₀ haddr₀ inst path hw
+    refine ⟨o, path', hsub _ htok, hval, ?_, ?_⟩
+    · intro w' hcell'
+      by_cases hcell_eq : cells' (inst, path) = s.cells (inst, path)
+      · obtain ⟨t, ht, ha⟩ := hread.1 w'
+          (by rw [← hcell_eq]; exact hcell')
+        exact ⟨t, ht, hcells_old _ t ha⟩
+      · obtain ⟨path₁, hreach⟩ := hcells' (inst, path) hcell_eq
+        refine ⟨.unknown, hval_unknown _, hcell_unknown inst path₁ hreach
+          ⟨o, path'⟩ ?_⟩
+        rw [hw] at hval
+        exact hval.1
+    · intro hcell'
+      by_cases hcell_eq : cells' (inst, path) = s.cells (inst, path)
+      · rcases hread.2 (by rw [← hcell_eq]; exact hcell') with ha | ha
+        · exact Or.inl (hcells_old _ _ ha)
+        · exact Or.inr (hcells_old _ _ ha)
+      · obtain ⟨path₁, hreach⟩ := hcells' (inst, path) hcell_eq
+        refine Or.inr (hcell_unknown inst path₁ hreach ⟨o, path'⟩ ?_)
+        rw [hw] at hval
+        exact hval.1
+  · intro r known inst hr hdefs henv hRr path path' hpath
+    have hrx : r ≠ x := by
+      intro hcon
+      subst hcon
+      rw [hop] at hr
+      cases hr
+    rcases hdefs with hdefs | rfl
+    · simp only [hrx, if_false] at henv
+      have hread := h.alpha.2.2.2.2.1 r known inst hr hdefs henv hRr
+        path path' hpath
+      constructor
+      · intro w' hcell'
+        by_cases hcell_eq : cells' (inst, path) = s.cells (inst, path)
+        · obtain ⟨t, ht, ha⟩ := hread.1 w'
+            (by rw [← hcell_eq]; exact hcell')
+          exact ⟨t, ht, hcells_old _ t ha⟩
+        · obtain ⟨path₁, hreach⟩ := hcells' (inst, path) hcell_eq
+          exact ⟨.unknown, hval_unknown _,
+            hcell_unknown inst path₁ hreach _ hRr⟩
+      · intro hcell'
+        by_cases hcell_eq : cells' (inst, path) = s.cells (inst, path)
+        · rcases hread.2 (by rw [← hcell_eq]; exact hcell') with
+            ha | ha
+          · exact Or.inl (hcells_old _ _ ha)
+          · exact Or.inr (hcells_old _ _ ha)
+        · obtain ⟨path₁, hreach⟩ := hcells' (inst, path) hcell_eq
+          exact Or.inr (hcell_unknown inst path₁ hreach _ hRr)
+    · exact absurd rfl hrx
+  · intro inst path o path' hR hpath w T path₀ hholder hw
+    have hread_new : ∀ w', cells' (inst, path) = some w' →
+        ∃ t, ValToken p h.R s.iv w' t ∧
+          ((abstractStates p (s.blk, s.idx + 1)).cells ⟨o, path'⟩ t ∨
+            t = .unknown) := by
+      intro w' hcell'
+      by_cases hcell_eq : cells' (inst, path) = s.cells (inst, path)
+      · exact ⟨.unknown, hval_unknown _, Or.inr rfl⟩
+      · obtain ⟨path₁, hreach⟩ := hcells' (inst, path) hcell_eq
+        exact ⟨.unknown, hval_unknown _,
+          Or.inl (hcell_unknown inst path₁ hreach ⟨o, path'⟩ hR)⟩
+    have horigin : (∃ T₀, Holder2 p h.R s h.a w T₀ ∧
+        ∀ t, T₀ t → T t) ∨ T .unknown := by
+      cases hholder with
+      | env hdefs hok =>
+        rename_i y
+        by_cases hyx : y = x
+        · subst hyx
+          exact Or.inr hvals_x_unknown
+        · rcases hdefs with hdefs | rfl
+          · refine Or.inl ⟨h.a.vals y, ?_,
+              fun t ht => hvals_old y hyx t ht⟩
+            simp only [hyx, if_false]
+            exact Holder2.env hdefs hok
+          · exact absurd rfl hyx
+      | cell hRcc hpathcc hcell =>
+        rename_i cc inst₀ path₁
+        by_cases hcell_eq : cells' (inst₀, path₁) =
+            s.cells (inst₀, path₁)
+        · exact Or.inl ⟨h.a.cells cc,
+            Holder2.cell hRcc hpathcc
+              (by rw [← hcell_eq]; exact hcell),
+            fun t ht => hcells_old cc t ht⟩
+        · obtain ⟨path₂, hreach⟩ := hcells' (inst₀, path₁) hcell_eq
+          exact Or.inr (hcell_unknown inst₀ path₂ hreach cc hRcc)
+      | frame hf hdefs hok =>
+        rename_i f y
+        exact Or.inl ⟨_, Holder2.frame hf hdefs hok, fun t ht => ht⟩
+      | defer hd hdefs hr =>
+        rename_i d y known
+        exact Or.inl ⟨_, Holder2.defer hd hdefs hr, fun t ht => ht⟩
+      | snap hdefs hm henv hdefs' hr =>
+        rename_i m e y env defs known
+        have hmx : m ≠ x := by
+          intro hcon
+          subst hcon
+          rw [hop] at hm
+          cases hm
+        rcases hdefs with hdefs | rfl
+        · have henv_old : s.env m = .closure e env defs := by
+            simp only [hmx, if_false] at henv
+            exact henv
+          exact Or.inl ⟨_, Holder2.snap hdefs hm henv_old hdefs' hr,
+            fun t ht => ht⟩
+        · exact absurd rfl hmx
+    rcases horigin with ⟨T₀, hholder₀, hsub⟩ | hunknown
+    · rcases h.alpha.2.2.2.2.2 inst path o path' hR hpath w T₀ path₀
+          hholder₀ hw with
+        ⟨o', path'', htok, hR₀, hsome, hnone⟩ |
+        ⟨hunknown₀, -, -⟩
+      · refine Or.inl ⟨o', path'', hsub _ htok, hR₀, ?_, ?_⟩
+        · intro w' hcell'
+          by_cases hcell_eq : cells' (inst, path) = s.cells (inst, path)
+          · obtain ⟨t, ht, ha⟩ := hsome w'
+              (by rw [← hcell_eq]; exact hcell')
+            exact ⟨t, ht, hcells_old _ t ha⟩
+          · obtain ⟨path₁, hreach⟩ := hcells' (inst, path) hcell_eq
+            exact ⟨.unknown, hval_unknown _,
+              hcell_unknown inst path₁ hreach ⟨o, path'⟩ hR⟩
+        · intro hcell'
+          by_cases hcell_eq : cells' (inst, path) = s.cells (inst, path)
+          · rcases hnone (by rw [← hcell_eq]; exact hcell') with
+              ha | ha
+            · exact Or.inl (hcells_old _ _ ha)
+            · exact Or.inr (hcells_old _ _ ha)
+          · obtain ⟨path₁, hreach⟩ := hcells' (inst, path) hcell_eq
+            exact Or.inr (hcell_unknown inst path₁ hreach ⟨o, path'⟩ hR)
+      · exact Or.inr ⟨hsub _ hunknown₀, hread_new,
+          fun _ => Or.inr (Or.inr True.intro)⟩
+    · exact Or.inr ⟨hunknown, hread_new,
+        fun _ => Or.inr (Or.inr True.intro)⟩
+  · exact h.execBefore_seqExec rfl rfl rfl
+  · intro y inst hR
+    obtain ⟨pt, hpt, hy⟩ := h.allocExec y inst hR
+    exact ⟨pt, Or.inl hpt, hy⟩
+  · intro y inst hlatest
+    exact h.latestRel y inst hlatest
+  · intro r y hchain hstrong hdefs o henv
+    obtain ⟨ei, recv, fresh, hcall⟩ := chainOrigin_call hchain
+    have hrx : r ≠ x := by
+      intro hcon
+      subst hcon
+      rw [hop] at hcall
+      cases hcall
+    rcases hdefs with hdefs | rfl
+    · apply h.chainLatest r y hchain hstrong hdefs o
+      simp only [hrx, if_false] at henv
+      exact henv
+    · exact absurd rfl hrx
+  · intro w T' except o hholder _ _ _ _ _ _ hexc
+    obtain ⟨y, rfl, hlatest, hepoch⟩ := hexc
+    refine Or.inr ⟨y, rfl, hlatest, fun e he => ?_⟩
+    obtain ⟨hinst, halloc, -⟩ := hepoch e he
+    exact ⟨hinst, halloc, hholder.place⟩
+
+
 end Abstract
