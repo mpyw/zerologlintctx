@@ -2060,6 +2060,19 @@ def SilentExcept (a : AState) (T : AVal) (aobj : AObj) : Prop :=
 def AddressOnly (T : AVal) : Prop :=
   ∀ t, T t → ∃ c, t = .addr c
 
+/-- A holder's token is one a havoc must spoil: the state can
+reach it, so its provenance or its cell joins `unknown`, or the
+holder is a cell a reachable address may write, so the cell
+itself joins the unknown token and the holder stops being
+silent. The second is the cell holder whose path no address id
+names: a field of a variable, reached through the variable's own
+address, which covers the field's cell. -/
+def HolderReachTok (p : Prog) (a : AState) (T : AVal) (t : Token) :
+    Prop :=
+  ReachTok a t ∨ t = .unknown ∨ t = .nil ∨
+    ∃ c, (∀ u, T u → a.cells c u) ∧ ∃ c', ReachTok a (.addr c') ∧
+      cellCover p c' c ≠ .none
+
 /-- The object `o` logs fine in the run: disabled, or carrying a
 source. -/
 def LoggedFineObj (s : CState) (o : Nat) : Prop :=
@@ -2256,7 +2269,7 @@ structure Inv (p : Prog) (s : CState) where
   its body captures, each holding its instance's address. -/
   snapShape : ∀ m e, p.ops[m]? = some (Op.mkClosure e) → s.defs m →
     ∃ env defs, s.env m = .closure e env defs ∧
-      ∀ v, defs v → capturedBy p e v = true ∧
+      ∀ v, defs v → capturedBy p e v = true ∧ s.defs v ∧
         ∃ known inst, p.ops[v]? = some (.root known) ∧
           env v = .addr inst [] ∧ R inst (rootObj v known)
   /-- A deferred body is a snapshot a `mkClosure` made, of the
@@ -2281,7 +2294,7 @@ structure Inv (p : Prog) (s : CState) where
       (∀ b ix, p.ops[v]? ≠ some (.indexAddr b ix))) ∧
     (∀ m e, p.ops[m]? = some (Op.mkClosure e) → f.defs m →
       ∃ env defs, f.env m = .closure e env defs ∧
-        ∀ v, defs v → capturedBy p e v = true ∧
+        ∀ v, defs v → capturedBy p e v = true ∧ f.defs v ∧
           ∃ known inst, p.ops[v]? = some (.root known) ∧
             env v = .addr inst [] ∧ R inst (rootObj v known))
   /-- Executed points are behind the run, and a site identity was
@@ -2388,7 +2401,19 @@ structure Inv (p : Prog) (s : CState) where
   holderReach : ∀ w T, Holder p R s a w T →
     (SilentCapable a T ∨ (∃ aobj, SilentExcept a T aobj) ∨
       AddressOnly T) →
-    ∀ t, T t → ReachTok a t ∨ t = .unknown ∨ t = .nil
+    ∀ t, T t → HolderReachTok p a T t
+  /-- A root a holder holds the address of is defined in the
+  invariant state, so its address token is reachable there: a
+  root of the environment, of a frame, of a deferred body, or
+  captured by a closure the environment holds. -/
+  rootHolderDefs : ∀ r known, p.ops[r]? = some (.root known) →
+    (∃ inst, (s.defs r ∧ s.env r = .addr inst []) ∨
+      (∃ f ∈ s.frames, f.defs r ∧ f.env r = .addr inst []) ∨
+      (∃ d ∈ s.defers, d.2.2 r ∧ d.2.1 r = .addr inst []) ∨
+      (∃ m e env defs, s.defs m ∧ p.ops[m]? = some (Op.mkClosure e) ∧
+        s.env m = .closure e env defs ∧ defs r ∧
+        env r = .addr inst [])) →
+    a.defs r
 
 /-! ## The flow components at the least fixpoint
 
@@ -3376,7 +3401,8 @@ def Inv.initial {p : Prog} {s : CState} (hwf : p.wf = true)
       provTokens := ?_
       provPoint := ?_
       holderFine := ?_
-      holderReach := ?_ }
+      holderReach := ?_
+      rootHolderDefs := ?_ }
   · refine ⟨?_, ?_, ?_, ?_, ?_⟩
     · intro v hv
       have hop : p.ops[v]? = some (.root false) := hdefs v hv
@@ -3732,6 +3758,25 @@ def Inv.initial {p : Prog} {s : CState} (hwf : p.wf = true)
     | defer hd _ _ => rw [hdefers] at hd; cases hd
     | snap hdefsm hm _ _ _ =>
       have hop := hdefs _ hdefsm
+      rw [hop] at hm
+      cases hm
+  · intro r known hr hsrc
+    obtain ⟨inst, hsrc | hsrc | hsrc | hsrc⟩ := hsrc
+    · have hop := hdefs r hsrc.1
+      rw [hop] at hr
+      cases hr
+      apply hclosed.2.2.2.2
+      show derivedDefs p (abstractStates p (0, 0)) r
+      unfold derivedDefs
+      simp only [hop]
+    · obtain ⟨f, hf, -, -⟩ := hsrc
+      rw [hframes] at hf
+      cases hf
+    · obtain ⟨d, hd, -, -⟩ := hsrc
+      rw [hdefers] at hd
+      cases hd
+    · obtain ⟨m, e, env, defs, hdefsm, hm, -, -, -⟩ := hsrc
+      have hop := hdefs m hdefsm
       rw [hop] at hm
       cases hm
 
@@ -5683,36 +5728,11 @@ theorem Inv.provNonempty_of_le {p : Prog} {s : CState} (h : Inv p s)
   exact ⟨q, hle.2.2.1 aobj q hq⟩
 
 theorem Inv.holderReach_of_le {p : Prog} {s : CState} (h : Inv p s)
-    {a' : AState} (hle : h.a.le a')
-    (hprov : ∀ w T, Holder p h.R s h.a w T →
-      (SilentCapable a' T ∨ (∃ aobj, SilentExcept a' T aobj) ∨
-        AddressOnly T) →
-      ∀ o, T (.obj o) → ∃ q, h.a.prov o q)
-    {w : CVal} {T T' : AVal} (hholder : Holder p h.R s h.a w T)
-    (hsub : ∀ t, T t → T' t)
-    (hkind : SilentCapable a' T' ∨ (∃ aobj, SilentExcept a' T' aobj) ∨
-      AddressOnly T')
-    (hreach : ∀ t, T' t → (∀ u, T u → u ≠ t) →
-      ReachTok a' t ∨ t = .unknown ∨ t = .nil)
+    {a' : AState} {T' : AVal}
+    (hreach : ∀ t, T' t → HolderReachTok p a' T' t)
     {t : Token} (ht : T' t) :
-    ReachTok a' t ∨ t = .unknown ∨ t = .nil := by
-  by_cases ht0 : T t
-  · have hkind0 : SilentCapable h.a T ∨
-        (∃ aobj, SilentExcept h.a T aobj) ∨ AddressOnly T := by
-      rcases hkind with hkind | ⟨aobj, hkind⟩ | hkind
-      · refine Or.inl (SilentCapable.of_le hle.2.2.1 hsub ?_ hkind)
-        exact hprov w T hholder (Or.inl (hkind.subset hsub))
-      · refine Or.inr (Or.inl ⟨aobj, SilentExcept.of_le hle.2.2.1 hsub ?_
-          hkind⟩)
-        exact hprov w T hholder
-          (Or.inr (Or.inl ⟨aobj, hkind.subset hsub⟩))
-      · exact Or.inr (Or.inr (hkind.subset hsub))
-    rcases h.holderReach w T hholder hkind0 t ht0 with hreach0 |
-      rfl | rfl
-    · exact Or.inl (ReachTok.mono hle hreach0)
-    · exact Or.inr (Or.inl rfl)
-    · exact Or.inr (Or.inr rfl)
-  · exact hreach t ht (fun u hu hEq => ht0 (hEq ▸ hu))
+    HolderReachTok p a' T' t :=
+  hreach t ht
 
 
 
@@ -5754,7 +5774,7 @@ theorem Inv.transport {p : Prog} {s s' : CState} (h : Inv p s)
       (∀ b ix, p.ops[v]? ≠ some (.indexAddr b ix)))
     (hsnapShape : ∀ m e, p.ops[m]? = some (Op.mkClosure e) → s'.defs m →
       ∃ env defs, s'.env m = .closure e env defs ∧
-        ∀ v, defs v → capturedBy p e v = true ∧
+        ∀ v, defs v → capturedBy p e v = true ∧ s'.defs v ∧
           ∃ known inst, p.ops[v]? = some (.root known) ∧
             env v = .addr inst [] ∧ h.R inst (rootObj v known))
     (hdeferShape : ∀ d ∈ s'.defers, ∃ m : Nat,
@@ -5776,7 +5796,7 @@ theorem Inv.transport {p : Prog} {s s' : CState} (h : Inv p s)
         (∀ b ix, p.ops[v]? ≠ some (.indexAddr b ix))) ∧
       (∀ m e, p.ops[m]? = some (Op.mkClosure e) → f.defs m →
         ∃ env defs, f.env m = .closure e env defs ∧
-          ∀ v, defs v → capturedBy p e v = true ∧
+          ∀ v, defs v → capturedBy p e v = true ∧ f.defs v ∧
             ∃ known inst, p.ops[v]? = some (.root known) ∧
               env v = .addr inst [] ∧ h.R inst (rootObj v known)))
     (hexecBefore : ∀ pt, ghost'.exec pt → Before p pt s')
@@ -5798,13 +5818,22 @@ theorem Inv.transport {p : Prog} {s s' : CState} (h : Inv p s)
     (hprovAll : ∀ o, ∃ q, a'.prov o q)
     (hfuncRegion : s'.frames = [] → p.cloOf s'.blk = false)
     (hframeRegion : ∀ f, s'.frames = [f] → p.cloOf f.blk = false)
+    (hrootHolderDefs : ∀ r known, p.ops[r]? = some (.root known) →
+      (∃ inst, (s'.defs r ∧ s'.env r = .addr inst []) ∨
+        (∃ f ∈ s'.frames, f.defs r ∧ f.env r = .addr inst []) ∨
+        (∃ d ∈ s'.defers, d.2.2 r ∧ d.2.1 r = .addr inst []) ∨
+        (∃ m e env defs, s'.defs m ∧
+          p.ops[m]? = some (Op.mkClosure e) ∧
+          s'.env m = .closure e env defs ∧ defs r ∧
+          env r = .addr inst [])) →
+      a'.defs r)
     (horigin : ∀ w T', Holder p h.R s' a' w T' →
       ∃ T, Holder p h.R s h.a w T ∧ (∀ t, T t → T' t) ∧
         (∃ tok, T tok ∧ ValToken p h.R s.iv w tok) ∧
         (∀ a₁ : AState,
           (SilentCapable a₁ T' ∨ (∃ except, SilentExcept a₁ T' except) ∨
             AddressOnly T') →
-          ∀ t, T' t → ReachTok a' t ∨ t = .unknown ∨ t = .nil) ∧
+          ∀ t, T' t → HolderReachTok p a' T' t) ∧
         (∀ a₁ : AState,
           (SilentCapable a₁ T' ∨ (∃ except, SilentExcept a₁ T' except) ∨
             AddressOnly T') →
@@ -5911,7 +5940,8 @@ theorem Inv.transport {p : Prog} {s s' : CState} (h : Inv p s)
             provTokens := ?_
             provPoint := hprovPoint
             holderFine := hholderFine
-            holderReach := ?_ }, rfl, rfl, rfl⟩
+            holderReach := ?_
+            rootHolderDefs := hrootHolderDefs }, rfl, rfl, rfl⟩
   · intro w T' hholder' hsil o aobj hw htok hval
     rcases hholderFine w T' hholder' aobj
       (fun t ht => Or.inr (hsil t ht)) o aobj hw htok hval with
@@ -5983,7 +6013,7 @@ theorem Inv.holder_token_exists {p : Prog} {s : CState} (h : Inv p s)
     obtain ⟨env', defs', henv', hshape⟩ := h.snapShape _ _ hm hdefs
     rw [henv] at henv'
     cases henv'
-    obtain ⟨-, known', inst, hr', henvv, hR⟩ := hshape _ hdefs'
+    obtain ⟨-, -, known', inst, hr', henvv, hR⟩ := hshape _ hdefs'
     rw [hr] at hr'
     cases hr'
     refine ⟨.addr ⟨rootObj v known, []⟩, ?_, ?_⟩
