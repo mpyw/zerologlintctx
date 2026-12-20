@@ -2479,7 +2479,11 @@ structure Inv (p : Prog) (s : CState) where
   the epoch that made it where the site is in a closure body, by
   an id the body defines. The first is what a strong update
   leaves fine; the second is the instance it makes fine. An
-  unknown object is one instance by `unknownUnique`. -/
+  unknown object is one instance by `unknownUnique`. Or the
+  object's provenance already carries `unknown`, as a havoc that
+  changed the holder's heap joined it: no strong update is about
+  to make that holder silent without replacing the provenance,
+  and the replacement is where the latest instance is read. -/
   exceptionLatest : ∀ w T, Holder p R s a w T → ∀ except,
     SilentExcept a T except → ¬ TokenSilent a (.obj except) →
     T (.obj except) → ∀ o, w = .obj o →
@@ -2490,7 +2494,8 @@ structure Inv (p : Prog) (s : CState) where
         ghost.instEpoch o = ghost.epoch e ∧
         ghost.allocEpoch x = ghost.epoch e ∧
         HolderPlace p R s w) ∨
-    (∃ origin ty, except = .unknown origin ty)
+    (∃ origin ty, except = .unknown origin ty) ∨
+    a.prov except .unknown
   /-- A receiver whose chain origin is a site a strong update may
   replace holds the latest instance that site made, where it
   holds an object. The strong condition is what the use needs
@@ -2540,16 +2545,19 @@ structure Inv (p : Prog) (s : CState) where
         ∃ q, (abstractStates p (s.blk, s.idx)).prov o q)
   /-- A holder silent but for one object logs fine, unless the
   object it holds is that one or an alias of it a flow join gave
-  the holder, a strong update may replace that object's
-  provenance, and it is not silent yet: the holder a strong
+  the holder and it is not silent yet: the holder a strong
   `Ctx` or `Discard` is about to make fine, and the only holder
-  whose silence the analysis has not yet earned. -/
+  whose silence the analysis has not yet earned. The object need
+  not be strong: a havoc that changes the holder's heap joins
+  `unknown` into the provenance of every object it may alias,
+  strong or not, and leaves the holder silent but for that
+  object with a heap that no longer logs fine. -/
   holderFine : ∀ w T, Holder p R s a w T → ∀ except,
     SilentExcept a T except → ∀ o bobj, w = .obj o →
     T (.obj bobj) → ValToken p R s.iv w (.obj bobj) →
     LoggedFineObj s o ∨
       ((bobj = except ∨ mayAlias p bobj except = true) ∧
-        StrongAObj p except ∧ ¬ TokenSilent a (.obj except) ∧
+        ¬ TokenSilent a (.obj except) ∧
         T (.obj except) ∧ R o except)
   /-- A holder the analysis can see holds tokens the state can
   reach, but nil and the unknown token: what a havoc must join
@@ -5897,7 +5905,7 @@ theorem Inv.holderFine_of_le {p : Prog} {s : CState} (h : Inv p s)
     (hval : ValToken p h.R s.iv w (.obj bobj)) :
     LoggedFineObj s o ∨
       ((bobj = except ∨ mayAlias p bobj except = true) ∧
-        StrongAObj p except ∧ ¬ TokenSilent a' (.obj except) ∧
+        ¬ TokenSilent a' (.obj except) ∧
         T' (.obj except) ∧ h.R o except) := by
   have hsil0 : SilentExcept h.a T except :=
     SilentExcept.of_le hle hsub (hprov w T hholder except
@@ -5906,9 +5914,9 @@ theorem Inv.holderFine_of_le {p : Prog} {s : CState} (h : Inv p s)
   cases tok with
   | obj bobj' =>
     rcases h.holderFine w T hholder except hsil0 o bobj' hw htok0 hval0
-      with hfine | ⟨-, hstrong, hnotsil, htokexcept, hR⟩
+      with hfine | ⟨-, hnotsil, htokexcept, hR⟩
     · exact Or.inl hfine
-    · refine Or.inr ⟨?_, hstrong, ?_, hsub _ htokexcept, hR⟩
+    · refine Or.inr ⟨?_, ?_, hsub _ htokexcept, hR⟩
       · rcases h.aliasComplete o bobj except (by rw [hw] at hval; exact hval) hR with rfl | halias
         · exact Or.inl rfl
         · exact Or.inr halias
@@ -5948,7 +5956,8 @@ theorem Inv.exceptionLatest_of_le {p : Prog} {s : CState}
         h.ghost.instEpoch o = h.ghost.epoch e ∧
         h.ghost.allocEpoch x = h.ghost.epoch e ∧
         HolderPlace p h.R s w) ∨
-    (∃ origin ty, except = .unknown origin ty) := by
+    (∃ origin ty, except = .unknown origin ty) ∨
+    a'.prov except .unknown := by
   have hsil0 : SilentExcept h.a T except :=
     SilentExcept.of_le hle hsub (hprov w T hholder except
       (hsil.subset hsub)) hsil
@@ -5956,7 +5965,7 @@ theorem Inv.exceptionLatest_of_le {p : Prog} {s : CState}
   cases tok with
   | obj bobj' =>
     rcases h.holderFine w T hholder except hsil0 o bobj' hw htok0 hval0
-      with hfine | ⟨-, -, -, htokexcept, hR⟩
+      with hfine | ⟨-, -, htokexcept, hR⟩
     · exact Or.inl hfine
     · by_cases hsil_except : TokenSilent h.a (.obj except)
       · refine Or.inl (h.alpha.2.2.1 w T hholder ?_ o except hw
@@ -5965,8 +5974,14 @@ theorem Inv.exceptionLatest_of_le {p : Prog} {s : CState}
         rcases hsil0 t ht with rfl | hsil_t
         · exact hsil_except
         · exact hsil_t
-      · exact h.exceptionLatest w T hholder except hsil0 hsil_except
-          htokexcept o hw hval hstrong
+      · rcases h.exceptionLatest w T hholder except hsil0
+            hsil_except htokexcept o hw hval hstrong with
+          hfine | hsite | hunk | hprov_unknown
+        · exact Or.inl hfine
+        · exact Or.inr (Or.inl hsite)
+        · exact Or.inr (Or.inr (Or.inl hunk))
+        · exact Or.inr (Or.inr (Or.inr
+            (hle except .unknown hprov_unknown)))
   | nil =>
     rw [hw] at hval0
     cases hval0
@@ -6021,7 +6036,7 @@ def HolderDirect (p : Prog) (R : Nat → AObj → Prop) (s' : CState)
     T' (.obj bobj) → ValToken p R s'.iv w (.obj bobj) →
     LoggedFineObj s' o ∨
       ((bobj = except ∨ mayAlias p bobj except = true) ∧
-        StrongAObj p except ∧ ¬ TokenSilent a' (.obj except) ∧
+        ¬ TokenSilent a' (.obj except) ∧
         T' (.obj except) ∧ R o except)) ∧
   (∀ except, SilentExcept a' T' except →
     ¬ TokenSilent a' (.obj except) → T' (.obj except) →
@@ -6033,7 +6048,8 @@ def HolderDirect (p : Prog) (R : Nat → AObj → Prop) (s' : CState)
         ghost'.instEpoch o = ghost'.epoch e ∧
         ghost'.allocEpoch x = ghost'.epoch e ∧
         HolderPlace p R s' w) ∨
-    (∃ origin ty, except = .unknown origin ty))
+    (∃ origin ty, except = .unknown origin ty) ∨
+    a'.prov except .unknown)
 
 theorem Inv.transport {p : Prog} {s s' : CState} (h : Inv p s)
     {ghost' : Ghost} {a' : AState}
@@ -6205,7 +6221,7 @@ theorem Inv.transport {p : Prog} {s s' : CState} (h : Inv p s)
       T' (.obj bobj) → ValToken p h.R s'.iv w (.obj bobj) →
       LoggedFineObj s' o ∨
         ((bobj = except ∨ mayAlias p bobj except = true) ∧
-          StrongAObj p except ∧ ¬ TokenSilent a' (.obj except) ∧
+          ¬ TokenSilent a' (.obj except) ∧
           T' (.obj except) ∧ h.R o except) := by
     intro w T' hholder' except hsil o bobj hw htok hval
     obtain ⟨hor, -, -, -⟩ := horigin w T' hholder'
@@ -6264,7 +6280,7 @@ theorem Inv.transport {p : Prog} {s s' : CState} (h : Inv p s)
   · intro w T' hholder' hsil o aobj hw htok hval
     rcases hholderFine w T' hholder' aobj
       (fun t ht => Or.inr (hsil t ht)) o aobj hw htok hval with
-      hfine | ⟨-, -, hnotsil, -, -⟩
+      hfine | ⟨-, hnotsil, -, -⟩
     · exact hfine
     · exact absurd (hsil (.obj aobj) htok) hnotsil
   · intro w T' hholder' except hsil hnotsil htok o hw hval hstrong
@@ -6272,12 +6288,14 @@ theorem Inv.transport {p : Prog} {s s' : CState} (h : Inv p s)
     rcases hor with ⟨T, hholder, hsub, htokexists⟩ | hdirect
     · rw [hiv] at hval
       rcases h.exceptionLatest_of_le hle hprov hholder hsub htokexists
-        hsil hnotsil htok hw hval hstrong with hfine | hexc | hunk
+        hsil hnotsil htok hw hval hstrong with
+        hfine | hexc | hunk | hprov_unknown
       · exact Or.inl ((hheap o).2 hfine)
       · exact (hexceptionGhost w T' except o hholder' hsil hnotsil
           htok hw (by rw [hiv]; exact hval) hstrong hexc).elim
           Or.inl (fun hsite => Or.inr (Or.inl hsite))
-      · exact Or.inr (Or.inr hunk)
+      · exact Or.inr (Or.inr (Or.inl hunk))
+      · exact Or.inr (Or.inr (Or.inr hprov_unknown))
     · exact hdirect.2 except hsil hnotsil htok o hw hval hstrong
   · intro w T' aobj hholder' o hw htok hval
     obtain ⟨-, -, -, hprov'⟩ := horigin w T' hholder'
@@ -14279,7 +14297,7 @@ theorem Inv.transport_R {p : Prog} {s s' : CState} (h : Inv p s)
       ValToken p R' s'.iv w (.obj bobj) →
       LoggedFineObj s' o ∨
         ((bobj = except ∨ mayAlias p bobj except = true) ∧
-          StrongAObj p except ∧ ¬ TokenSilent a' (.obj except) ∧
+          ¬ TokenSilent a' (.obj except) ∧
           T' (.obj except) ∧ R' o except))
     (hexception_old : ∀ w T T' except o,
       Holder p R' s' a' w T' →
@@ -14294,7 +14312,8 @@ theorem Inv.transport_R {p : Prog} {s s' : CState} (h : Inv p s)
           ghost'.instEpoch o = ghost'.epoch e ∧
           ghost'.allocEpoch x = ghost'.epoch e ∧
           HolderPlace p R' s' w) ∨
-      (∃ origin ty, except = .unknown origin ty))
+      (∃ origin ty, except = .unknown origin ty) ∨
+    a'.prov except .unknown)
     (hiv : s'.iv = s.iv)
     (halphaPoint : a' = abstractStates p (s'.blk, s'.idx) ∨
       ((instrsOf p s'.blk)[s'.idx]? = none ∧ p.succsOf s'.blk = [] ∧
@@ -14461,7 +14480,7 @@ theorem Inv.transport_R {p : Prog} {s s' : CState} (h : Inv p s)
       T' (.obj bobj) → ValToken p R' s'.iv w (.obj bobj) →
       LoggedFineObj s' o ∨
         ((bobj = except ∨ mayAlias p bobj except = true) ∧
-          StrongAObj p except ∧ ¬ TokenSilent a' (.obj except) ∧
+          ¬ TokenSilent a' (.obj except) ∧
           T' (.obj except) ∧ R' o except) := by
     intro w T' hholder' except hsil o bobj hw htok hval
     obtain ⟨hor, -, -, -⟩ := horigin w T' hholder'
@@ -14517,7 +14536,7 @@ theorem Inv.transport_R {p : Prog} {s s' : CState} (h : Inv p s)
   · intro w T' hholder' hsil o aobj hw htok hval
     rcases hholderFine w T' hholder' aobj
       (fun t ht => Or.inr (hsil t ht)) o aobj hw htok hval with
-      hfine | ⟨-, -, hnotsil, -, -⟩
+      hfine | ⟨-, hnotsil, -, -⟩
     · exact hfine
     · exact absurd (hsil (.obj aobj) htok) hnotsil
   · intro w T' hholder' except hsil hnotsil htok o hw hval hstrong
@@ -14593,7 +14612,6 @@ theorem Inv.transport_sequential_R {p : Prog} (hwf : p.wf = true)
       ValToken p R' s'.iv w (.obj bobj) →
       LoggedFineObj s' o ∨
         ((bobj = except ∨ mayAlias p bobj except = true) ∧
-          StrongAObj p except ∧
           ¬ TokenSilent (abstractStates p (s.blk, s.idx + 1))
             (.obj except) ∧
           T' (.obj except) ∧ R' o except))
@@ -14612,7 +14630,8 @@ theorem Inv.transport_sequential_R {p : Prog} (hwf : p.wf = true)
           ghost'.instEpoch o = ghost'.epoch e ∧
           ghost'.allocEpoch x = ghost'.epoch e ∧
           HolderPlace p R' s' w) ∨
-      (∃ origin ty, except = .unknown origin ty))
+      (∃ origin ty, except = .unknown origin ty) ∨
+      (abstractStates p (s.blk, s.idx + 1)).prov except .unknown)
     (hprovAll : ∀ o, ∃ q,
       (abstractStates p (s.blk, s.idx + 1)).prov o q)
     (hsnap : ∀ m e, p.ops[m]? = some (Op.mkClosure e) → s'.defs m →
@@ -15511,11 +15530,9 @@ theorem Inv.step_root {p : Prog} (hwf : p.wf = true)
       · exact hval
       · exact absurd hcon ho
     rcases h.holderFine_of_le hle hprov hholder hsub htokexists hsil
-      hw htok hval' with hfine | ⟨halias, hstrong, hnotsil, htok',
-        hR⟩
+      hw htok hval' with hfine | ⟨halias, hnotsil, htok', hR⟩
     · exact Or.inl hfine
-    · exact Or.inr ⟨halias, hstrong, hnotsil, htok',
-        Or.inl ⟨ho, hR⟩⟩
+    · exact Or.inr ⟨halias, hnotsil, htok', Or.inl ⟨ho, hR⟩⟩
   · intro w T T' except o hholder' hholder hsub htokexists hsil hnotsil htok
       hw hval hstrong
     have ho : o ≠ inst := hholder_ne w T hholder o hw
@@ -16260,5 +16277,92 @@ theorem Inv.step_root {p : Prog} (hwf : p.wf = true)
           exact hlatest
       · obtain ⟨hinst, halloc, hplace⟩ := hepoch e he
         refine ⟨hinst, halloc, hholder.place⟩
+
+/-- Every concrete path has the abstract path that names it exactly. -/
+theorem PathCorr.exists_exact {iv : Nat → Nat} (path : List CSel) :
+    ∃ path', PathCorr iv path path' := by
+  induction path with
+  | nil => exact ⟨[], PathCorr.nil⟩
+  | cons sel path ih =>
+    obtain ⟨path', hpath⟩ := ih
+    cases sel with
+    | f k => exact ⟨.fld k :: path', PathCorr.fld hpath⟩
+    | e k => exact ⟨.elem (.const k) :: path', PathCorr.elemConst hpath⟩
+
+/-- A value an unseen call can reach holds a reachable token: either
+the unknown token is reachable, which havocs everything, or the value
+is held at a `Holder2` place whose tokens are all reachable and one of
+which it may hold. The cell case is `Alpha2`'s last clause: the
+address holder reads the cell at any path, and the reading token is
+reachable through the address token's may-alias cells. A captured root
+is reachable by its own address token, defined in the invariant state
+by `rootHolderDefs`. -/
+theorem Inv.reachTok_of_CReachVal {p : Prog} (hwf : p.wf = true)
+    {s : CState} (h : Inv p s) {w : CVal}
+    (hw : CReachVal p s w) :
+    ReachTok p h.a .unknown ∨
+    ∃ T, Holder2 p h.R s h.a w T ∧
+      (∀ t, T t → ReachTok p h.a t) ∧
+      ∃ t, T t ∧ ValToken p h.R s.iv w t := by
+  induction hw with
+  | env hdefs =>
+    rename_i v
+    obtain ⟨t, ht, ha⟩ := h.alpha.1 v hdefs
+    refine Or.inr ⟨h.a.vals v,
+      Holder2.env hdefs (h.defsOperandOK v hdefs), ?_, t, ha, ht⟩
+    intro t' ht'
+    exact ReachTok.val (h.alpha.2.1 v hdefs) ht'
+  | cell haddr hcell ih =>
+    rename_i inst path path₀ w
+    rcases ih with hunknown | ⟨T₀, hholder₀, hreach₀, t₀, ht₀, hval₀⟩
+    · exact Or.inl hunknown
+    cases t₀ with
+    | unknown => exact Or.inl (hreach₀ _ ht₀)
+    | addr c =>
+      obtain ⟨path', hpath'⟩ := PathCorr.exists_exact (iv := s.iv) path
+      have hR : h.R inst c.obj := hval₀.1
+      rcases h.alpha.2.2.2.2.2 inst path c.obj path' hR hpath'
+          (.addr inst path₀) T₀ path₀ hholder₀ rfl with
+        ⟨o', path'', htok, hR', hsome, -⟩ |
+        ⟨hunknown, -, -⟩
+      · obtain ⟨t, ht, ha⟩ := hsome w hcell
+        refine Or.inr ⟨h.a.cells ⟨c.obj, path'⟩,
+          Holder2.cell hR hpath' hcell, ?_, t, ha, ht⟩
+        intro t' ht'
+        refine ReachTok.cell (hreach₀ _ htok) ?_ ht'
+        rcases h.aliasComplete inst o' c.obj hR' hR with rfl | halias
+        · exact Or.inl rfl
+        · exact Or.inr halias
+      · exact Or.inl (hreach₀ _ hunknown)
+    | nil => cases hval₀
+    | obj a => cases hval₀
+  | closureEnv hclosure hdefs_v hdefs_m hm henv_m ih =>
+    rename_i e env defs v m
+    rcases ih with hunknown | -
+    · exact Or.inl hunknown
+    obtain ⟨env', defs', henv', hshape'⟩ := h.snapShape m e hm hdefs_m
+    rw [henv_m] at henv'
+    cases henv'
+    obtain ⟨-, hdefs_s, known, inst, hr, henv_v, hR⟩ :=
+      hshape' v hdefs_v
+    have ha_defs : h.a.defs v :=
+      h.rootHolderDefs v known hr
+        ⟨inst, Or.inr (Or.inr (Or.inr
+          ⟨m, e, env, defs, hdefs_m, hm, henv_m, hdefs_v, henv_v⟩))⟩
+    refine Or.inr ⟨(abstractStates p (e, 0)).vals v,
+      Holder2.snap hdefs_m hm henv_m hdefs_v hr, ?_,
+      .addr ⟨rootObj v known, []⟩, ?_, ?_⟩
+    · intro t ht
+      have ht' : t = .addr ⟨rootObj v known, []⟩ :=
+        vals_root_abstractStates hwf hr ht
+      subst ht'
+      exact root_addr_reach h.aClosed hr ha_defs
+    · exact (closed_abstractStates p (e, 0)).1 v _
+        (by show derivedVals p (abstractStates p (e, 0)) v _
+            unfold derivedVals rootObj
+            cases known <;> simp [hr])
+    · rw [henv_v]
+      exact ⟨hR, PathCorr.nil⟩
+
 
 end Abstract
