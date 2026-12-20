@@ -461,3 +461,203 @@ positives group by group, each remaining one as a limitation
 with a fixture; and bring the wall time down. The merge to
 main is the owner's decision when the branch is
 release-ready; until then it accumulates here.
+
+## Corpus diffs explained, and the false positives reduced
+
+The step-5 corpus diffs were mostly misses, and the largest
+one was a single transfer bug: an unknown-origin value holds
+no nil token, and the nil-check edge took that for "cannot be
+nil", so the edge past `if err != nil { return err }` was
+unreachable and every log after an error check was silent.
+That is the bulk of autobrr's 366 and reva's 669 current-only
+diagnostics. Three more miss classes of the same kind were
+found by classifying what remained:
+
+- Havoc joined `unknown` provenance into a Logger or Context
+  copy, and every unseen call counted every global as reached
+  and concurrent, so a Logger with ctx stored in a global
+  field and read back reported. A Logger is a value; storing
+  a copy does not let unseen code change that copy.
+- Must-write facts did not cross a closure boundary: a free
+  variable kept its own identity instead of the identity of
+  the value it captures, the facts a call could reach did not
+  cross into the callee entry, the global-state join into an
+  entry cleared them, and an accumulated summary intersected
+  its exit facts over rounds, so an early round without a
+  callee summary kept every later fact out.
+- A method of another package, called through the wrapper the
+  SSA builder makes on demand, was taken for a synthetic
+  wrapper and applied a summary that is never built: its
+  result was bottom, a terminator on an event from
+  `zerolog/log` was never judged, and a concrete error
+  returned through such a method joined with a nil return to
+  nil alone, making the caller's error branch unreachable.
+  A function of another package is an unseen call, as the
+  redesign pins; a concrete error pointer boxed in `error`
+  retypes to an unknown origin.
+
+Each shape is pinned in `testdata/src/zerologabstract/issues`
+with a control where one discriminates.
+
+### Shadow
+
+| | step 5 | now |
+|---|---:|---:|
+| current analyzer | 930 | 930 |
+| abstract | 1091 | 1061 |
+| new only in `good` (false positives) | 159 | 130 |
+| new only in `bad` | 10 | 10 |
+| new only in `limitation` | 17 | 17 |
+| old only in `bad` (misses) | 4 | 4 |
+| old only in `limitation` (improvements) | 27 | 27 |
+
+The 4 old-only `bad` diagnostics are the classified step-5
+remainder, unchanged. The 130 `good` false positives, by
+fixture package: `memory` 51, `phi` 35, `inplace` 19,
+`deferred` 8, `iife` 7, `closures` 3, `freshctx` 3,
+`alias` 2, `methods` 1, `stores` 1. They are the limitation
+list of the abstract domain as pinned, in eight groups; each
+group's fixtures are the `good` functions named, which stay
+`good` for the current analyzer, so no `LIMITATION` fixture
+changes until the swap:
+
+- **Loop correlation and recency** (41): a holder kept from a
+  previous iteration, an element made in a loop and read
+  through a box, a field kept with ctx after a store in the
+  loop (`goodLoopFieldKeptCtxAfterStore`,
+  `goodEventCtxOnPreviousIterationForIt`,
+  `goodEventCtxOnSameElementMadeInLoop`). One abstract loop
+  site stands for every iteration; closing this is the
+  disjunctive or recency domain the redesign does not take.
+- **Copy and closure identity** (25): a pointer received,
+  loaded or returned, put in a field or captured, stored
+  through a copy and read through the original
+  (`goodReceivedPointerStoredThroughField`,
+  `goodPointerFromStructParamCopiedInClosureStoredThroughCopy`,
+  `goodCapturedPtrStoreBeforeCall`). The guarded fact is
+  keyed by derivation identity, and these derivations do not
+  normalize to one identity.
+- **Picked pointers, two-value correlation** (20): a pointer
+  picked between a field and a Logger with ctx, on one branch
+  or the other (`goodEventFieldThroughPointerPickedFromParamCtxOnBoth`,
+  `goodLoggerPointerPickedInFieldStoredThrough`). The state
+  joins the two choices, so the read may hold the one
+  without ctx.
+- **Deferred and goroutine calls in loops** (17): a deferred
+  terminator registered in a loop is judged at the returns
+  in the joined state of every iteration, including the one
+  before the `Ctx` call of its own iteration
+  (`goodDeferredClosureInLoop`, `goodGoroutineInLoopZeroThenCtx`).
+- **Variable index** (8): an element read at a computed
+  index joins the summary cell, whose zero element has no
+  ctx, however every constant element carries it
+  (`goodVariableIndexConstantIndexOnly`,
+  `goodVariableIndexFilledInLoop`).
+- **Flow-insensitive globals** (8): a global field replaced
+  and read back, where another fixture function writes the
+  same global from a goroutine or without ctx, so the global
+  is concurrent or its cell joins the plain Logger
+  (`goodGlobalFieldReadInIIFE`,
+  `goodGlobalFieldStoredOnBothBranches`). In one program
+  that writer is real; the fixtures are independent
+  scenarios sharing one global.
+- **Summary context-insensitivity and freshness joins** (7):
+  a func literal returning its parameter in a loop, a
+  recursive literal, an in-place `Ctx` on one branch and a
+  store with ctx on the other
+  (`goodFuncLiteralReturnsParamInLoop`,
+  `goodRecursiveFuncLiteralResult`,
+  `goodEventCtxInPlaceOrStoredWithCtx`).
+- **Current-analyzer heuristics** (4): an event returned by
+  a func value the analysis cannot see, which the current
+  analyzer traces as if the first argument were the receiver
+  (`goodEventThroughFuncValue`, `goodCapturedFuncReplacedByValue`),
+  and a Logger converted through a defined type whose
+  underlying type in the fixture stub is an empty struct, so
+  relevance holds no token for it
+  (`goodLoggerThroughDefinedType`; in real zerolog the same
+  shape is silent).
+
+### Corpus
+
+Golden untouched, capped=false everywhere,
+`GOMAXPROCS=2 GOMEMLIMIT=4GiB`:
+
+| module | current | abstract | abstract only | current only | abstract wall |
+|---|---:|---:|---:|---:|---:|
+| autobrr | 589 | 748 | 161 | 2 | 302s |
+| cloudflared | 90 | 141 | 51 | 0 | 58s |
+| fleet-server | 179 | 243 | 64 | 0 | 152s |
+| reva | 913 | 970 | 59 | 2 | 656s |
+| topaz | 78 | 104 | 26 | 0 | 42s |
+
+Every current-only site is now classified, and none is a
+miss. The four that remain are dead error branches the
+current analyzer reports: autobrr logs the error of
+`processItems` and of `ScheduleJob`, reva the error of its
+gateway `CreateHome` and of `initNSRequest`, and each of
+those functions returns a nil error on every path, so the
+log line is unreachable. In particular reva's 669
+current-only sites at step 5 are gone: most log through
+`log := appctx.GetLogger(ctx)`, a wrapper in another
+package returning `zerolog.Ctx(ctx)`, whose result is an
+unknown-origin Logger to the abstract analysis, so it
+reports them as the current analyzer does; the silence at
+step 5 was the nil-edge and on-demand-method misses above,
+not stored provenance recognized through the wrapper.
+
+The 361 abstract-only sites classify as follows. 317 are in
+functions without a `context.Context` parameter — autobrr
+161 in 80 functions, cloudflared 51 in 32, topaz 26 in 8,
+reva 59 in 27, fleet-server 20 — helpers reached from a ctx
+root, logging through a field, global or local Logger
+without `Ctx`. The current analyzer only checks functions
+with ctx in scope; the abstract analysis reports the
+terminator in the helper under the caller's ctx name, which
+is the interprocedural reach the redesign is for. The other
+44, all fleet-server, are in functions with ctx and log
+through a Logger derived from `zerolog.Ctx(ctx)` — direct
+chains, a local `log := zerolog.Ctx(ctx)` captured by
+closures, and `m.log` stored from it in a monitor's `Run`.
+Those are false positives: the stored provenance is
+contaminated by a join or by havoc through an unseen call
+that receives a closure capturing the Logger, so the verdict
+no longer proves context. They are the corpus face of the
+copy/closure-identity limitation group above.
+
+### Performance
+
+The nil-edge fix makes the code after every error check
+reachable, which is most of the corpus, so the abstract
+analysis is slower than the step-5 measurement that pruned
+it: the wall times above are this environment's
+(`GOMAXPROCS=2 GOMEMLIMIT=4GiB`, other work running beside
+them), and the ratio to the current analyzer is several
+times on the large modules. Three exact-preserving changes
+buy some of it back: a must-write identity resolves by its
+prefixes instead of scanning every place alias, the
+must-write layer is shared between state clones and copied
+on write as the weak layer already was, and a join of copies
+of one value decides by identity instead of merging its
+token set and fields again. State cloning, joining and
+garbage collection still dominate; bringing the wall time
+to the current analyzer's is not done.
+
+### Gate judgment
+
+Against the gate: oracle re-measured after these transfer
+changes at `ZLC_ORACLE_PROGRAMS=2000` with the abstract
+analysis, all 11 shapes passing with 0 misses; round cap
+never fires on the corpus; main has not moved. The corpus diffs are now explained per site, and the
+remaining four current-only sites are dead error
+branches, not misses. The 130 fixture false positives are
+documented above as limitations with their fixtures, not
+reduced to zero. Not met: the proof — the Lean branch is
+merged here, the holder-based invariant `Inv` and
+`Inv.transport` are proved, but `Soundness` is still a
+`Prop` definition, not a theorem, and the `CStep`
+preservation cases remain — and the wall time. Step 6
+therefore still does not start. What remains, in order:
+finish the proof; bring the wall time down; and, at the
+swap, rewrite the limitation list for the rows that then
+remain.
