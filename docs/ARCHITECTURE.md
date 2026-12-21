@@ -553,7 +553,9 @@ every run that gets to it (`eventQuery.counts`, #416):
   call. The receiver holds the root as it is at the call, and the Phi holds it
   as it was where the Phi last ran. A walk back from a terminator carries a
   Phi only where it dominates, but the walk from a `defer` goes on out of a
-  branch, or around a loop where the root runs again. A Phi with a nil edge,
+  branch, or around a loop where the root runs again. In the loop, a `Ctx`
+  call on the root can then run on another event than the one the deferred
+  Phi holds (`badDeferredCtxOnRootRunAgainInLoop`). A Phi with a nil edge,
   or an edge of another event, is its own root.
 
 A call on a value that can be another event, or nil, may write nothing to the

@@ -382,11 +382,14 @@ root as it is at the call, and the Phi holds it as it was where the Phi last
 ran. A walk back from a terminator only carries a Phi where it dominates, so
 the check matters only for the walk from a `defer`, which the model does not
 have: `Prog.silentDeferred` walks back from each return instead. The model
-does not have the check, and no control holds it. In a loop, each path from a
-`defer` that could reach it also runs the Phi's block again, which drops the
-Phi, and ends without context first
-(`badDeferredCtxOnChainOfRootOfLaterIteration`). Its cost is a false positive
-out of a branch (`limitationDeferredCtxOnChainBeforeJoinInBranch`).
+does not have the check. In a loop, the walk from a `defer` can reach a `Ctx`
+call on the root after the loop runs the root again with another event,
+without running the Phi's block again first. Without the check, that call
+counts for the event the deferred Phi still holds
+(`badDeferredCtxOnRootRunAgainInLoop`, and a control in
+`scripts/controls.sh`). A path that runs the Phi's block again drops the Phi
+there (`badDeferredCtxOnChainOfRootOfLaterIteration`). The check costs a false
+positive out of a branch (`limitationDeferredCtxOnChainBeforeJoinInBranch`).
 
 No loop (`Prog.wfPlace`) stays a hypothesis: the ghost run enters each block
 once, so each value is defined once, and `Prog.following` finds each block a
