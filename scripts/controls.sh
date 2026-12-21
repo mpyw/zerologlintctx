@@ -512,10 +512,10 @@ control "the walk to the returns after a defer undoes a fresh Ctx call after a C
 # that a theorem is about, and the generator seldom draws the two calls around
 # one, so the fixtures catch these.
 control "the walk back keeps the value of a Ctx call past where it is made again" internal/chain/event.go \
-    's/ok && v == p\.set \{/ok \&\& false {/' \
+    's/ok && v == p\.set \{/ok \&\& v == p.set \&\& false {/' \
     go test -count=1 -run 'TestZerolog/freshctx' .
 control "the walk to the returns after a defer keeps the value of a fresh Ctx call past where it is made again" internal/chain/event.go \
-    's/ok && v == p\.undo \{/ok \&\& false {/' \
+    's/ok && v == p\.undo \{/ok \&\& v == p.undo \&\& false {/' \
     go test -count=1 -run 'TestZerolog/deferred' .
 # #414: the differential test meets it on some seeds only, not on its own
 # since the shape of #431 joined the generator, so the fixtures check it too.
