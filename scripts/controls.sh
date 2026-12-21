@@ -527,7 +527,7 @@ control "a capped fixpoint is no failure under the gate setting" analyzer.go \
     go test -count=1 -run TestAbstractCappedFailsWhenRequired .
 
 control "an unknown value cannot be nil in the abstract domain" internal/abstract/transfer_block.go \
-    's/ctx\.transferMayBeNil\(val\)/false/' \
+    's/ctx\.e\.MayBeNil\(val\)/false/' \
     go test -count=1 -run TestAbstractIssues .
 
 control "havoc joins unknown into a Logger copy in the abstract domain" internal/abstract/transfer_call.go \
@@ -546,15 +546,15 @@ control "must-write facts do not cross into a callee entry in the abstract domai
     's/call\.MustCells\[key\] = fact/delete(call.MustCells, key)/' \
     go test -count=1 -run TestAbstractIssues .
 
-control "a boxed irrelevant value holds no token in the abstract domain" internal/abstract/transfer_block.go \
-    's/return ctx\.transferUnknownResult\(instr, typ\)/return val/' \
+control "a boxed irrelevant value holds no token in the abstract domain" internal/abstract/domain/unknown.go \
+    's/return unknown\(\)/return val/' \
     go test -count=1 -run TestAbstractIssues .
 
 control "a field load and a field extraction hold different identities in the abstract domain" internal/abstract/transfer_block.go \
     's/return base \+ "\*" \+ step \+ "&"/return base + step + "&"/' \
     go test -count=1 -run TestAbstractIssues .
 
-control "a write drops no place alias in the abstract domain" internal/abstract/domain/state.go \
+control "a write drops no place alias in the abstract domain" internal/abstract/domain/must.go \
     's/delete\(s\.MustAlias, key\)/_ = key/' \
     go test -count=1 -run TestMustAliasDroppedByWrite ./internal/abstract/domain
 
@@ -568,16 +568,16 @@ control "a write drops no place alias in the abstract domain" internal/abstract/
 # transfers'.
 abstract_variables=(go test -tags leanmodel -count=1 -run 'TestProgramAbstractAgreesWithLean/variables' .)
 abstract_memory=(go test -tags leanmodel -count=1 -run 'TestProgramAbstractAgreesWithLean/memory-fields' .)
-control "a fresh context counts as context in the abstract verdict" internal/abstract/domain/value.go \
+control "a fresh context counts as context in the abstract verdict" internal/abstract/domain/prov.go \
     's/return p != 0 && p&\^provGood == 0/return p != 0 \&\& p&^(provGood|ProvFresh) == 0/' \
     "${abstract_variables[@]}"
-control "Logger.Output keeps the context in the abstract domain" internal/abstract/domain/value.go \
+control "Logger.Output keeps the context in the abstract domain" internal/abstract/domain/prov.go \
     's/if keeps&zerologapi\.SourceContext != 0 && p&ProvContext != 0/if p&ProvContext != 0/' \
     "${abstract_variables[@]}"
 control "a store weak-writes no may-alias cell in the abstract domain" internal/abstract/transfer_memory.go \
     's/if weak \&\& e\.RelevantType\(typ\) {/if false \&\& weak \&\& e.RelevantType(typ) {/' \
     "${abstract_memory[@]}"
-control "no context counts as context in the abstract verdict" internal/abstract/domain/value.go \
+control "no context counts as context in the abstract verdict" internal/abstract/domain/prov.go \
     's/return p != 0 && p&\^provGood == 0/return p != 0 \&\& p&^(provGood|ProvNone) == 0/' \
     "${abstract_variables[@]}"
 control --lean "a fresh context counts as context in the Lean abstract verdict" proof/ZerologLintCtx/AbstractExec.lean \
