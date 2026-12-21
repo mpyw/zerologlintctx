@@ -1371,6 +1371,352 @@ theorem vals_next_call {p : Prog} {s : CState} {x ei : Nat}
   exact ht
 
 
+/-! ## A call that leaves the heap as it was, by its result -/
+
+/-- A terminator, a direct log and an unrelated call with no
+result: the heap is as it was and the call's id is undefined
+after it, so no holder of the result stands. -/
+theorem Inv.step_call_no_result {p : Prog} (hwf : p.wf = true)
+    (hshape : Shape p) {s : CState} (h : Inv p s)
+    {x ei : Nat} {recv : Option Nat} {fresh : Bool} {e : Entry}
+    (hx : (instrsOf p s.blk)[s.idx]? = some x)
+    (hop : p.ops[x]? = some (.call ei recv fresh))
+    (hcat : catalog[ei]? = some e)
+    (hrecv : match recv with
+      | none => e.recv = .none
+      | some r => e.recv ≠ .none ∧ s.defs r)
+    (heffect : e.effect = .writes ∨ e.effect = .logsDirectly ∨
+      e.effect = .unrelated) :
+    ∃ h' : Inv p (callNext s x none s.heap),
+      h'.R = h.R ∧ h'.ghost = h.ghost.seqExec (s.blk, s.idx) ∧
+      h'.a = abstractStates p (s.blk, s.idx + 1) := by
+  have hmk : makesObject e = false := by
+    unfold makesObject
+    rcases heffect with he | he | he <;> simp only [he]
+  have hback : e.effect ≠ .returnsSelf ∧
+      e.effect ≠ .setsSlot true := by
+    rcases heffect with he | he | he <;>
+      constructor <;> intro hcon <;> rw [he] at hcon <;> cases hcon
+  refine h.step_call_heap_same hwf hshape hx hop hcat hrecv ?_ ?_ ?_
+    ?_ ?_ ?_ ?_
+  · intro heff
+    rcases heff with heff | heff <;>
+      rcases heffect with he | he | he <;> rw [he] at heff <;>
+      cases heff
+  · intro v hv hdefs
+    rcases hv with rfl | ⟨param, arg, hlit, -⟩
+    · rcases hdefs with ⟨hcon, -⟩ | ⟨-, hres⟩
+      · exact absurd rfl hcon
+      · cases hres
+    · rw [hop] at hlit
+      cases hlit
+  · intro w T hholder hw hT hdefs
+    rcases hdefs with ⟨hcon, -⟩ | ⟨-, hres⟩
+    · exact absurd rfl hcon
+    · cases hres
+  · intro w T hholder hw hT hdefs
+    rcases hdefs with ⟨hcon, -⟩ | ⟨-, hres⟩
+    · exact absurd rfl hcon
+    · cases hres
+  · intro T haddr hT hdefs
+    rcases hdefs with ⟨hcon, -⟩ | ⟨-, hres⟩
+    · exact absurd rfl hcon
+    · cases hres
+  · intro inst path o path' hR hpath T path₀ hT hdefs
+    rcases hdefs with ⟨hcon, -⟩ | ⟨-, hres⟩
+    · exact absurd rfl hcon
+    · cases hres
+  · intro r y hchain hstrong hdefs o henv
+    by_cases hrx : r = x
+    · subst hrx
+      rw [chainOrigin_call_none hop hcat hmk hback] at hchain
+      cases hchain
+    · rcases hdefs with ⟨-, hdefs⟩ | ⟨hcon, -⟩
+      · simp only [hrx, if_false] at henv
+        exact h.chainLatest r y hchain hstrong hdefs o henv
+      · exact absurd hcon hrx
+
+/-- A call on a nil receiver that returns nil — a chain method, a
+`Ctx` call, a copy, a `Discard`: the heap is as it was and the
+result holds the nil token. -/
+theorem Inv.step_call_nil_result {p : Prog} (hwf : p.wf = true)
+    (hshape : Shape p) {s : CState} (h : Inv p s)
+    {x ei r : Nat} {fresh : Bool} {e : Entry}
+    (hx : (instrsOf p s.blk)[s.idx]? = some x)
+    (hop : p.ops[x]? = some (.call ei (some r) fresh))
+    (hcat : catalog[ei]? = some e)
+    (hrecv : e.recv ≠ .none ∧ s.defs r)
+    (henv_r : s.env r = .nil)
+    (heffect : e.effect = .returnsSelf ∨
+      e.effect = .setsSlot true ∨ e.effect = .copiesSlot ∨
+      e.effect = .returnsNil)
+    (hresult : e.effect = .copiesSlot → e.result = .event) :
+    ∃ h' : Inv p (callNext s x (some .nil) s.heap),
+      h'.R = h.R ∧ h'.ghost = h.ghost.seqExec (s.blk, s.idx) ∧
+      h'.a = abstractStates p (s.blk, s.idx + 1) := by
+  obtain ⟨t_r, hval_r, ht_r⟩ := h.alpha.1 r hrecv.2
+  rw [henv_r] at hval_r
+  have ht_point : (abstractStates p (s.blk, s.idx)).vals r t_r := by
+    rwa [← h.a_eq_of_instr hx]
+  have hnil_or_unknown : (abstractStates p (s.blk, s.idx)).vals r
+        .nil ∨
+      (abstractStates p (s.blk, s.idx)).vals r .unknown := by
+    cases t_r with
+    | nil => exact Or.inl ht_point
+    | obj o => unfold ValToken at hval_r; cases hval_r
+    | addr c => unfold ValToken at hval_r; cases hval_r
+    | unknown => exact Or.inr ht_point
+  have hvalsx : ∃ t, ValToken p h.R s.iv .nil t ∧
+      (abstractStates p (s.blk, s.idx + 1)).vals x t := by
+    rcases heffect with he | he | he | he
+    · refine ⟨t_r, hval_r, ?_⟩
+      apply vals_next_call hx hop hcat
+      unfold callTransfer
+      simp only [he, AState.setVal]
+      exact ht_point
+    · refine ⟨t_r, hval_r, ?_⟩
+      apply vals_next_call hx hop hcat
+      unfold callTransfer
+      simp only [he, AState.setVal]
+      exact ht_point
+    · refine ⟨.nil, trivial, ?_⟩
+      apply vals_next_call hx hop hcat
+      unfold callTransfer
+      simp only [he, AState.setVal]
+      exact Or.inr (Or.inl ⟨hnil_or_unknown, hresult he, trivial⟩)
+    · refine ⟨.nil, trivial, ?_⟩
+      apply vals_next_call hx hop hcat
+      unfold callTransfer
+      simp only [he, AState.setVal]
+      exact ⟨⟨t_r, ht_point⟩, trivial⟩
+  refine h.step_call_heap_same hwf hshape hx hop hcat hrecv ?_ ?_ ?_
+    ?_ ?_ ?_ ?_
+  · intro heff o r' hr' hstrong
+    cases hr'
+    have htok_eq := (hstrong.2 t_r).mp ht_r
+    rw [htok_eq] at hval_r
+    unfold ValToken at hval_r
+    cases hval_r
+  · intro v hv hdefs
+    rcases hv with rfl | ⟨param, arg, hlit, -⟩
+    · obtain ⟨t, hval, ht⟩ := hvalsx
+      exact ⟨t, by simpa using hval, ht⟩
+    · rw [hop] at hlit
+      cases hlit
+  · intro w T hholder hw hT hdefs
+    refine Or.inr ⟨fun except hsil o bobj hw' htok hval => ?_,
+      fun except hsil hnotsil o hw' hval hstrong => ?_⟩ <;>
+      simp only [if_true] at hw <;> rw [hw] at hw' <;> cases hw'
+  · intro w T hholder hw hT hdefs
+    refine Or.inr ⟨fun except hsil o bobj hw' htok hval => ?_,
+      fun except hsil hnotsil o hw' hval hstrong => ?_⟩ <;>
+      simp only [if_true] at hw <;> rw [hw] at hw' <;> cases hw'
+  · intro T haddr hT hdefs inst path hw
+    simp only [if_true] at hw
+    cases hw
+  · intro inst path o path' hR hpath T path₀ hT hdefs hw
+    simp only [if_true] at hw
+    cases hw
+  · intro r' y hchain hstrong hdefs o henv
+    by_cases hrx : r' = x
+    · subst hrx
+      simp only [if_true] at henv
+      cases henv
+    · rcases hdefs with ⟨-, hdefs⟩ | ⟨hcon, -⟩
+      · simp only [hrx, if_false] at henv
+        exact h.chainLatest r' y hchain hstrong hdefs o henv
+      · exact absurd hcon hrx
+
+/-- A chain method that returns its receiver object: the result
+is the receiver's holder, and its chain origin is the
+receiver's. -/
+theorem Inv.step_call_returns_self {p : Prog} (hwf : p.wf = true)
+    (hshape : Shape p) {s : CState} (h : Inv p s)
+    {x ei r o : Nat} {fresh : Bool} {e : Entry}
+    (hx : (instrsOf p s.blk)[s.idx]? = some x)
+    (hop : p.ops[x]? = some (.call ei (some r) fresh))
+    (hcat : catalog[ei]? = some e)
+    (hrecv : e.recv ≠ .none ∧ s.defs r)
+    (henv_r : s.env r = .obj o)
+    (heffect : e.effect = .returnsSelf) :
+    ∃ h' : Inv p (callNext s x (some (.obj o)) s.heap),
+      h'.R = h.R ∧ h'.ghost = h.ghost.seqExec (s.blk, s.idx) ∧
+      h'.a = abstractStates p (s.blk, s.idx + 1) := by
+  have hvalsx : ∀ t, h.a.vals r t →
+      (abstractStates p (s.blk, s.idx + 1)).vals x t := by
+    intro t ht
+    apply vals_next_call hx hop hcat
+    unfold callTransfer
+    simp only [heffect, AState.setVal]
+    rwa [← h.a_eq_of_instr hx]
+  refine h.step_call_heap_same hwf hshape hx hop hcat hrecv ?_ ?_ ?_
+    ?_ ?_ ?_ ?_
+  · intro heff
+    rcases heff with heff | heff <;> rw [heffect] at heff <;>
+      cases heff
+  · intro v hv hdefs
+    rcases hv with rfl | ⟨param, arg, hlit, -⟩
+    · obtain ⟨t, hval, ht⟩ := h.alpha.1 r hrecv.2
+      rw [henv_r] at hval
+      exact ⟨t, by simpa using hval, hvalsx t ht⟩
+    · rw [hop] at hlit
+      cases hlit
+  · intro w T hholder hw hT hdefs
+    refine Or.inl ⟨h.a.vals r, ?_, fun t ht => ?_,
+      h.holder_token_exists ?_⟩
+    · rw [hw]
+      simp only [if_true]
+      rw [← henv_r]
+      exact Holder.env hrecv.2 (h.defsOperandOK r hrecv.2)
+    · rw [hT]
+      exact hvalsx t ht
+    · rw [hw]
+      simp only [if_true]
+      rw [← henv_r]
+      exact Holder.env hrecv.2 (h.defsOperandOK r hrecv.2)
+  · intro w T hholder hw hT hdefs
+    refine Or.inl ⟨h.a.vals r, ?_, fun t ht => ?_,
+      h.holder2_token_exists ?_⟩
+    · rw [hw]
+      simp only [if_true]
+      rw [← henv_r]
+      exact Holder2.env hrecv.2 (h.defsOperandOK r hrecv.2)
+    · rw [hT]
+      exact hvalsx t ht
+    · rw [hw]
+      simp only [if_true]
+      rw [← henv_r]
+      exact Holder2.env hrecv.2 (h.defsOperandOK r hrecv.2)
+  · intro T haddr hT hdefs inst path hw
+    simp only [if_true] at hw
+    cases hw
+  · intro inst path o' path' hR hpath T path₀ hT hdefs hw
+    simp only [if_true] at hw
+    cases hw
+  · intro r' y hchain hstrong hdefs o' henv
+    by_cases hrx : r' = x
+    · subst hrx
+      simp only [if_true] at henv
+      cases henv
+      exact h.chainLatest r y
+        (chainOrigin_call_back hop hcat (Or.inl heffect) hchain)
+        hstrong hrecv.2 o henv_r
+    · rcases hdefs with ⟨-, hdefs⟩ | ⟨hcon, -⟩
+      · simp only [hrx, if_false] at henv
+        exact h.chainLatest r' y hchain hstrong hdefs o' henv
+      · exact absurd hcon hrx
+
+/-- An unrelated call with a result: the result holds the
+unknown token, which is silent for no exception and is no
+address, and a cell reading goes through the unknown-token
+alternative. -/
+theorem Inv.step_call_unrelated {p : Prog} (hwf : p.wf = true)
+    (hshape : Shape p) {s : CState} (h : Inv p s)
+    {x ei : Nat} {recv : Option Nat} {fresh : Bool} {e : Entry}
+    {v : CVal}
+    (hx : (instrsOf p s.blk)[s.idx]? = some x)
+    (hop : p.ops[x]? = some (.call ei recv fresh))
+    (hcat : catalog[ei]? = some e)
+    (hrecv : match recv with
+      | none => e.recv = .none
+      | some r => e.recv ≠ .none ∧ s.defs r)
+    (heffect : e.effect = .unrelated)
+    (hresult : e.result ≠ .none) :
+    ∃ h' : Inv p (callNext s x (some v) s.heap),
+      h'.R = h.R ∧ h'.ghost = h.ghost.seqExec (s.blk, s.idx) ∧
+      h'.a = abstractStates p (s.blk, s.idx + 1) := by
+  have hmk : makesObject e = false := by
+    unfold makesObject
+    simp only [heffect]
+  have hunknownvals : (abstractStates p (s.blk, s.idx + 1)).vals x
+      .unknown := by
+    apply vals_next_call hx hop hcat
+    unfold callTransfer
+    cases recv with
+    | none =>
+      simp only [hrecv, hmk, Bool.false_eq_true, if_false, hresult,
+        AState.setVal]
+      trivial
+    | some r =>
+      simp only [heffect, hresult, if_false, AState.setVal]
+      obtain ⟨t, -, ht⟩ := h.alpha.1 r hrecv.2
+      refine ⟨⟨t, ?_⟩, trivial⟩
+      rwa [← h.a_eq_of_instr hx]
+  refine h.step_call_heap_same hwf hshape hx hop hcat hrecv ?_ ?_ ?_
+    ?_ ?_ ?_ ?_
+  · intro heff
+    rcases heff with heff | heff <;> rw [heffect] at heff <;>
+      cases heff
+  · intro v' hv hdefs
+    rcases hv with rfl | ⟨param, arg, hlit, -⟩
+    · refine ⟨.unknown, ?_, hunknownvals⟩
+      simp only [if_true]
+      cases v <;> trivial
+    · rw [hop] at hlit
+      cases hlit
+  · intro w T hholder hw hT hdefs
+    refine Or.inr ⟨fun except hsil o bobj hw' htok hval => ?_,
+      fun except hsil hnotsil o hw' hval hstrong => ?_⟩ <;>
+      rw [hT] at hsil
+    · rcases hsil .unknown hunknownvals with hcon | hsil
+      · cases hcon
+      · cases hsil
+    · rcases hsil .unknown hunknownvals with hcon | hsil
+      · cases hcon
+      · cases hsil
+  · intro w T hholder hw hT hdefs
+    refine Or.inr ⟨fun except hsil o bobj hw' htok hval => ?_,
+      fun except hsil hnotsil o hw' hval hstrong => ?_⟩ <;>
+      rw [hT] at hsil
+    · rcases hsil .unknown hunknownvals with hcon | hsil
+      · cases hcon
+      · cases hsil
+    · rcases hsil .unknown hunknownvals with hcon | hsil
+      · cases hcon
+      · cases hsil
+  · intro T haddr hT hdefs inst path hw
+    rw [hT] at haddr
+    obtain ⟨c, hcon⟩ := haddr .unknown hunknownvals
+    cases hcon
+  · intro inst path o path' hR hpath T path₀ hT hdefs hw
+    refine Or.inr ⟨?_, ?_, ?_⟩
+    · rw [hT]
+      exact hunknownvals
+    · intro v' hcell
+      obtain ⟨hsome, -⟩ := h.alphaCellsToken inst path o path' hR
+        hpath
+      obtain ⟨t, ht, ha⟩ := hsome v' hcell
+      exact ⟨t, ht, Or.inl (h.cells_next_call hx hop hcat
+        (by cases recv with
+          | none => exact Or.inr hrecv
+          | some r => exact Or.inl (by simp)) ha)⟩
+    · intro hcell
+      obtain ⟨-, hnone⟩ := h.alphaCellsToken inst path o path' hR
+        hpath
+      rcases hnone hcell with ha | ha
+      · exact Or.inl (h.cells_next_call hx hop hcat
+          (by cases recv with
+            | none => exact Or.inr hrecv
+            | some r => exact Or.inl (by simp)) ha)
+      · exact Or.inr (Or.inl (h.cells_next_call hx hop hcat
+          (by cases recv with
+            | none => exact Or.inr hrecv
+            | some r => exact Or.inl (by simp)) ha))
+  · intro r y hchain hstrong hdefs o henv
+    by_cases hrx : r = x
+    · subst hrx
+      have hback : e.effect ≠ .returnsSelf ∧
+          e.effect ≠ .setsSlot true := by
+        constructor <;> intro hcon <;> rw [heffect] at hcon <;>
+          cases hcon
+      rw [chainOrigin_call_none hop hcat hmk hback] at hchain
+      cases hchain
+    · rcases hdefs with ⟨-, hdefs⟩ | ⟨hcon, -⟩
+      · simp only [hrx, if_false] at henv
+        exact h.chainLatest r y hchain hstrong hdefs o henv
+      · exact absurd hcon hrx
+
+
 end Abstract
 
 end ZerologLintCtx

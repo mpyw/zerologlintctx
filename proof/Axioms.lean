@@ -81,7 +81,11 @@ import ZerologLintCtx
 #print axioms ZerologLintCtx.Abstract.Inv.root_addr
 #print axioms ZerologLintCtx.Abstract.Inv.step_call_aux
 #print axioms ZerologLintCtx.Abstract.Inv.step_call_heap_same
+#print axioms ZerologLintCtx.Abstract.Inv.step_call_nil_result
+#print axioms ZerologLintCtx.Abstract.Inv.step_call_no_result
+#print axioms ZerologLintCtx.Abstract.Inv.step_call_returns_self
 #print axioms ZerologLintCtx.Abstract.Inv.step_call_same_R
+#print axioms ZerologLintCtx.Abstract.Inv.step_call_unrelated
 #print axioms ZerologLintCtx.Abstract.Inv.step_deferFn
 #print axioms ZerologLintCtx.Abstract.Inv.step_enter
 #print axioms ZerologLintCtx.Abstract.Inv.step_entry

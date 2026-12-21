@@ -240,6 +240,11 @@ func (ctx *fixpointContext) transferMakeZerologValue(st *domain.State, instr ssa
 	if recv.HasToken(domain.TokenNil) && len(recv.Points.Tokens) > 1 {
 		val.AddToken(domain.TokenNil)
 	}
+	// An unknown receiver may be nil, and a copy of a nil event is
+	// nil: the result of an event-making call may be nil.
+	if result == zerologapi.TypeEvent && recv.HasToken(domain.TokenUnknown) {
+		val.AddToken(domain.TokenNil)
+	}
 	if len(recv.Points.Tokens) == 1 && recv.HasToken(domain.TokenNil) {
 		return domain.TokenValue(domain.TokenNil)
 	}

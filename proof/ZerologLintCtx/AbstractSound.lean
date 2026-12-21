@@ -879,7 +879,8 @@ theorem callTransfer_mono {p : Prog} {s s' : AState} {x : Nat}
           ((∃ o, s.vals r (.obj o)) ∨ s.vals r .unknown ∨
             ((s.vals r .nil ∨ ∃ c, s.vals r (.addr c)) ∧
               e.result ≠ .event)) ∧ t = .obj (.site x) ∨
-          (s.vals r .nil ∧ e.result = .event ∧ t = .nil) ∨
+          ((s.vals r .nil ∨ s.vals r .unknown) ∧ e.result = .event ∧
+            t = .nil) ∨
           ((∃ c, s.vals r (.addr c)) ∧ t = .unknown))).le
         ((({ s' with cells := fun c t => s'.cells c t ∨
             (c.obj = .site x ∧ t = .nil) } : AState).joinProv
@@ -892,7 +893,8 @@ theorem callTransfer_mono {p : Prog} {s s' : AState} {x : Nat}
           ((∃ o, s'.vals r (.obj o)) ∨ s'.vals r .unknown ∨
             ((s'.vals r .nil ∨ ∃ c, s'.vals r (.addr c)) ∧
               e.result ≠ .event)) ∧ t = .obj (.site x) ∨
-          (s'.vals r .nil ∧ e.result = .event ∧ t = .nil) ∨
+          ((s'.vals r .nil ∨ s'.vals r .unknown) ∧ e.result = .event ∧
+            t = .nil) ∨
           ((∃ c, s'.vals r (.addr c)) ∧ t = .unknown))) := by
       refine AState.setVal_mono (AState.joinProv_mono ?_ ?_) ?_
       · exact ⟨h.1, fun c t ht => ht.elim
@@ -917,7 +919,10 @@ theorem callTransfer_mono {p : Prog} {s s' : AState} {x : Nat}
             rcases hnil with hnil | ⟨c, hc⟩
             · exact Or.inl (h.1 r _ hnil)
             · exact Or.inr ⟨c, h.1 r _ hc⟩
-        · exact Or.inr (Or.inl ⟨h.1 r _ hnil, hresult, rfl⟩)
+        · refine Or.inr (Or.inl ⟨?_, hresult, rfl⟩)
+          rcases hnil with hnil | hunknown
+          · exact Or.inl (h.1 r _ hnil)
+          · exact Or.inr (h.1 r _ hunknown)
         · exact Or.inr (Or.inr ⟨⟨c, h.1 r _ hc⟩, rfl⟩)
     cases heffect : e.effect with
     | writes =>
@@ -5451,7 +5456,10 @@ theorem transfer_vals_subset {p : Prog} {s a : AState} {x y : Nat}
                     rcases hnil with hnil | ⟨c, hc'⟩
                     · exact Or.inl (hv r _ hnil)
                     · exact Or.inr ⟨c, hv r _ hc'⟩
-                · exact Or.inr (Or.inl ⟨hv r _ hnil, hres, rfl⟩)
+                · refine Or.inr (Or.inl ⟨?_, hres, rfl⟩)
+                  rcases hnil with hnil | hunknown
+                  · exact Or.inl (hv r _ hnil)
+                  · exact Or.inr (hv r _ hunknown)
                 · exact Or.inr (Or.inr ⟨⟨c, hv r _ hc'⟩, rfl⟩)
               · simp only [hy, if_false] at h ⊢
                 exact hv y t h
@@ -5517,7 +5525,10 @@ theorem transfer_vals_subset {p : Prog} {s a : AState} {x y : Nat}
                   rcases hnil with hnil | ⟨c, hc'⟩
                   · exact Or.inl (hv r _ hnil)
                   · exact Or.inr ⟨c, hv r _ hc'⟩
-              · exact Or.inr (Or.inl ⟨hv r _ hnil, hres, rfl⟩)
+              · refine Or.inr (Or.inl ⟨?_, hres, rfl⟩)
+                rcases hnil with hnil | hunknown
+                · exact Or.inl (hv r _ hnil)
+                · exact Or.inr (hv r _ hunknown)
               · exact Or.inr (Or.inr ⟨⟨c, hv r _ hc'⟩, rfl⟩)
             · simp only [hy, if_false] at h ⊢
               exact hv y t h

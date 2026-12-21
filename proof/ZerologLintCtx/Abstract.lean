@@ -1096,7 +1096,7 @@ def callTransfer (p : Prog) (s : AState) (x : Nat) (e : Entry) (recv : Option Na
         ((∃ o, rv (.obj o)) ∨ rv .unknown ∨
           ((rv .nil ∨ ∃ c, rv (.addr c)) ∧ e.result ≠ .event)) ∧
           t = .obj (.site x) ∨
-        (rv .nil ∧ e.result = .event ∧ t = .nil) ∨
+        ((rv .nil ∨ rv .unknown) ∧ e.result = .event ∧ t = .nil) ∨
         ((∃ c, rv (.addr c)) ∧ t = .unknown)
       (({ s with cells := fun c t => s.cells c t ∨
           (c.obj = .site x ∧ t = .nil) } : AState).joinProv
