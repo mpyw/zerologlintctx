@@ -31,7 +31,8 @@ var programInPlaceOrigins = []string{
 // given a context in place by Ctx calls whose result is not used, in branches
 // and loops, under nil checks, on what Event.Discard returns, on another
 // variable that is the same event, and given a fresh context on another
-// variable that shares an event, with returns in branches, and terminators
+// variable that shares an event, then maybe the context in scope on the same
+// variable or another, with returns in branches, and terminators
 // deferred where no branch or loop is around them. It draws each choice from
 // t, so that rapid shrinks a failing function to a small one: the first of
 // each choice is the simplest.
@@ -185,7 +186,9 @@ func (g *programInPlaceGen) statement(depth int, inLoop bool) {
 		// branch, so that it is a Phi, then another that takes the first
 		// in a branch, so that it is a Phi with the first as an edge. A
 		// Ctx call given a fresh context on one, and a terminator on the
-		// other, before the call or after it.
+		// other, before the call or after it. After the fresh call, the
+		// shape of #467: a Ctx call given ctx on the same variable, which
+		// undoes it, or on another.
 		x, y := g.event(), g.event()
 		g.line("if %s {", g.cond())
 		g.line("\t%s = %s", x, g.event())
@@ -203,6 +206,9 @@ func (g *programInPlaceGen) statement(depth int, inLoop bool) {
 			return
 		}
 		g.line("%s.Ctx(context.Background())", fresh)
+		if rapid.Bool().Draw(g.t, "ctx after the fresh call") {
+			g.line("%s.Ctx(ctx)", rapid.SampledFrom([]string{fresh, fresh, g.event()}).Draw(g.t, "ctx receiver"))
+		}
 		g.line("%s.Msg(\"m\")", term)
 	case 9:
 		// An event that gets its context in a branch, and another

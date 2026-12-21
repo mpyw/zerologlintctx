@@ -172,6 +172,18 @@ def progOf (j : Json) : Except String Prog := do
   unless p.wf do throw "the program is not well formed"
   return p
 
+/-- The instructions that the path that carries `c` visits, going back from
+the point before the `k`th instruction of `instrs` and remembering `m` there,
+each with what it remembers there: down to the top of the block, or to the
+first one where it does not go on. -/
+def ZerologLintCtx.Prog.visits (p : Prog) (w : WalkFor) (c : Nat) (instrs : List Nat) :
+    Nat → Option Nat → List (Nat × Option Nat)
+  | 0, _ => []
+  | k + 1, m =>
+    match instrs[k]? with
+    | none => p.visits w c instrs k m
+    | some x => (x, m) :: if p.visit w c m x == .on then p.visits w c instrs k (p.setPast m x) else []
+
 /-- What the walks for the terminator `t` met, by name: each way a path ends
 or is dropped, on the paths the walks take. The test requires each name on
 enough terminators, so that a guard of the walk no program reaches is not
@@ -189,47 +201,47 @@ def ZerologLintCtx.Prog.inPlaceMet (p : Prog) (t : Nat) : List String :=
         -- the walk is good only since a fresh `Ctx` call that can run on `a`
         -- cannot run before the point
         let freshAfter := !w.fresh && p.walkGood w bt it && !p.walkGood { w with fresh := true } bt it
-        let items := (bt, it, r) :: (p.walkSet w bt it).map fun bc => (bc.1, p.blockLen bc.1, bc.2)
-        items.flatMap fun (b, k, c) =>
+        let items := (bt, it, r, none) :: (p.walkSet w bt it).map fun bc => (bc.1, p.blockLen bc.1, bc.2.1, bc.2.2)
+        items.flatMap fun (b, k, c, m0) =>
           match p.blocks[b]? with
           | none => []
           | some blk =>
-            let ends := (List.range k).flatMap fun m =>
-              match blk.instrs[m]? with
-              | none => []
-              | some x =>
-                if (List.range k).all fun m' => decide (m' ≤ m) || (blk.instrs[m']?).all fun y => p.visit w c y == .on then
-                  match p.ctxCallOn w x c with
-                  | .set =>
-                    let rv := (p.ctxCallOf x).map (·.1) |>.getD x
-                    let byRoot := match p.phiOf c, p.phiOf rv with
-                      | some φ, some ψ => p.rootOf φ == p.rootOf ψ
-                      | _, _ => false
-                    -- the call counts only since a nil check rules nil out (#447)
-                    (if p.mayNil rv && !byRoot then ["set by a nil check"] else []) ++
-                      -- the call counts only since its Phi has the root of the
-                      -- carried one (#448)
-                      (if byRoot && p.phiOf c != p.phiOf rv && !(p.sources rv == [a] && !p.mayNil rv) then
-                        ["set by the same root"]
-                      else []) ++ ["set"]
-                  | .fresh =>
-                    let rv := (p.ctxCallOf x).map (·.1) |>.getD x
-                    if a ∈ p.sources rv then
-                      -- the call is on another Phi that shares the event with
-                      -- the carried one: an edge of it (#431), or one that takes
-                      -- it as an edge (#438)
-                      let other := match p.phiOf c, p.phiOf rv with
-                        | some φ, some ψ =>
-                          if φ == ψ then []
-                          else if (p.evReach φ).contains ψ then ["fresh on an edge of the carried Phi"]
-                          else if (p.evReach ψ).contains φ then ["fresh on a Phi with the carried one as an edge"]
-                          else []
-                        | _, _ => []
-                      other ++ ["fresh"]
-                    else ["fresh on the carried Phi"]
-                  | .none => if x = a then [if inChain then "origin in a chain with context" else "origin"] else []
+            let ends := (p.visits w c blk.instrs k m0).flatMap fun (x, m) =>
+              match p.ctxCallOn w x c m with
+              | .set =>
+                let rv := (p.ctxCallOf x).map (·.1) |>.getD x
+                let byRoot := match p.phiOf c, p.phiOf rv with
+                  | some φ, some ψ => p.rootOf φ == p.rootOf ψ
+                  | _, _ => false
+                -- the call counts only since a nil check rules nil out (#447)
+                (if p.mayNil rv && !byRoot then ["set by a nil check"] else []) ++
+                  -- the call counts only since its Phi has the root of the
+                  -- carried one (#448)
+                  (if byRoot && p.phiOf c != p.phiOf rv && !(p.sources rv == [a] && !p.mayNil rv) then
+                    ["set by the same root"]
+                  else []) ++ ["set"]
+              | .fresh =>
+                let rv := (p.ctxCallOf x).map (·.1) |>.getD x
+                if a ∈ p.sources rv then
+                  -- the call is on another Phi that shares the event with
+                  -- the carried one: an edge of it (#431), or one that takes
+                  -- it as an edge (#438)
+                  let other := match p.phiOf c, p.phiOf rv with
+                    | some φ, some ψ =>
+                      if φ == ψ then []
+                      else if (p.evReach φ).contains ψ then ["fresh on an edge of the carried Phi"]
+                      else if (p.evReach ψ).contains φ then ["fresh on a Phi with the carried one as an edge"]
+                      else []
+                    | _, _ => []
+                  other ++ ["fresh"]
+                else ["fresh on the carried Phi"]
+              | .none =>
+                if x = a then [if inChain then "origin in a chain with context" else "origin"]
+                -- a fresh call that a Ctx call given the context in
+                -- scope on the same value after it undoes (#467)
+                else if p.ctxCallOn w x c none == .fresh then ["fresh undone by a set on the same value"]
                 else []
-            let edges := if p.scanDown w c blk.instrs k != .on then [] else
+            let edges := if (p.scanDown w c blk.instrs k m0).1 != .on then [] else
               if blk.preds.isEmpty then ["entry"] else
               (List.range blk.preds.length).flatMap fun j =>
                 blk.phis.flatMap fun φ =>

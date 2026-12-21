@@ -233,6 +233,10 @@ func TestCtxInPlaceAgreesWithLean(t *testing.T) {
 		// takes it as an edge.
 		"walk met fresh on an edge of the carried Phi":            0.012,
 		"walk met fresh on a Phi with the carried one as an edge": 0.012,
+		// #467: a fresh Ctx call that a Ctx call given ctx on the same
+		// value after it undoes.
+		"walk met fresh undone by a set on the same value":         0.004,
+		"walk met fresh undone by a set on the same value, silent": 0.0015,
 	} {
 		if float64(shapes[name]) < share*float64(terms) {
 			t.Errorf("%d of %d terminators had %s, want at least %.1f%%", shapes[name], terms, name, share*100)

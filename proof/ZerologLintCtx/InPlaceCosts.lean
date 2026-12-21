@@ -2,7 +2,7 @@ import ZerologLintCtx.InPlaceSound
 import ZerologLintCtx.Guards
 
 /-!
-# The programs that #414, #416, #423, #431, #438, #442, #446, #447 and #448 found
+# The programs that #414, #416, #423, #431, #438, #442, #446, #447, #448 and #467 found
 
 `inPlace_sound` once asked three things of the events the receiver can be,
 and each had a program here on which the analyzer was silent, and a run that
@@ -16,8 +16,8 @@ for #416 already reports. `TestCtxInPlaceAgreesWithLean`
 holds the analyzer to `Prog.silentAt`, so the analyzer reports each of these
 too.
 
-#446, #447 and #448 are the other way: programs on which the analyzer reported a
-terminator that every run logs with context. Each stays as a theorem that the
+#446, #447, #448 and #467 are the other way: programs on which the analyzer
+reported a terminator that every run logs with context. Each stays as a theorem that the
 analyzer is silent, which `inPlace_sound` says is right.
 
 The Go form of each is in the issue it names, and in
@@ -400,6 +400,53 @@ theorem inPlace_freshOnEdgePhiAfter_silent :
   have hwf : freshOtherPhiAfterProg.wfPlace = true := by decide +kernel
   have hs : freshOtherPhiAfterProg.silentAt 9 = true := by decide +kernel
   exact ⟨hwf, rfl, hs, inPlace_sound _ hwf rfl hs⟩
+
+/-! ## #467: a `Ctx` call on the same value undoes a fresh one -/
+
+/-- The program of #431 with a `Ctx` call given the context in scope on `f`
+after the fresh one, or, with `setFirst`, before it:
+
+```go
+f := logger.Info().Ctx(ctx)
+if a {
+    f = logger.Warn().Ctx(ctx)
+}
+e := logger.Error().Ctx(ctx)
+if b {
+    e = f
+}
+f.Ctx(context.Background()) // setFirst: f.Ctx(ctx)
+f.Ctx(ctx)                  // setFirst: f.Ctx(context.Background())
+e.Msg("x")                  // silent; setFirst: reported
+```
+
+The call given `ctx` counts for no event `e` can be: `f` can be two events,
+and is not the Phi the walk carries. It runs on the event `f` is, as the fresh
+call does, so it gives that event back the context. -/
+def undoFreshProg (setFirst : Bool) : Prog where
+  ops := [opNew, opOn .logger "Info" 0, opOn .event "Ctx" 1, opOn .logger "Warn" 0, opOn .event "Ctx" 3,
+    .phi [2, 4], opOn .logger "Error" 0, opOn .event "Ctx" 6, .phi [7, 5],
+    opOn .event "Ctx" 5 !setFirst, opOn .event "Ctx" 5 setFirst, opOn .event "Msg" 8]
+  blocks := [blk [] [] [0, 1, 2] [1, 2], blk [0] [] [3, 4] [2], blk [0, 1] [5] [6, 7] [3, 4],
+    blk [2] [] [] [4], blk [2, 3] [8] [9, 10, 11] []]
+
+/-- **A `Ctx` call given the context in scope on the value of a fresh one
+before it undoes it (#467).** The analyzer is silent, and `inPlace_sound` says
+each run that gets to the terminator logs an event with context. With the two
+calls the other way, the analyzer reports it, and a run where `e` is the event
+`f` is logs it with no context. -/
+theorem inPlace_undoFresh_silent :
+    (undoFreshProg false).wfPlace = true ∧ (undoFreshProg false).termRecv 11 = some 8 ∧
+      (undoFreshProg false).silentAt 11 = true ∧
+      (∀ s g, GReach (undoFreshProg false) s g → (undoFreshProg false).pointOf 11 = some (s.blk, s.idx) →
+        (g.logged 8).ok Sources.all) ∧
+      (undoFreshProg true).silentAt 11 = false ∧
+      ∃ s g, GReach (undoFreshProg true) s g ∧ (undoFreshProg true).pointOf 11 = some (s.blk, s.idx) ∧
+        ¬ (g.logged 8).ok Sources.all := by
+  have hwf : (undoFreshProg false).wfPlace = true := by decide +kernel
+  have hs : (undoFreshProg false).silentAt 11 = true := by decide +kernel
+  exact ⟨hwf, rfl, hs, inPlace_sound _ hwf rfl hs, by decide +kernel,
+    Prog.bad_of_badGhostRun (picks := [0, 0, 0, 1, 0, 0, 0, 0, 0, 0]) (by decide +kernel)⟩
 
 /-! ## #442: a `Ctx` call on what `Event.Discard` returns -/
 

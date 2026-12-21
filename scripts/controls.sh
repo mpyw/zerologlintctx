@@ -494,6 +494,29 @@ control "a fresh Ctx call keeps to the event alone for a receiver read from memo
 control "a fresh Ctx call does not see a Phi through a read of it" internal/chain/event.go \
     's/if phi, ok := q\.ix\.phiOf\(carried\); ok \{\n\t\tcarried = phi/if phi, ok := q.ix.phiOf(carried); ok \&\& false {\n\t\tcarried = phi/' \
     go test -count=1 -run 'TestZerolog/(freshctx|deferred)' .
+# #467: a Ctx call given the context in scope on the same value after a fresh
+# one undoes it. This is the rule before #467. The generator draws the shape,
+# and the fixtures have the issue's programs. The Lean model's own ctxCallOn
+# with that rule does not build: inPlace_undoFresh_silent and
+# deferred_undoFresh_silent decide their programs are silent.
+control "a Ctx call given ctx on the value of a fresh one after it does not undo it" internal/chain/event.go \
+    's/return set != nil && cc\.value == set/return false/' \
+    go test -tags leanmodel -count=1 -run 'TestCtxInPlaceAgreesWithLean|TestZerolog/freshctx' -rapid.shrinktime=1s -rapid.nofailfile .
+control "the walk to the returns after a defer does not undo a fresh Ctx call" internal/chain/event.go \
+    's/\t\t\t\tp\.found = p\.before\n/\t\t\t\t_ = p.before\n/' \
+    go test -count=1 -run 'TestZerolog/deferred' .
+control "the walk to the returns after a defer undoes a fresh Ctx call after a Ctx call on another value" internal/chain/event.go \
+    's/\t\t\t\tp\.found = p\.before\n\t\t\t\}\n\t\t\tp\.undo = nil/\t\t\t\tp.found = p.before\n\t\t\t}/' \
+    go test -count=1 -run 'TestZerolog/deferred' .
+# A Phi made again around a loop holds another event. The model has no loop
+# that a theorem is about, and the generator seldom draws the two calls around
+# one, so the fixtures catch these.
+control "the walk back keeps the value of a Ctx call past where it is made again" internal/chain/event.go \
+    's/ok && v == p\.set \{/ok \&\& false {/' \
+    go test -count=1 -run 'TestZerolog/freshctx' .
+control "the walk to the returns after a defer keeps the value of a fresh Ctx call past where it is made again" internal/chain/event.go \
+    's/ok && v == p\.undo \{/ok \&\& false {/' \
+    go test -count=1 -run 'TestZerolog/deferred' .
 # #414: the differential test meets it on some seeds only, not on its own
 # since the shape of #431 joined the generator, so the fixtures check it too.
 control "an edge with context of its own ends a path before a fresh Ctx call" internal/chain/event.go \
@@ -520,7 +543,7 @@ control "a deferred terminator is checked where it is deferred, against Chain.le
 # The generator meets the program of #427 on some seeds only, so its fixture
 # is the check.
 control "the walk to the returns after a defer drops the receiver" internal/chain/event.go \
-    's/q\.ctxCallOn\(instr, src, p\.carried, false\)/q.ctxCallOn(instr, src, nil, false)/' \
+    's/q\.ctxCallOn\(instr, src, p\.carried, nil, false\)/q.ctxCallOn(instr, src, nil, nil, false)/' \
     go test -count=1 -run 'TestZerolog/deferred' .
 # A defer in a loop, which the generator does not write, so its fixtures are
 # the check (eventQuery.carriedOn).

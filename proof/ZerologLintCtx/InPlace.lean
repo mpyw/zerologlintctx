@@ -236,17 +236,40 @@ def Prog.counts (p : Prog) (rv a c b : Nat) : Bool :=
     | some φ, some ψ => p.rootOf φ == p.rootOf ψ
     | _, _ => false)
 
-/-- `ctxCallOn` (`event.go`), for a walk that carries `c` at `x`: a `Ctx` call
-given a fresh context replaces the context of `a` when it can run on `a`
-(`freshOn`, #416), as on another Phi that shares `a` with the one `c` is (#431,
-#438), or runs on the Phi that the path carries (`onCarried`). One given the
-context in scope sets it when it counts. -/
-def Prog.ctxCallOn (p : Prog) (w : WalkFor) (x c : Nat) : CtxOn :=
+/-- `ctxCallOn` (`event.go`), for a walk that carries `c` at `x`, and
+remembers `m` (`eventPath.set`, `Prog.setPast`): a `Ctx` call given a fresh
+context replaces the context of `a` when it can run on `a` (`freshOn`, #416),
+as on another Phi that shares `a` with the one `c` is (#431, #438), or runs on
+the Phi that the path carries (`onCarried`), unless it runs on `m`
+(`undoneBy`, #467): a `Ctx` call given the context in scope on `m` runs after
+it on the path, on the same event, and gives it back the context. One given
+the context in scope sets it when it counts. -/
+def Prog.ctxCallOn (p : Prog) (w : WalkFor) (x c : Nat) (m : Option Nat) : CtxOn :=
   match p.ctxCallOf x with
   | some (rv, true) =>
-    if w.a ∈ p.sources rv || ((p.phiOf c).isSome && p.phiOf c == p.phiOf rv) then .fresh else .none
+    if m == some rv then .none
+    else if w.a ∈ p.sources rv || ((p.phiOf c).isSome && p.phiOf c == p.phiOf rv) then .fresh else .none
   | some (rv, false) => if p.counts rv w.a c (p.defBlk x) then .set else .none
   | none => .none
+
+/-- What a path remembers before `x`, going back, when it remembers `m` after
+it (`carrySet`): the receiver of the first `Ctx` call given the context in
+scope after the point, while nothing between makes it again. Such a call at
+`x` is the first one. Where `x` makes `m`, the path forgets it: a call before
+is on a value made before, which may be another event. -/
+def Prog.setPast (p : Prog) (m : Option Nat) (x : Nat) : Option Nat :=
+  match p.ctxCallOf x with
+  | some (rv, false) => some rv
+  | _ => if m == some x then none else m
+
+/-- What a path remembers going on from the top of `b` into a block before
+it, when it remembers `m` there: none when `m` is a Phi of `b`, which `b`
+makes there. The analyzer visits a Phi as an instruction, which
+`Prog.setPast` is for. -/
+def Block.clearSet (b : Block) (m : Option Nat) : Option Nat :=
+  match m with
+  | some v => if b.phis.contains v then none else m
+  | none => none
 
 /-! ## The walk back -/
 
@@ -257,29 +280,30 @@ inductive WStep where
   | abort
   deriving DecidableEq, Repr
 
-/-- What the path that carries `c` does at the instruction `x`. A `Ctx` call
-that sets the context ends it. One given a fresh context ends the walk, which
-is then not good. Where the origin is made, the walk is not good without
-context in the chain (`ctxRunsBefore`), and the path ends with it
-(`freshCtxLastBefore`). -/
-def Prog.visit (p : Prog) (w : WalkFor) (c x : Nat) : WStep :=
-  match p.ctxCallOn w x c with
+/-- What the path that carries `c`, and remembers `m`, does at the
+instruction `x`. A `Ctx` call that sets the context ends it. One given a fresh
+context ends the walk, which is then not good. Where the origin is made, the
+walk is not good without context in the chain (`ctxRunsBefore`), and the path
+ends with it (`freshCtxLastBefore`). -/
+def Prog.visit (p : Prog) (w : WalkFor) (c : Nat) (m : Option Nat) (x : Nat) : WStep :=
+  match p.ctxCallOn w x c m with
   | .set => .stop
   | .fresh => .abort
   | .none => if x = w.a then (if w.inChain then .stop else .abort) else .on
 
 /-- The path that carries `c` at the point before the `k`th instruction of
-`instrs`, going back: it visits the instructions before the point, latest
-first, until one does not go on. `on` when it gets to the top. -/
-def Prog.scanDown (p : Prog) (w : WalkFor) (c : Nat) (instrs : List Nat) : Nat → WStep
-  | 0 => .on
-  | k + 1 =>
+`instrs`, and remembers `m` there, going back: it visits the instructions
+before the point, latest first, until one does not go on. `on` when it gets to
+the top, with what it remembers there. -/
+def Prog.scanDown (p : Prog) (w : WalkFor) (c : Nat) (instrs : List Nat) : Nat → Option Nat → WStep × Option Nat
+  | 0, m => (.on, m)
+  | k + 1, m =>
     match instrs[k]? with
     | some x =>
-      match p.visit w c x with
-      | .on => p.scanDown w c instrs k
-      | s => s
-    | none => p.scanDown w c instrs k
+      match p.visit w c m x with
+      | .on => p.scanDown w c instrs k (p.setPast m x)
+      | s => (s, m)
+    | none => p.scanDown w c instrs k m
 
 /-- A `Ctx` call given a fresh context can run on `a` before the point before
 the `it`th instruction of block `bt` (`freshCallCanRunOn`): the point can run
@@ -336,52 +360,57 @@ def Prog.carriedInto (p : Prog) (b : Block) (j c : Nat) : Nat :=
     else c
   | none => c
 
-/-- Where the path that carries `c` at the point before the `k`th instruction
-of block `b` goes: `none` when the walk ends there not good, and otherwise the
-blocks it goes on into at their end, each with what it carries there. A path
-that gets to the entry ends good: the origin is made in the function, and the
-path does not carry it (`atEntry`). -/
-def Prog.itemOut (p : Prog) (w : WalkFor) (b k c : Nat) : Option (List (Nat × Nat)) :=
+/-- Where the path that carries `cm.1`, and remembers `cm.2`, at the point
+before the `k`th instruction of block `b` goes: `none` when the walk ends there
+not good, and otherwise the blocks it goes on into at their end, each with what
+it carries and remembers there. A path that gets to the entry ends good: the
+origin is made in the function, and the path does not carry it (`atEntry`). -/
+def Prog.itemOut (p : Prog) (w : WalkFor) (b k : Nat) (cm : Nat × Option Nat) :
+    Option (List (Nat × (Nat × Option Nat))) :=
   match p.blocks[b]? with
   | none => some []
   | some blk =>
-    match p.scanDown w c blk.instrs k with
-    | .abort => none
-    | .stop => some []
-    | .on =>
+    match p.scanDown w cm.1 blk.instrs k cm.2 with
+    | (.abort, _) => none
+    | (.stop, _) => some []
+    | (.on, m) =>
       some ((List.range blk.preds.length).filterMap fun j =>
-        if p.edgeCarries w blk j c then (blk.preds[j]?).map fun q => (q, p.carriedInto blk j c)
+        if p.edgeCarries w blk j cm.1 then
+          (blk.preds[j]?).map fun q => (q, (p.carriedInto blk j cm.1, blk.clearSet m))
         else none)
 
 /-- The length of block `b`, where a path enters it from a block after it. -/
 def Prog.blockLen (p : Prog) (b : Nat) : Nat := ((p.blocks[b]?).map (·.instrs.length)).getD 0
 
 /-- Where the paths from the blocks of `S` go. -/
-def Prog.walkNext (p : Prog) (w : WalkFor) (S : List (Nat × Nat)) : List (Nat × Nat) :=
+def Prog.walkNext (p : Prog) (w : WalkFor) (S : List (Nat × (Nat × Option Nat))) :
+    List (Nat × (Nat × Option Nat)) :=
   S.flatMap fun bc => ((p.itemOut w bc.1 (p.blockLen bc.1) bc.2).getD [])
 
 /-- `f` rounds of the walk from the blocks of `S`. -/
-def Prog.walkIter (p : Prog) (w : WalkFor) : Nat → List (Nat × Nat) → List (Nat × Nat)
+def Prog.walkIter (p : Prog) (w : WalkFor) :
+    Nat → List (Nat × (Nat × Option Nat)) → List (Nat × (Nat × Option Nat))
   | 0, S => S
   | f + 1, S =>
     let S' := S ++ (p.walkNext w S).filter (· ∉ S)
     if S'.length = S.length then S else p.walkIter w f S'
 
 /-- The rounds the walk needs at most: each round that is not the last adds a
-pair of a block and a value that a path carries. -/
-def Prog.walkFuel (p : Prog) : Nat := p.blocks.length * (p.ops.length + 1) + 1
+block, with a value that a path carries and what it remembers, a value or
+none. -/
+def Prog.walkFuel (p : Prog) : Nat := p.blocks.length * (p.ops.length + 1) * (p.ops.length + 1) + 1
 
 /-- The blocks the walk from the point before the `k`th instruction of block
-`b` enters, each with what the path carries. -/
-def Prog.walkSet (p : Prog) (w : WalkFor) (b k : Nat) : List (Nat × Nat) :=
-  p.walkIter w p.walkFuel ((p.itemOut w b k w.r).getD [])
+`b` enters, each with what the path carries and remembers. -/
+def Prog.walkSet (p : Prog) (w : WalkFor) (b k : Nat) : List (Nat × (Nat × Option Nat)) :=
+  p.walkIter w p.walkFuel ((p.itemOut w b k (w.r, none)).getD [])
 
 /-- The walk from the point before the `k`th instruction of block `b` is good
 (`ssaflow.WalkBackIn` returns true): no path ends it, from that point or from
 a block it enters, and every block that a path goes on into is one it has
 walked. -/
 def Prog.walkGood (p : Prog) (w : WalkFor) (b k : Nat) : Bool :=
-  match p.itemOut w b k w.r with
+  match p.itemOut w b k (w.r, none) with
   | none => false
   | some S0 =>
     let S := p.walkSet w b k
