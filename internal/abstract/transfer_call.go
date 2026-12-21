@@ -36,7 +36,7 @@ func (ctx *fixpointContext) transferMakeClosure(st *domain.State, instr *ssa.Mak
 	}
 	creation := ctx.transferCreationState(st, obj)
 	if cur, ok := e.closureCreations[obj]; ok {
-		cur.JoinInto(&e.Table, creation, true)
+		cur.JoinInto(&e.ObjectTable, creation, true)
 	} else {
 		e.closureCreations[obj] = creation
 	}
@@ -683,7 +683,7 @@ func (ctx *fixpointContext) transferCall(st *domain.State, instr ssa.Instruction
 		// cells, provenances, concurrent objects and deferred
 		// calls join back.
 		clone.Vals = nil
-		joined.JoinInto(&ctx.e.Table, clone, true)
+		joined.JoinInto(&ctx.e.ObjectTable, clone, true)
 	}
 	st.Cells, st.Prov, st.Concurrent, st.Deferred = joined.Cells, joined.Prov, joined.Concurrent, joined.Deferred
 	st.MustCells, st.MustProv = joined.MustCells, joined.MustProv
@@ -716,7 +716,7 @@ func (ctx *fixpointContext) transferApplyPlan(st *domain.State, instr ssa.Instru
 				e.markEscaped(obj)
 				creation := ctx.transferCreationState(st, obj)
 				if cur, ok := e.closureCreations[obj]; ok {
-					cur.JoinInto(&e.Table, creation, true)
+					cur.JoinInto(&e.ObjectTable, creation, true)
 				} else {
 					e.closureCreations[obj] = creation
 				}
@@ -791,7 +791,7 @@ func (ctx *fixpointContext) transferRegisterDeferred(st *domain.State, instr ssa
 	}
 	seenState := ctx.transferFilteredState(st, roots)
 	if seen, ok := ctx.e.deferredSeen[instr]; ok {
-		seen.state.JoinInto(&ctx.e.Table, seenState, true)
+		seen.state.JoinInto(&ctx.e.ObjectTable, seenState, true)
 		seen.action.JoinInto(action)
 	} else {
 		ctx.e.deferredSeen[instr] = &summaryDeferredSeen{fn: ctx.fn, action: action.Clone().(*deferredSummaryAction), state: seenState}

@@ -52,7 +52,7 @@ func transferDrawState(t *rapid.T, label string) *domain.State {
 }
 
 // transferStateBelow reports a ⊑ b, by the join.
-func transferStateBelow(e *domain.Table, a, b *domain.State) bool {
+func transferStateBelow(e *domain.ObjectTable, a, b *domain.State) bool {
 	joined := a.Clone()
 	joined.JoinInto(e, b, true)
 	return joined.Equal(e, b)
@@ -88,7 +88,7 @@ func TestTransferMonotoneRapid(t *testing.T) {
 		ctx := &fixpointContext{e: e, writes: newFixpointWriteSet()}
 		small := transferDrawState(t, "small")
 		large := small.Clone()
-		large.JoinInto(&e.Table, transferDrawState(t, "extra"), true)
+		large.JoinInto(&e.ObjectTable, transferDrawState(t, "extra"), true)
 		storedSmall := transferDrawValue(t, "storedSmall")
 		storedLarge := storedSmall.Clone()
 		storedLarge.JoinInto(transferDrawValue(t, "storedExtra"))
@@ -100,7 +100,7 @@ func TestTransferMonotoneRapid(t *testing.T) {
 		ctx.transferStoreCell(afterSmall, cell, storedSmall, loggerType, false, true)
 		ctx.writes = newFixpointWriteSet()
 		ctx.transferStoreCell(afterLarge, cell, storedLarge, loggerType, false, true)
-		if !transferStateBelow(&e.Table, afterSmall, afterLarge) {
+		if !transferStateBelow(&e.ObjectTable, afterSmall, afterLarge) {
 			t.Fatal("a weak store is not monotone")
 		}
 

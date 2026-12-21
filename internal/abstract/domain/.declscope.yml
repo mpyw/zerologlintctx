@@ -1,0 +1,10 @@
+# This package's exported names are an API read package-qualified
+# from outside (domain.Value, domain.State), so the naming rule
+# applies to unexported names only. The root config turns exported
+# on because exported names are read bare inside a package; that
+# reason does not hold here, and file namespaces on the exported
+# names would give domain.ValueProv.
+rules:
+  naming:
+    qualify: ondemand
+    exported: false

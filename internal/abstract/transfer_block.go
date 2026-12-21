@@ -458,7 +458,7 @@ func (ctx *fixpointContext) transferValue(st *domain.State, v ssa.Value) domain.
 			ctx.e.recordCallEdge(ctx.fn, v)
 			creation := ctx.transferCreationState(st, obj)
 			if cur, ok := ctx.e.closureCreations[obj]; ok {
-				cur.JoinInto(&ctx.e.Table, creation, true)
+				cur.JoinInto(&ctx.e.ObjectTable, creation, true)
 			} else {
 				ctx.e.closureCreations[obj] = creation
 			}

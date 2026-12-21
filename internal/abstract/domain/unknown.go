@@ -1,6 +1,4 @@
 // Types of the domain: relevance, composites, unknown and zero values.
-//
-//declscope:namespace domain
 package domain
 
 import (
@@ -20,14 +18,14 @@ import (
 // The state holds no token, cell, weak write or provenance for an
 // irrelevant type (the relevance slicing of docs/REDESIGN.md,
 // step 5); a basic value is kept only as a constant.
-func (e *Table) RelevantType(t types.Type) bool {
+func (e *ObjectTable) RelevantType(t types.Type) bool {
 	if t == nil {
 		return false
 	}
 	if v, ok := e.relevantTypes[t]; ok {
 		return v
 	}
-	v, tainted := e.relevantTypeIn(t, make(map[types.Type]bool))
+	v, tainted := e.unknownRelevantTypeIn(t, make(map[types.Type]bool))
 	if !tainted {
 		if e.relevantTypes == nil {
 			e.relevantTypes = make(map[types.Type]bool)
@@ -37,12 +35,12 @@ func (e *Table) RelevantType(t types.Type) bool {
 	return v
 }
 
-// relevantTypeIn is RelevantType under the types
+// unknownRelevantTypeIn is RelevantType under the types
 // already being decided in active: a cycle through a recursive
 // type contributes nothing by itself, and a result that depended
 // on that is tainted and not cached, since the ancestor may yet
 // turn out relevant through another field.
-func (e *Table) relevantTypeIn(t types.Type, active map[types.Type]bool) (bool, bool) {
+func (e *ObjectTable) unknownRelevantTypeIn(t types.Type, active map[types.Type]bool) (bool, bool) {
 	if zerologapi.TypeOf(t) != zerologapi.TypeNone || zerologapi.IsContextType(t) {
 		return true, false
 	}
@@ -57,7 +55,7 @@ func (e *Table) relevantTypeIn(t types.Type, active map[types.Type]bool) (bool, 
 	anyOf := func(ts []types.Type) (bool, bool) {
 		tainted := false
 		for _, ft := range ts {
-			v, tt := e.relevantTypeIn(ft, active)
+			v, tt := e.unknownRelevantTypeIn(ft, active)
 			tainted = tainted || tt
 			if v {
 				return true, tainted
@@ -69,15 +67,15 @@ func (e *Table) relevantTypeIn(t types.Type, active map[types.Type]bool) (bool, 
 	case *types.Basic:
 		return u.Kind() == types.UnsafePointer, false
 	case *types.Pointer:
-		return e.relevantTypeIn(u.Elem(), active)
+		return e.unknownRelevantTypeIn(u.Elem(), active)
 	case *types.Slice:
-		return e.relevantTypeIn(u.Elem(), active)
+		return e.unknownRelevantTypeIn(u.Elem(), active)
 	case *types.Map:
-		return e.relevantTypeIn(u.Elem(), active)
+		return e.unknownRelevantTypeIn(u.Elem(), active)
 	case *types.Chan:
-		return e.relevantTypeIn(u.Elem(), active)
+		return e.unknownRelevantTypeIn(u.Elem(), active)
 	case *types.Array:
-		return e.relevantTypeIn(u.Elem(), active)
+		return e.unknownRelevantTypeIn(u.Elem(), active)
 	case *types.Interface, *types.Signature:
 		// An interface may hold a zerolog value or a func
 		// literal; a func value's summary may write what it
@@ -111,21 +109,23 @@ func BasicType(t types.Type) bool {
 
 // KeepType reports whether the state holds a value of type
 // t at all: a relevant type, or a basic type as a constant.
-func (e *Table) KeepType(t types.Type) bool {
+func (e *ObjectTable) KeepType(t types.Type) bool {
 	return BasicType(t) || e.RelevantType(t)
 }
 
-// typeString names a type with package paths, for unknown
+// unknownTypeString names a type with package paths, for unknown
 // objects, cached by type in the engine.
-func (e *Table) typeString(t types.Type) string {
-	if s, ok := e.typeStrings[t]; ok {
+//
+//declscope:shared // object keys are type strings
+func (e *ObjectTable) unknownTypeString(t types.Type) string {
+	if s, ok := e.unknownTypeStrings[t]; ok {
 		return s
 	}
 	s := types.TypeString(t, func(p *types.Package) string { return p.Path() })
-	if e.typeStrings == nil {
-		e.typeStrings = make(map[types.Type]string)
+	if e.unknownTypeStrings == nil {
+		e.unknownTypeStrings = make(map[types.Type]string)
 	}
-	e.typeStrings[t] = s
+	e.unknownTypeStrings[t] = s
 	return s
 }
 
@@ -175,7 +175,7 @@ func FieldTypes(t types.Type) []types.Type {
 // UnknownValue is a value of type t the analysis cannot see,
 // with no origin it can name: the generic unknown object of its
 // type, summarizing many instances.
-func (e *Table) UnknownValue(t types.Type) Value {
+func (e *ObjectTable) UnknownValue(t types.Type) Value {
 	if t == nil {
 		return TokenValue(TokenUnknown)
 	}
@@ -196,13 +196,13 @@ func (e *Table) UnknownValue(t types.Type) Value {
 // instance for the whole run, as a parameter is. An empty origin
 // is the generic unknown object of the type. The fields of a
 // composite value are origins under it, field by field.
-func (e *Table) UnknownOriginValue(t types.Type, origin string, single bool, fn *ssa.Function) Value {
+func (e *ObjectTable) UnknownOriginValue(t types.Type, origin string, single bool, fn *ssa.Function) Value {
 	return e.unknownOriginDepth(t, origin, single, fn, 0)
 }
 
 // unknownOriginDepth is UnknownOriginValue for an
 // origin depth materialized cells from its root.
-func (e *Table) unknownOriginDepth(t types.Type, origin string, single bool, fn *ssa.Function, depth int) Value {
+func (e *ObjectTable) unknownOriginDepth(t types.Type, origin string, single bool, fn *ssa.Function, depth int) Value {
 	if t == nil {
 		return TokenValue(TokenUnknown)
 	}
@@ -246,7 +246,7 @@ func (e *Table) unknownOriginDepth(t types.Type, origin string, single bool, fn 
 // and for the generic unknown object, it is the generic unknown
 // object of the type, so a recursive type does not make a new
 // origin per load in a loop.
-func (e *Table) MaterializedValue(t types.Type, cell Cell) Value {
+func (e *ObjectTable) MaterializedValue(t types.Type, cell Cell) Value {
 	obj := e.Objects[cell.Obj]
 	if obj.depth >= 2 || obj.generic {
 		return e.UnknownValue(t)
@@ -259,7 +259,7 @@ func (e *Table) MaterializedValue(t types.Type, cell Cell) Value {
 // the Object site (the cell it sits in, or its address), whose
 // provenance is none; site is -1 when there is none, and the value
 // is then unknown.
-func (e *Table) ZeroValue(t types.Type, site int) Value {
+func (e *ObjectTable) ZeroValue(t types.Type, site int) Value {
 	if t == nil {
 		return Value{}
 	}
@@ -307,4 +307,90 @@ func (e *Table) ZeroValue(t types.Type, site int) Value {
 // SiteKey names an instruction as an allocation site.
 func SiteKey(instr ssa.Instruction) string {
 	return fmt.Sprintf("site:%p", instr)
+}
+
+// ProvOf is the provenance of obj in s: its own, or its
+// default, joined with the weak provenance writes of its type by
+// every writer but itself, a known-site writer counting only when
+// obj is of unknown class. That join is the may-alias fan-out of
+// an in-place write, read where the provenance is read.
+func (e *ObjectTable) ProvOf(s *State, obj int) Prov {
+	prov := e.Objects[obj].DefaultProv
+	if p, ok := s.Prov[obj]; ok && p != 0 {
+		prov = p
+	}
+	var weakProv map[int]Prov
+	if writers := s.WeakProv[e.Objects[obj].TypeKey]; writers != nil {
+		weakProv = writers.Writers
+	}
+	for writer, written := range weakProv {
+		if writer == obj {
+			continue
+		}
+		if !e.Objects[writer].MayAliasClass() &&
+			!e.Objects[obj].MayAliasClass() {
+			continue
+		}
+		prov |= written
+	}
+	return prov
+}
+
+// OwnProvOf is the provenance of obj in s Without the weak
+// writes of its aliases: what a strong update replaces, keeping
+// what it keeps of the object's own state.
+func (e *ObjectTable) OwnProvOf(s *State, obj int) Prov {
+	if p, ok := s.Prov[obj]; ok && p != 0 {
+		return p
+	}
+	return e.Objects[obj].DefaultProv
+}
+
+// InitialCellValue is what a cell holds before any store the
+// analysis saw, for a path join: an unknown value for an unknown
+// or global object, and bottom for a site, whose absence on a
+// path is the path where it was not made.
+func (e *ObjectTable) InitialCellValue(cell Cell) Value {
+	if v, ok := e.initialCells[cell]; ok {
+		return v
+	}
+	v := e.unknownInitialCellValueUncached(cell)
+	if e.CellTypes[cell] == nil {
+		// The cell's type is not recorded yet; what it holds
+		// is asked again once a store or load names it.
+		return v
+	}
+	if e.initialCells == nil {
+		e.initialCells = make(map[Cell]Value)
+	}
+	e.initialCells[cell] = v
+	return v
+}
+
+func (e *ObjectTable) unknownInitialCellValueUncached(cell Cell) Value {
+	obj := e.Objects[cell.Obj]
+	typ := e.CellTypes[cell]
+	if typ == nil {
+		if obj.Unknown || obj.Global {
+			return TokenValue(TokenUnknown)
+		}
+		return BottomValue()
+	}
+	if obj.Unknown || obj.Global {
+		return e.MaterializedValue(typ, cell)
+	}
+	return BottomValue()
+}
+
+// unknownInitialProv is the provenance an object holds before any
+// write the analysis saw, for a path join, as
+// InitialCellValue says of a cell.
+//
+//declscope:shared // the state join reads initial provenance
+func (e *ObjectTable) unknownInitialProv(obj int) Prov {
+	object := e.Objects[obj]
+	if object.Unknown || object.Global {
+		return object.DefaultProv
+	}
+	return 0
 }

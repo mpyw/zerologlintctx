@@ -135,7 +135,7 @@ func (ctx *fixpointContext) summarize(reachable []bool, blockWrites []*fixpointW
 	// The exit state, kept to what the function may write.
 	exit := domain.BottomState()
 	for _, ret := range ctx.returnStates {
-		exit.JoinInto(&ctx.e.Table, ret, true)
+		exit.JoinInto(&ctx.e.ObjectTable, ret, true)
 	}
 	if !exit.Bottom {
 		filtered := domain.NewState()

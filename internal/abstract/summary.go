@@ -318,7 +318,7 @@ func (e *fixpointEngine) summaryJoinEntry(fn *ssa.Function, st *domain.State, ar
 		e.entryWeakIDs[fn][st.WeakID] = true
 		call.ShareWeakLayer(st)
 	}
-	if entry.JoinInto(&e.Table, call, false) {
+	if entry.JoinInto(&e.ObjectTable, call, false) {
 		e.entryVersions[fn]++
 		e.dirty = true
 		return true
@@ -414,7 +414,7 @@ func summaryAccumulate(e *fixpointEngine, old, sum *functionSummary) *functionSu
 		out.exit = old.exit
 	default:
 		out.exit = old.exit.Clone()
-		out.exit.JoinInto(&e.Table, sum.exit, false)
+		out.exit.JoinInto(&e.ObjectTable, sum.exit, false)
 		// The must-write facts and aliases of the exit are the
 		// latest round's, not the intersection over rounds: an
 		// early round whose callee summary was not yet built
@@ -467,7 +467,7 @@ func summaryEqual(e *fixpointEngine, a, b *functionSummary) bool {
 	if a.exit.Bottom || b.exit.Bottom {
 		return a.exit.Bottom == b.exit.Bottom
 	}
-	return a.exit.Equal(&e.Table, b.exit)
+	return a.exit.Equal(&e.ObjectTable, b.exit)
 }
 
 // summaryExitMustEqual reports whether the must-write facts of

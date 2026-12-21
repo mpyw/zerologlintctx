@@ -19,7 +19,7 @@ import (
 //
 //declscope:shared // the engine the other stages run on
 type fixpointEngine struct {
-	domain.Table
+	domain.ObjectTable
 
 	entries          map[*ssa.Function]*domain.State
 	summaries        map[*ssa.Function]*functionSummary
@@ -149,7 +149,7 @@ func (e *fixpointEngine) fixpointStats() (funcs, objects, rounds int, capped boo
 //declscope:shared // the engine the other stages run on
 func newFixpointEngine() *fixpointEngine {
 	return &fixpointEngine{
-		Table:                   domain.NewTable(),
+		ObjectTable:                   domain.NewObjectTable(),
 		funcs:                   make(map[*ssa.Function]bool),
 		entries:                 make(map[*ssa.Function]*domain.State),
 		summaries:               make(map[*ssa.Function]*functionSummary),
@@ -487,7 +487,7 @@ func (e *fixpointEngine) joinGlobalsIntoEntries() bool {
 			continue
 		}
 		e.entryGlobalsVersions[fn] = e.globalsVersion
-		if entry.JoinIntoMust(&e.Table, call, false, false) {
+		if entry.JoinIntoMust(&e.ObjectTable, call, false, false) {
 			e.entryVersions[fn]++
 			changed = true
 		}
@@ -990,7 +990,7 @@ func (e *fixpointEngine) analyzeFunction(fn *ssa.Function) bool {
 	}
 	ins[0] = entry.Clone()
 	if fn.Recover != nil {
-		ins[fn.Recover.Index].JoinInto(&e.Table, entry, false)
+		ins[fn.Recover.Index].JoinInto(&e.ObjectTable, entry, false)
 	}
 	work := []*ssa.BasicBlock{fn.Blocks[0]}
 	if fn.Recover != nil {
@@ -1037,7 +1037,7 @@ func (e *fixpointEngine) analyzeFunction(fn *ssa.Function) bool {
 					changed = true
 				}
 			}
-			if ins[succ.block.Index].JoinInto(&e.Table, st, true) {
+			if ins[succ.block.Index].JoinInto(&e.ObjectTable, st, true) {
 				changed = true
 			}
 			if changed && !queued[succ.block.Index] {

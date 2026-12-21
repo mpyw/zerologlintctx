@@ -8,9 +8,9 @@ import (
 	"github.com/mpyw/zerologlintctx/internal/zerologapi"
 )
 
-// testValues is a spread of domain values for the lattice laws:
+// domainTestValues is a spread of domain values for the lattice laws:
 // bottom, token sets, freshness, fields and constants.
-func testValues() []Value {
+func domainTestValues() []Value {
 	field := ObjectValue(3)
 	return []Value{
 		BottomValue(),
@@ -25,7 +25,7 @@ func testValues() []Value {
 	}
 }
 
-func joinValues(a, b Value) Value {
+func domainJoinValues(a, b Value) Value {
 	out := a.Clone()
 	out.JoinInto(b.Clone())
 	return out
@@ -35,29 +35,29 @@ func joinValues(a, b Value) Value {
 // associative and idempotent, with bottom as identity: the
 // soundness argument and the fixpoint both rest on it.
 func TestValueLatticeLaws(t *testing.T) {
-	values := testValues()
+	values := domainTestValues()
 	bottom := BottomValue()
 	for _, a := range values {
-		if got := joinValues(a, a); !got.Equal(a) && !a.Bottom {
+		if got := domainJoinValues(a, a); !got.Equal(a) && !a.Bottom {
 			t.Errorf("join(%v, itself) = %v, want itself", a, got)
 		}
-		if got := joinValues(bottom, a); !got.Equal(a) {
+		if got := domainJoinValues(bottom, a); !got.Equal(a) {
 			t.Errorf("join(bottom, %v) = %v, want %v", a, got, a)
 		}
-		if got := joinValues(a, bottom); !got.Equal(a) {
+		if got := domainJoinValues(a, bottom); !got.Equal(a) {
 			t.Errorf("join(%v, bottom) = %v, want %v", a, got, a)
 		}
 		for _, b := range values {
-			if ab, ba := joinValues(a, b), joinValues(b, a); !ab.Equal(ba) {
+			if ab, ba := domainJoinValues(a, b), domainJoinValues(b, a); !ab.Equal(ba) {
 				t.Errorf("join(%v, %v) = %v, join(%v, %v) = %v", a, b, ab, b, a, ba)
 			}
 			// Monotonicity: a is below a join b.
-			if got := joinValues(a, joinValues(a, b)); !got.Equal(joinValues(a, b)) {
+			if got := domainJoinValues(a, domainJoinValues(a, b)); !got.Equal(domainJoinValues(a, b)) {
 				t.Errorf("%v is not below its join with %v", a, b)
 			}
 			for _, c := range values {
-				left := joinValues(joinValues(a, b), c)
-				right := joinValues(a, joinValues(b, c))
+				left := domainJoinValues(domainJoinValues(a, b), c)
+				right := domainJoinValues(a, domainJoinValues(b, c))
 				if !left.Equal(right) {
 					t.Errorf("join is not associative on %v, %v, %v: %v vs %v", a, b, c, left, right)
 				}
@@ -107,7 +107,7 @@ func TestProvEnumeration(t *testing.T) {
 // and bottom is its identity, on states with cells, provenance,
 // concurrent objects and weak writes.
 func TestStateJoinLaws(t *testing.T) {
-	table := NewTable()
+	table := NewObjectTable()
 	e := &table
 	mk := func() *State {
 		st := NewState()
@@ -137,7 +137,7 @@ func TestStateJoinLaws(t *testing.T) {
 // place its value was read from, and a may-alias cell of
 // either — and kept by a write elsewhere.
 func TestMustAliasDroppedByWrite(t *testing.T) {
-	table := NewTable()
+	table := NewObjectTable()
 	e := &table
 	// Two unknown objects of one type may alias; a site object
 	// of the same type may alias either.
@@ -171,9 +171,9 @@ func TestMustAliasDroppedByWrite(t *testing.T) {
 	}
 }
 
-// drawValue draws a domain value: a token set over a few
+// domainDrawValue draws a domain value: a token set over a few
 // objects, a freshness, and sometimes a field.
-func drawValue(t *rapid.T, label string) Value {
+func domainDrawValue(t *rapid.T, label string) Value {
 	var val Value
 	for _, token := range []Token{TokenUnknown, TokenNil, 0, 1, 2, 3} {
 		if rapid.Bool().Draw(t, label+"Token") {
@@ -188,9 +188,9 @@ func drawValue(t *rapid.T, label string) Value {
 	return val
 }
 
-// valueBelow reports a ⊑ b, by the join.
-func valueBelow(a, b Value) bool {
-	return joinValues(a, b).Equal(b)
+// domainValueBelow reports a ⊑ b, by the join.
+func domainValueBelow(a, b Value) bool {
+	return domainJoinValues(a, b).Equal(b)
 }
 
 // TestValueJoinMonotoneRapid is the monotonicity the
@@ -200,14 +200,14 @@ func valueBelow(a, b Value) bool {
 // from, and MustHaveContext only falls as provenance grows.
 func TestValueJoinMonotoneRapid(t *testing.T) {
 	rapid.Check(t, func(t *rapid.T) {
-		a := drawValue(t, "a")
-		b := drawValue(t, "b")
-		c := drawValue(t, "c")
-		ab := joinValues(a, b)
-		if !valueBelow(a, ab) || !valueBelow(b, ab) {
+		a := domainDrawValue(t, "a")
+		b := domainDrawValue(t, "b")
+		c := domainDrawValue(t, "c")
+		ab := domainJoinValues(a, b)
+		if !domainValueBelow(a, ab) || !domainValueBelow(b, ab) {
 			t.Fatalf("join(%v, %v) = %v is not above both", a, b, ab)
 		}
-		if !valueBelow(joinValues(a, c), joinValues(ab, c)) {
+		if !domainValueBelow(domainJoinValues(a, c), domainJoinValues(ab, c)) {
 			t.Fatalf("join is not monotone: a=%v b=%v c=%v", a, b, c)
 		}
 		// A provenance a run gives is non-empty: 0 is the
@@ -230,17 +230,17 @@ func TestValueJoinMonotoneRapid(t *testing.T) {
 	})
 }
 
-// drawState draws a state over three objects: cells,
+// domainDrawState draws a state over three objects: cells,
 // provenances, concurrent objects and weak writes. It holds
 // no must-write fact: facts intersect at a join, so the
 // state order there is the other way, and their laws are
 // TestMustAliasDroppedByWrite's and the fixtures'.
-func drawState(t *rapid.T, label string) *State {
+func domainDrawState(t *rapid.T, label string) *State {
 	st := NewState()
 	for obj := range 3 {
 		for _, path := range []string{"", "0"} {
 			if rapid.Bool().Draw(t, label+"Cell") {
-				st.Cells[Cell{Obj: obj, Path: path}] = drawValue(t, label+"CellVal")
+				st.Cells[Cell{Obj: obj, Path: path}] = domainDrawValue(t, label+"CellVal")
 			}
 		}
 		if rapid.Bool().Draw(t, label+"Prov") {
@@ -250,7 +250,7 @@ func drawState(t *rapid.T, label string) *State {
 			st.Concurrent[obj] = true
 		}
 		if rapid.Bool().Draw(t, label+"WeakCell") {
-			st.WeakCellWrite(WeakKey{TypeKey: "T"}, obj, drawValue(t, label+"WeakCellVal"))
+			st.WeakCellWrite(WeakKey{TypeKey: "T"}, obj, domainDrawValue(t, label+"WeakCellVal"))
 		}
 		if rapid.Bool().Draw(t, label+"WeakProv") {
 			st.WeakProvWrite("T", obj, Prov(rapid.IntRange(1, 127).Draw(t, label+"WeakProvVal")))
@@ -259,14 +259,14 @@ func drawState(t *rapid.T, label string) *State {
 	return st
 }
 
-// stateBelow reports a ⊑ b, by the join.
-func stateBelow(e *Table, a, b *State) bool {
+// domainStateBelow reports a ⊑ b, by the join.
+func domainStateBelow(e *ObjectTable, a, b *State) bool {
 	joined := a.Clone()
 	joined.JoinInto(e, b, true)
 	return joined.Equal(e, b)
 }
 
-func joinStates(e *Table, a, b *State) *State {
+func domainJoinStates(e *ObjectTable, a, b *State) *State {
 	joined := a.Clone()
 	joined.JoinInto(e, b, true)
 	return joined
@@ -277,24 +277,24 @@ func joinStates(e *Table, a, b *State) *State {
 // so iterating the transfer to stability reaches the least
 // fixpoint the soundness argument names.
 func TestStateJoinMonotoneRapid(t *testing.T) {
-	table := NewTable()
+	table := NewObjectTable()
 	e := &table
 	for obj := range 3 {
 		e.NewObj(string(rune('a'+obj)), Object{Kind: ObjectCell})
 	}
 	rapid.Check(t, func(t *rapid.T) {
-		a := drawState(t, "a")
-		b := drawState(t, "b")
-		c := drawState(t, "c")
-		ab, ba := joinStates(e, a, b), joinStates(e, b, a)
-		if !stateBelow(e, ab, ba) || !stateBelow(e, ba, ab) {
+		a := domainDrawState(t, "a")
+		b := domainDrawState(t, "b")
+		c := domainDrawState(t, "c")
+		ab, ba := domainJoinStates(e, a, b), domainJoinStates(e, b, a)
+		if !domainStateBelow(e, ab, ba) || !domainStateBelow(e, ba, ab) {
 			t.Fatal("state join is not commutative")
 		}
-		if !stateBelow(e, a, ab) || !stateBelow(e, ab, joinStates(e, ab, ab)) ||
-			!stateBelow(e, joinStates(e, ab, ab), ab) {
+		if !domainStateBelow(e, a, ab) || !domainStateBelow(e, ab, domainJoinStates(e, ab, ab)) ||
+			!domainStateBelow(e, domainJoinStates(e, ab, ab), ab) {
 			t.Fatal("state join is not idempotent or not above its sides")
 		}
-		if !stateBelow(e, joinStates(e, a, c), joinStates(e, ab, c)) {
+		if !domainStateBelow(e, domainJoinStates(e, a, c), domainJoinStates(e, ab, c)) {
 			t.Fatal("state join is not monotone")
 		}
 	})
