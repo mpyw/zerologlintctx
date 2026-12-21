@@ -1220,6 +1220,72 @@ func badEventCtxPhiOfLaterBlockInLoop(ctx context.Context, log zerolog.Logger, c
 	}
 }
 
+// ===== Ctx IN PLACE ON WHAT Discard RETURNS =====
+
+// Event.Discard returns nil, as the nil constant is, so a Ctx call on a Phi
+// with such an edge may run on nil and set no context. Discard also sets the
+// level of the event it runs on to Disabled, and a terminator on that event
+// then writes nothing. It still runs the hooks of the Logger, which read the
+// context of the event, and the event has none (zerolog event.go:150-153,
+// before write checks the level at :85). So a Ctx call on what Discard returns
+// does not count for the event Discard ran on either (#442).
+
+func badEventCtxOnPhiWithOwnDiscard(ctx context.Context, log zerolog.Logger, c bool) {
+	e := log.Info()
+	d := e
+	if c {
+		d = e.Discard()
+	}
+	d.Ctx(ctx)                                                    // nil when c is true
+	e.Msg("ctx on a Phi of the event and its Discard, hooks run") // want `zerolog call chain missing .Ctx\(ctx\)`
+}
+
+func badEventCtxOnPhiWithOtherDiscard(ctx context.Context, log zerolog.Logger, c bool) {
+	e := log.Info()
+	d := e
+	if c {
+		d = log.Warn().Discard()
+	}
+	d.Ctx(ctx)                                               // nil when c is true
+	e.Msg("ctx on a Phi of the event and another's Discard") // want `zerolog call chain missing .Ctx\(ctx\)`
+}
+
+func badEventCtxOnAliasPhiWithNil(ctx context.Context, log zerolog.Logger, c bool) {
+	e := log.Info()
+	d := e
+	if c {
+		d = nil
+	}
+	d.Ctx(ctx)                                 // nil when c is true
+	e.Msg("ctx on a Phi of the event and nil") // want `zerolog call chain missing .Ctx\(ctx\)`
+}
+
+func badEventFreshCtxOnPhiWithOwnDiscard(ctx context.Context, log zerolog.Logger, c bool) {
+	e := log.Info().Ctx(ctx)
+	d := e
+	if c {
+		d = e.Discard()
+	}
+	d.Ctx(context.Background())                              // replaces the context of e when c is false
+	e.Msg("fresh ctx on a Phi of the event and its Discard") // want `zerolog call chain missing .Ctx\(ctx\)`
+}
+
+func badEventFreshCtxOnPhiWithOtherDiscard(ctx context.Context, log zerolog.Logger, c bool) {
+	e := log.Info().Ctx(ctx)
+	d := e
+	if c {
+		d = log.Warn().Discard()
+	}
+	d.Ctx(context.Background())                                    // replaces the context of e when c is false
+	e.Msg("fresh ctx on a Phi of the event and another's Discard") // want `zerolog call chain missing .Ctx\(ctx\)`
+}
+
+func badEventDiscardedThenLogged(ctx context.Context, log zerolog.Logger) {
+	e := log.Info()
+	_ = e.Discard()
+	e.Msg("discarded, hooks run with no context") // want `zerolog call chain missing .Ctx\(ctx\)`
+}
+
 // ===== EVENTS STORED BACK =====
 
 // e can be a or b at the Ctx call, and a or b at the terminator. On the path

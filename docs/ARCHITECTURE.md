@@ -154,7 +154,7 @@ tells. Each row cites zerolog v1.35.1, and `zerologapi_test.go` tests each:
 | `Context.Ctx(ctx)` | `KindSource`, `SourceContext` | Sets the context of the Logger the Context builds |
 | `zerolog.Ctx(ctx)`, `log.Ctx(ctx)` | `KindSource`, `SourceStored` | Returns the Logger stored in `ctx` |
 | `Event.CreateDict()` | `KindChain`, not `SameAsRecv` | Returns a new event for a dict, with the context of its receiver |
-| `Event.Discard()` | `KindNil` | Disables the event, and returns nil, not the event |
+| `Event.Discard()` | `KindNil` | Disables the event, and returns nil, not the event. A terminator on the disabled event still runs the hooks, with no context (#442) |
 | `Context.CreateDict()` | `KindOther` | Returns a dict event. Tracing does not follow it back (a limitation) |
 | `Logger.Output(w)` | `KindChain`, keeps `SourceStored` only | Builds a new Logger with `zerolog.New(w)`, and drops the context `Context.Ctx` set |
 | `Logger.Write(p)` | `KindDirectLog` | Logs with `l.Log() ... Msg`, as `Print` does. Its name does not start with `Print` |
@@ -550,6 +550,23 @@ if e != nil {
 A check of another value, or a call that a path gets to past the check, does
 not rule nil out. Neither does a check of a value the receiver is a chain of,
 such as `if e != nil { e.Str("k", "v").Ctx(ctx) }`, a false positive.
+
+`Event.Discard` returns nil too, so a call on a Phi with an edge it returns
+does not count either. That holds when `Discard` ran on the source itself.
+`Discard` sets the level of the source to `Disabled`, and a terminator on a
+disabled event writes nothing, but `msg` runs the hooks of the Logger on it
+first, and a hook that reads the context of the event finds none (zerolog
+`event.go:150-153`, before `write` checks the level at `:85`, #442):
+
+```go
+e := logger.Info()
+d := e
+if cond {
+    d = e.Discard()     // nil, and e disabled
+}
+d.Ctx(ctx)              // nil when cond is true
+e.Msg("x")              // reported: the hooks run on e with no context
+```
 
 When the call or the terminator's receiver is read from memory, the call
 counts when it runs on no event the receiver cannot be, as the "Events stored

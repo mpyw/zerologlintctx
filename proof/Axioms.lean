@@ -88,6 +88,7 @@ import ZerologLintCtx
 #print axioms ZerologLintCtx.handoff_shapes
 #print axioms ZerologLintCtx.hasLeaf_leaf
 #print axioms ZerologLintCtx.inPlace_ctxOnNil_reported
+#print axioms ZerologLintCtx.inPlace_ctxOnOwnDiscard_reported
 #print axioms ZerologLintCtx.inPlace_ctxOnTwo_reported
 #print axioms ZerologLintCtx.inPlace_freshAfter_silent
 #print axioms ZerologLintCtx.inPlace_freshEdge_reported

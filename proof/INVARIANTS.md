@@ -310,7 +310,8 @@ catalog entry. The run is `Prog.step` with a ghost beside it (`GReach`): the
 event each value is, the state of each event, which `Ctx` calls change in
 place, and whether a `Ctx` call given a fresh context has run on it. A
 terminator logs the state of its event, not the snapshot its value holds
-(`Ghost.logged`).
+(`Ghost.logged`), whatever its level: zerolog runs the hooks on an event that
+`Event.Discard` disabled, and only skips the write (#442).
 
 | Claim | Theorem | Go check |
 | --- | --- | --- |
@@ -338,6 +339,7 @@ theorem that the analyzer reports it, beside that run.
 | An edge with context of its own ends a path only when no fresh `Ctx` call can run on the event before the point the walk is from (`isOther`, `freshCanRun`). A call that ran on the run got to the point, through a block the walk entered, so the point can run after it (`Prog.afterPt`) | The walk ended the path at the edge, before the fresh call. Then, from #414 to #446, a fresh call that cannot run before the terminator also made the edge carry the event, and `r.Msg("x"); e.Ctx(context.Background())` was reported | `inPlace_freshEdge_reported`, `inPlace_freshAfter_silent` | #414, #446 |
 | Only the Phi the path carries decides its edges (`edgeCarries`) | A Phi edge from the iteration before dropped a path that the receiver does not take | `inPlace_loop_reported` | #423 |
 | A nil check on the receiver of a `Ctx` call rules nil out where its arm dominates the call (`counts`, `Prog.nonNilAt`) | `if e != nil { e.Ctx(ctx); o.Msg("x") }`, with `e` a Phi of `o` and nil, was reported. A check that a path to the call skips still does not count | `inPlace_nilCheck_silent`, `inPlace_pastNilCheck_reported` | #447 |
+| A `Ctx` call on what `Event.Discard` returns counts for no event, the one `Discard` ran on included (`counts`, `returnsSameEvent`) | Before #433, what `Discard` returns was the event it ran on, so `d := e; if c { d = e.Discard() }; d.Ctx(ctx); e.Msg("x")` was silent. `Discard` disables `e`, but `Msg` runs the hooks on it with no context | `inPlace_ctxOnOwnDiscard_reported` | #442 |
 
 A run enters the arm of a nil check only when the value it checks is not nil
 (`Block.nonNil`, `Block.admits`). That the arm is the block go/ssa builds for
@@ -379,13 +381,14 @@ which the fixtures reach.
 | ... on the same iteration's event (`onRunOf`), which the model has no loop origin for | "a Ctx call that a nil check lets count may hold another run", against the `inplace` fixtures |
 | ... or on the Phi the path carries (`onCarriedPhi`) | "a Ctx call in place on the Phi the path carries does not count" |
 | ... or on a value of its chain (`onCarriedPhi`) | "a Ctx call in place on a chain of the Phi the path carries does not count", against the `inplace` fixtures: the differential test seldom draws the shape |
+| ... and not on what `Event.Discard` returns, for the event it ran on (`returnsSameEvent`, #442) | "a Ctx call on what Discard returns counts for the event it ran on", against the `inplace` and `deferred` fixtures |
 | A call on a Phi of events counts for none of them, unless read from memory (`byMemory`, #416) | "a Ctx call in place on a Phi counts for each event the receiver can be" |
 | A fresh `Ctx` call that can run on the event counts (`freshOn`, #416) | "a fresh Ctx call in place counts only on the event alone" |
 
 `TestCtxInPlaceAgreesWithLean` generates functions with `pgregory.net/rapid`:
 events made once, outside loops, held by aliases and chain calls, some
 variables nil at first, and `Ctx` calls with their result unused, in branches
-and loops and under nil checks. The exporter refuses a function with a `Ctx` call next to anything
+and loops, under nil checks, and on what `Event.Discard` returns. The exporter refuses a function with a `Ctx` call next to anything
 the model does not have (`outsideInPlace`), and the test fails on one. Each
 guard has a floor: a share of the terminators whose walk meets it
 (`Prog.inPlaceMet`). A guard that drops an edge changes the answer only for a

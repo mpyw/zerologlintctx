@@ -128,6 +128,8 @@ func inPlaceProgramShapes(shapes map[string]int, res *programResult) {
 	if programCyclic(len(ir.Blocks), func(b int) []int { return ir.Blocks[b].Succs }) {
 		shapes["loop"]++
 	}
+	discard, _ := exportCatalogIndex("zerolog", "event", "Discard")
+	isDiscard := func(x int) bool { return ir.Ops[x].Op == "call" && ir.Ops[x].Entry == discard }
 	has := map[string]bool{}
 	for _, op := range ir.Ops {
 		if op.Op != "phi" {
@@ -137,6 +139,9 @@ func inPlaceProgramShapes(shapes map[string]int, res *programResult) {
 		if slices.ContainsFunc(op.Edges, func(e int) bool { return ir.Ops[e].Op == "nil" }) {
 			has["phi with a nil edge"] = true
 		}
+		if slices.ContainsFunc(op.Edges, isDiscard) {
+			has["phi with a Discard edge"] = true
+		}
 	}
 	for name := range has {
 		shapes[name]++
@@ -144,12 +149,12 @@ func inPlaceProgramShapes(shapes map[string]int, res *programResult) {
 }
 
 // programInPlaceSeed is the seed of rapid that TestCtxInPlaceAgreesWithLean
-// counts its floors on. Of the seeds 2 to 11, 13 and 19, after the nil checks
-// of #447 joined the generator, it gives the most room above the floors: each
-// share is at least 1.25 times its floor. Seeds 6, 7 and 9 fall below a
-// floor. The controls in scripts/controls.sh run this test with no seed given,
-// and each catches its bug on this one.
-const programInPlaceSeed = "3"
+// counts its floors on. Of the seeds 2 to 20, after the Discard edges of #442
+// joined the generator, it gives the most room above the floors: each share is
+// at least 1.35 times its floor. Seeds 2, 7, 8, 16 and 19 pass too, and the
+// others fall below a floor, 3 among them. The controls in scripts/controls.sh
+// run this test with no seed given, and each catches its bug on this one.
+const programInPlaceSeed = "13"
 
 // TestCtxInPlaceAgreesWithLean generates functions whose events are given a
 // context by Ctx calls in place, through aliases, branches and loops, and
@@ -237,7 +242,7 @@ func TestCtxInPlaceAgreesWithLean(t *testing.T) {
 			t.Errorf("%d of %d deferred terminators had %s, want at least %.1f%%", shapes[name], deferred, name, share*100)
 		}
 	}
-	for name, share := range map[string]float64{"loop": 0.15, "phi": 0.1, "phi with a nil edge": 0.04} {
+	for name, share := range map[string]float64{"loop": 0.15, "phi": 0.1, "phi with a nil edge": 0.04, "phi with a Discard edge": 0.07} {
 		if float64(shapes[name]) < share*float64(shapes["programs"]) {
 			t.Errorf("%d of %d programs had %s, want at least %.0f%%", shapes[name], shapes["programs"], name, share*100)
 		}
