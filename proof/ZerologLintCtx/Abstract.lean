@@ -1853,7 +1853,8 @@ inductive CStep (p : Prog) : CState → CState → Prop where
         ({ s with
            idx := s.idx + 1,
            env := fun y => if y = x then res.getD (s.env y) else s.env y,
-           defs := fun y => s.defs y ∨ (y = x ∧ res.isSome), heap := heap' })
+           defs := fun y => (y ≠ x ∧ s.defs y) ∨ (y = x ∧ res.isSome),
+           heap := heap' })
   | litCall {s : CState} {x param arg : Nat} :
       (instrsOf p s.blk)[s.idx]? = some x →
       p.ops[x]? = some (.litCall param arg) → s.defs arg →

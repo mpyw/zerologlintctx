@@ -16194,7 +16194,8 @@ theorem Inv.transport_sequential_R {p : Prog} (hwf : p.wf = true)
     (hdefer_origin : ∀ d ∈ s'.defers, d ∈ s.defers ∨
       ∃ m, m ≠ x ∧ p.ops[m]? = some (Op.mkClosure d.1) ∧
         s.defs m ∧ s.env m = .closure d.1 d.2.1 d.2.2)
-    (hdefs_old : ∀ v, s.defs v → s'.defs v)
+    (hdefs_snap : ∀ m e, p.ops[m]? = some (.mkClosure e) →
+      s.defs m → s'.defs m)
     (hdefs_new : ∀ v, s'.defs v → s.defs v ∨ v = x ∨
       ∃ param arg, p.ops[x]? = some (.litCall param arg) ∧
         v = param)
@@ -16489,7 +16490,7 @@ theorem Inv.transport_sequential_R {p : Prog} (hwf : p.wf = true)
         exact ⟨inst, Or.inr (Or.inr (Or.inl
           ⟨d, hd_old, hdefs, henv⟩))⟩
       · obtain ⟨env, defs, henv', hshape'⟩ :=
-          hsnap m d.1 hm (hdefs_old m hdefs_m)
+          hsnap m d.1 hm (hdefs_snap m d.1 hm hdefs_m)
         have hmparam : ∀ param arg,
             p.ops[x]? = some (.litCall param arg) → m ≠ param := by
           intro param arg hlit hmparam
@@ -17380,8 +17381,8 @@ theorem Inv.step_root {p : Prog} (hwf : p.wf = true)
     exact hdefer_mention d hd v (henv ▸ Mentions.addr [])
   · intro d hd
     exact Or.inl hd
-  · intro v hv
-    exact Or.inl hv
+  · intro m e hm hdefs
+    exact Or.inl hdefs
   · intro v hv
     rcases hv with hv | rfl
     · exact Or.inl hv
@@ -18473,8 +18474,8 @@ theorem Inv.step_unknown {p : Prog} (hwf : p.wf = true)
   · exact h.deferShape
   · intro d hd
     exact Or.inl hd
-  · intro y hy
-    exact Or.inl hy
+  · intro m e hm hdefs
+    exact Or.inl hdefs
   · intro y hy
     rcases hy with hy | rfl
     · exact Or.inl hy
