@@ -473,7 +473,7 @@ control "a Ctx call in place on a chain of the Phi the path carries does not cou
 # model's own counts with that rule does not build: inPlace_samePhi_silent
 # decides its program is silent.
 control "a Ctx call in place on another Phi of the same event does not count" internal/chain/event.go \
-    's/return root == q\.ix\.rootOf\(onPhi\) &&/return false \&\&/' \
+    's/return root == q\.ix\.rootOf\(onPhi\) &&/return onPhi == nil \&\&/' \
     "${inplace[@]}"
 control "a fresh Ctx call in place counts only on the event alone" internal/chain/event.go \
     's/\(len\(cc\.sources\.list\) == 1 \|\| carried != nil && !q\.byMemory\(cc\)\)/len(cc.sources.list) == 1/' \
