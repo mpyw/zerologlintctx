@@ -68,7 +68,7 @@ inductive Op where
   | phi (edges : List Nat)
   /-- The parameter of a func literal that returns it: `args` are what its
   calls pass for it, one for each call, which is what the tracer reads of the
-  parameter (`traceArguments`, `tracing.go:430`). It is not an instruction. -/
+  parameter (`traceArguments`, `tracing.go:436`). It is not an instruction. -/
   | litParam (args : List Nat)
   /-- A call of the func literal whose parameter is `param`, which `arg`
   is passed for, and whose result is that argument. -/

@@ -38,8 +38,8 @@ import (
 // eventOrigin walks v back through the methods of the event that return the
 // event they run on, such as Event.Str and Event.Ctx, to the value that made
 // it. Event.CreateDict returns another event, so it is not followed back.
-//
-//declscope:shared // tracing.go takes a func literal's result back to a parameter by it
+// Neither is Event.Discard, which returns nil, nor a promoted method of an
+// event embedded in a struct.
 func eventOrigin(v ssa.Value, closures *ssaflow.Closures) ssa.Value {
 	for {
 		call, ok := v.(*ssa.Call)

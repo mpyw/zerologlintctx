@@ -297,11 +297,23 @@ control "a fresh context counts as a context" internal/chain/tracing.go \
     's/return len\(cc\.Args\) > 0 && isFreshContext/return false \&\& isFreshContext/' \
     go test -tags leanmodel -count=1 -failfast -run TestProgramAgreesWithLean .
 control "a func literal call is its returned parameter only" internal/chain/tracing.go \
-    's/return tr\.traceBoundArgument\(param, fn, call, st\)\n\}\n$/return tr.traceValue(param, st)\n}\n/' \
+    's/return tr\.traceValue\(traceLiteralArg\(src\.v, call\), src\.st\)/return tr.traceValue(src.v, src.st)/' \
     go test -tags leanmodel -count=1 -failfast -run 'TestProgramAgreesWithLean|TestOrCycleAgreesWithLean' .
+# Before #441, a func literal call was its returned value, traced through
+# every call, or else this call's argument: a merge with some, which a loop
+# closes a cycle through.
 control "a func literal call is its returned parameter, or else the argument" internal/chain/tracing.go \
-    's/if param, ok := origin\.\(\*ssa\.Parameter\); ok && /if param, ok := origin.(*ssa.Parameter); false \&\& ok \&\& /' \
-    go test -tags leanmodel -count=1 -failfast -run TestOrCycleAgreesWithLean .
+    's/return tr\.traceValue\(traceLiteralArg\(src\.v, call\), src\.st\)/return tr.traceValue(src.v, src.st).or(func() verdict { return tr.traceValue(traceLiteralArg(src.v, call), src.st) })/' \
+    go test -count=1 -run TestTraceOrderDoesNotMatter .
+control "a func literal's summary takes a call of a func literal for a value" internal/chain/tracing.go \
+    's/if !declared \{\n\t\t\treturn tr\.summarizeLiteralCall\(val, 0, st, w\)/if !declared {\n\t\t\treturn false/' \
+    go test -count=1 -run 'TestZerolog/^iife$' .
+control "a recursive func literal is summarized once" internal/chain/tracing.go \
+    's/for n := -1; n != len\(s\.sources\);/for n := -1; n == -1;/' \
+    go test -count=1 -run 'TestZerolog/^iife$' .
+control "a summary that read one in progress is kept" internal/chain/tracing.go \
+    's/\} else \{\n\t\tdelete\(sums\.done, key\)\n\t\}/}/' \
+    go test -count=1 -run 'TestZerolog/^iife$' .
 
 # The exporter does not give the body of a func literal, so a terminator on
 # its parameter is held to the fixtures.

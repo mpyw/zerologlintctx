@@ -3,6 +3,7 @@ package chain
 import (
 	"go/token"
 	"iter"
+	"math"
 	"slices"
 
 	"golang.org/x/tools/go/ssa"
@@ -108,6 +109,10 @@ type tracer struct {
 	//
 	//declscope:private
 	events *eventIndex
+	// summaries keeps what each func literal returns, for every call of it.
+	//
+	//declscope:private
+	summaries traceSummaries
 }
 
 // newTracer creates a tracer with nothing found yet.
@@ -120,6 +125,7 @@ func newTracer() *tracer {
 		positions: positions,
 		closures:  closures,
 		events:    newEventIndex(positions, closures),
+		summaries: traceSummaries{done: make(map[traceSummaryKey]*traceSummary), low: math.MaxInt},
 	}
 }
 
@@ -445,137 +451,342 @@ func (tr *tracer) traceArguments(param *ssa.Parameter, st traceState) verdict {
 // func literal: one called on the spot as an IIFE (Immediately Invoked
 // Function Expression), through a variable, or one of several a variable
 // can hold. One that captures nothing is called as the function itself, not
-// as a closure. Every func literal must return a value with context. ok is
+// as a closure. Every func literal must return a value with context, with
+// what call passes for each of its parameters (see summarizeLiteral). ok is
 // false when call runs no func literal that is known.
 func (tr *tracer) traceFuncLiteralResult(call *ssa.Call, idx int, st traceState) (found verdict, ok bool) {
+	fns, ok := tr.funcLiteralsCalled(call)
+	if !ok {
+		return no, false
+	}
+	return all(verdictsOf(fns, func(fn *ssa.Function) verdict {
+		return all(verdictsOf(tr.summarizeLiteral(fn, idx, st), func(src traceSummarySource) verdict {
+			return tr.traceLiteralSource(src, call)
+		}))
+	})), true
+}
+
+// funcLiteralsCalled returns the func literals that call may run, or not ok
+// when it may run one that is not known, or none.
+func (tr *tracer) funcLiteralsCalled(call *ssa.Call) ([]*ssa.Function, bool) {
 	fns, ok := tr.closures.FuncLiteralsOf(call.Call.Value, make(map[ssa.Value]bool))
 	if sfn := call.Call.StaticCallee(); sfn != nil {
 		fns, ok = []*ssa.Function{sfn}, sfn.Parent() != nil
 	}
-	if !ok || len(fns) == 0 {
-		return no, false
-	}
-	return all(verdictsOf(fns, func(fn *ssa.Function) verdict {
-		return tr.traceReturns(fn, idx, call, st)
-	})), true
+	return fns, ok && len(fns) > 0
 }
 
-// traceArgumentReturned traces the argument that call passes for result,
-// returned by fn, when it is one of its parameters, or a chain of event
-// methods on one. The result of a call is what that call passes, not what
-// every call of fn does, which traceArguments asks:
+// traceLiteralSource traces src, a source of what a func literal returns, as
+// the result of call: a parameter is the argument call passes, and a read of
+// one what call passes there.
 //
 //	id := func(e *zerolog.Event) *zerolog.Event { return e }
 //	a := id(logger.Info().Ctx(ctx)) // a is this argument
 //	b := id(logger.Info())          // and b this one
-//
-// A result loaded from memory, such as a field of a struct the parameter is
-// stored in, is what the stores that reach the read left there, with each
-// parameter of fn in them the argument call passes (see
-// traceBoundSources).
-//
-// It is neutral when result is neither: there is no argument to trace in
-// place of it.
-func (tr *tracer) traceArgumentReturned(result ssa.Value, fn *ssa.Function, call *ssa.Call, st traceState) verdict {
-	origin := eventOrigin(result, tr.closures)
-	if param, ok := origin.(*ssa.Parameter); ok {
-		return tr.traceBoundArgument(param, fn, call, st)
+func (tr *tracer) traceLiteralSource(src traceSummarySource, call *ssa.Call) verdict {
+	switch {
+	case src.param != nil:
+		return tr.traceResolved(tr.resolver(src.st).ResolveParam(*src.param, call), src.st)
+	case src.arg:
+		return tr.traceValue(traceLiteralArg(src.v, call), src.st)
+	case src.v == nil:
+		return no
 	}
-	if found, ok := tr.traceBoundRead(origin, fn, call, st); ok {
-		return found
-	}
-	return neutral
+	return tr.traceValue(src.v, src.st)
 }
 
-// traceBoundArgument traces the argument that call passes for param, a
-// parameter of fn, the func literal call runs. A func literal has no
-// receiver, and its free variables are not among its parameters, so call
-// passes one argument for each parameter, in order.
-func (tr *tracer) traceBoundArgument(param *ssa.Parameter, fn *ssa.Function, call *ssa.Call, st traceState) verdict {
-	return tr.traceValue(call.Call.Args[slices.Index(fn.Params, param)], st)
+// traceLiteralArg returns the argument that call passes for param, a
+// parameter of the func literal call runs. A func literal has no receiver,
+// and its free variables are not among its parameters, so call passes one
+// argument for each parameter, in order.
+func traceLiteralArg(param ssa.Value, call ssa.CallInstruction) ssa.Value {
+	p := param.(*ssa.Parameter)
+	return call.Common().Args[slices.Index(p.Parent().Params, p)]
 }
 
-// traceBoundRead traces v, a load in fn, the func literal call runs, as
-// what the stores that reach the load left at its address, with each
-// parameter of fn the argument call passes:
-//
-//	id := func(e *zerolog.Event) *zerolog.Event { h := holder{e}; return h.e }
-//	a := id(logger.Info().Ctx(ctx)) // h.e is this argument
-//
-// ok is false when v is not a load from an address whose stores the
-// resolver can find.
-func (tr *tracer) traceBoundRead(v ssa.Value, fn *ssa.Function, call *ssa.Call, st traceState) (found verdict, ok bool) {
-	return tr.traceBoundLoad(v, fn, call, st, make(map[ssa.Value]bool))
+// =============================================================================
+// Func Literal Summaries
+// =============================================================================
+
+// traceSummarySource is one source of what a func literal returns, the same for
+// every call of it (see traceLiteralSource).
+type traceSummarySource struct {
+	// v is a value traced as it is, nil for one not known, or, with arg, a
+	// parameter of the func literal.
+	v ssa.Value
+	// arg reports that the source is the argument passed for v.
+	arg bool
+	// param, when not nil, is a read of a parameter of the func literal, and
+	// the source is what a call passes there.
+	param *ssaflow.ResolvedParam
+	// st is the state to trace the source in.
+	st traceState
 }
 
-// traceBoundLoad traces v as traceBoundRead does. seen holds the loads
-// whose sources are being traced, so that one reached again, through a
-// store that leads back to it, is neutral (see traceBoundSources).
-func (tr *tracer) traceBoundLoad(
-	v ssa.Value,
-	fn *ssa.Function,
-	call *ssa.Call,
-	st traceState,
-	seen map[ssa.Value]bool,
-) (found verdict, ok bool) {
-	load, isLoad := ssaflow.AsLoad(v)
-	if !isLoad {
-		return no, false
+// traceSummarySourceKey is a traceSummarySource that can be compared.
+type traceSummarySourceKey struct {
+	v     ssa.Value
+	arg   bool
+	param ssaflow.ResolvedParamKey
+	st    traceState
+}
+
+// key returns the key of src.
+func (src traceSummarySource) key() traceSummarySourceKey {
+	k := traceSummarySourceKey{v: src.v, arg: src.arg, st: src.st}
+	if src.param != nil {
+		k.param = src.param.Key()
 	}
-	r := tr.resolver(st)
-	r.Bound, r.BoundFunc = call, fn
-	sources, ok := r.Resolve(load.X, load)
-	if !ok {
-		return no, false
-	}
-	seen[load] = true
-	return tr.traceBoundSources(sources, fn, call, st, seen), true
+	return k
 }
 
-// traceBoundSources combines the verdicts of sources, as traceResolved does,
-// with a value that is a parameter of fn, or a chain of event methods on one,
-// traced as the argument call passes for it, when it is not found to have
-// context through every call of fn. A value loaded in fn from memory, such
-// as a field of another struct the parameter is stored in, is traced in the
-// same way, from the stores that reach the load:
+// traceSummary is what a func literal returns, as its sources, in the
+// order found.
+type traceSummary struct {
+	// sources are the sources found so far.
+	sources []traceSummarySource
+	// found holds the key of each source.
+	found map[traceSummarySourceKey]bool
+	// depth is the depth of the func literal on the stack of those being
+	// summarized, or -1 once it is done.
+	depth int
+}
+
+// add adds src, unless it is there already.
+func (s *traceSummary) add(src traceSummarySource) {
+	if k := src.key(); !s.found[k] {
+		s.found[k] = true
+		s.sources = append(s.sources, src)
+	}
+}
+
+// traceSummaryKey is what a summary is kept for: a result of a func
+// literal, in a trace state.
+type traceSummaryKey struct {
+	fn  *ssa.Function
+	idx int
+	st  traceState
+}
+
+// traceSummaries keeps the summary of each func literal result, and the
+// stack of those being summarized.
+type traceSummaries struct {
+	// done holds the summary of each key, done or in progress.
+	done map[traceSummaryKey]*traceSummary
+	// depth is the number of summaries in progress.
+	depth int
+	// low is the lowest depth of a summary in progress that the one on top
+	// read so far, or math.MaxInt for none.
+	low int
+}
+
+// summarizeLiteral returns the sources of the result idx of fn, traced in
+// st, the same for every call of fn. A parameter that fn returns, a chain of
+// event methods on one, a Phi of such values, what fn reads back from memory,
+// and what fn gets from a call of a func literal, itself included, are left
+// for each call to give (see summarizeValue).
 //
-//	h := &holder{e}
-//	h2 := &holder{h.e} // t3 = *&t1.e ; *&t5.e = t3
-//	return h2.e        // t3, then e, the argument call passes
-func (tr *tracer) traceBoundSources(
-	sources iter.Seq[ssaflow.Resolved],
-	fn *ssa.Function,
-	call *ssa.Call,
-	st traceState,
-	seen map[ssa.Value]bool,
-) verdict {
-	return all(func(yield func(verdict) bool) {
-		for src := range sources {
-			found := tr.traceResolvedSource(src, st)
-			switch origin := eventOrigin(src.V, tr.closures).(type) {
-			case *ssa.Parameter:
-				if !src.Pointer && origin.Parent() == fn {
-					found = found.or(func() verdict { return tr.traceBoundArgument(origin, fn, call, st) })
-				}
-			case *ssa.UnOp:
-				switch {
-				case origin.Parent() != fn:
-				case seen[origin]:
-					found = neutral // A load reached again adds nothing
-				default:
-					found = found.or(func() verdict {
-						if bound, ok := tr.traceBoundLoad(origin, fn, call, st, seen); ok {
-							return bound
-						}
-						return found
-					})
-				}
-			}
-			if !yield(found) {
-				return
+// A func literal that calls itself, or calls another that calls it back,
+// reads what is found so far for the one in progress, and is summarized
+// again until its sources stop growing. Each pass finds at least what the
+// last did, and there are as many sources as values in the package, so it
+// ends. A summary that read another one still in progress is not kept: it is
+// found again with the rest, once that one is done.
+func (tr *tracer) summarizeLiteral(fn *ssa.Function, idx int, st traceState) []traceSummarySource {
+	sums := &tr.summaries
+	key := traceSummaryKey{fn: fn, idx: idx, st: st}
+	if s, ok := sums.done[key]; ok {
+		if s.depth >= 0 {
+			sums.low = min(sums.low, s.depth)
+		}
+		return s.sources
+	}
+	s := &traceSummary{found: make(map[traceSummarySourceKey]bool), depth: sums.depth}
+	sums.done[key] = s
+	sums.depth++
+	outer := sums.low
+	sums.low = math.MaxInt
+	for n := -1; n != len(s.sources); {
+		n = len(s.sources)
+		w := &traceSummaryWalk{fn: fn, sum: s, seen: make(map[memoKey]bool), entered: make(map[*ssa.Parameter]bool)}
+		for instr := range ssaflow.InstrsIn(fn) {
+			ret, ok := instr.(*ssa.Return)
+			switch {
+			case !ok:
+			case idx < len(ret.Results):
+				// A result of another type, such as an interface, is
+				// traced through to the value it holds
+				tr.summarizeValue(ret.Results[idx], st, w)
+			default:
+				s.add(traceSummarySource{st: st})
 			}
 		}
-	})
+	}
+	sums.depth--
+	low := sums.low
+	if low >= s.depth {
+		low, s.depth = math.MaxInt, -1
+	} else {
+		delete(sums.done, key)
+	}
+	sums.low = min(outer, low)
+	return s.sources
+}
+
+// traceSummaryWalk is one pass over a func literal, fn, for its summary: the
+// values seen, and the parameters of other func literals being resolved.
+type traceSummaryWalk struct {
+	fn      *ssa.Function
+	sum     *traceSummary
+	seen    map[memoKey]bool
+	entered map[*ssa.Parameter]bool
+}
+
+// literalResolver returns a resolver for w, in st, which leaves a read of a
+// parameter of w.fn for each call to give. It marks a parameter of another
+// func literal as being resolved in w, not in the memo, so that a trace in
+// progress elsewhere leaves out nothing from it.
+func (tr *tracer) literalResolver(w *traceSummaryWalk, st traceState) ssaflow.Resolver {
+	r := tr.resolver(st)
+	r.Summarized = w.fn
+	r.Enter = func(param *ssa.Parameter, expand func()) {
+		if w.entered[param] {
+			return
+		}
+		w.entered[param] = true
+		expand()
+		delete(w.entered, param)
+	}
+	return r
+}
+
+// summarizeValue adds the sources of v, traced in st, to the summary of
+// w.fn, with a parameter of w.fn left for each call to give:
+//
+//   - A parameter that is not an address the trace goes through (see
+//     Resolver.ResolvesThrough) is the argument a call passes for it.
+//   - A call of an event method that the trace follows to its receiver
+//     takes the receiver's sources, as traceUncached does. One that sets the
+//     context is traced as it is, as traceUncached does.
+//   - A Phi takes the sources of its edges, but a nil event.
+//   - A call of a func literal takes the sources of what it returns, with
+//     what this call passes for each of its parameters (see
+//     summarizeLiteralCall).
+//   - A load takes the sources of what the stores that reach it left, with
+//     a read of a parameter of w.fn left for each call (see
+//     Resolver.Summarized).
+//
+// Any other value, and a value of another function, is traced as it is,
+// through every call of a func literal it reads a parameter of.
+func (tr *tracer) summarizeValue(v ssa.Value, st traceState, w *traceSummaryWalk) {
+	var parent *ssa.Function
+	switch val := v.(type) {
+	case ssa.Instruction:
+		parent = val.Parent()
+	case *ssa.Parameter:
+		parent = val.Parent()
+	}
+	key := memoKey{v: v, st: st}
+	switch {
+	case parent != w.fn:
+		w.sum.add(traceSummarySource{v: v, st: st})
+		return
+	case w.seen[key]:
+		return // A loop adds nothing
+	}
+	w.seen[key] = true
+	if !tr.summarizeSteps(v, st, w) {
+		w.sum.add(traceSummarySource{v: v, st: st})
+	}
+}
+
+// summarizeSteps adds the sources of v, a value of w.fn, as summarizeValue
+// says, and reports whether it found any way to; when not, v is a source.
+func (tr *tracer) summarizeSteps(v ssa.Value, st traceState, w *traceSummaryWalk) bool {
+	switch val := v.(type) {
+	case *ssa.Parameter:
+		if tr.resolver(st).ResolvesThrough(val) {
+			return false
+		}
+		w.sum.add(traceSummarySource{v: val, arg: true, st: st})
+		return true
+	case *ssa.Phi:
+		for _, edge := range ssaflow.LiveEdgeValues(val) {
+			if !ssaflow.IsNilConst(edge) && !tr.givesNil(edge, st) {
+				tr.summarizeValue(edge, st, w)
+			}
+		}
+		return true
+	case *ssa.Call:
+		c, declared := tr.calleeOf(&val.Call)
+		if !declared {
+			return tr.summarizeLiteralCall(val, 0, st, w)
+		}
+		next, ok := st.receiverState(c.api)
+		if st.setsCtx(c.api) || !ok || c.Recv == nil || c.Embedded != nil || c.Read != nil ||
+			tr.resolver(st).ResolvesThrough(c.Recv) {
+			return false
+		}
+		tr.summarizeValue(c.Recv, next, w)
+		return true
+	case *ssa.Extract:
+		call, ok := val.Tuple.(*ssa.Call)
+		return ok && tr.summarizeLiteralCall(call, val.Index, st, w)
+	case *ssa.UnOp:
+		if val.Op != token.MUL {
+			return false
+		}
+		sources, ok := tr.literalResolver(w, st).Resolve(val.X, val)
+		if ok {
+			tr.summarizeResolved(sources, st, w)
+		}
+		return ok
+	}
+	return false
+}
+
+// summarizeLiteralCall adds the sources of the result idx of call, a call in
+// w.fn, when it runs func literals that are known: the sources each one
+// returns, with what call passes for its parameters. It reports whether call
+// runs such func literals.
+func (tr *tracer) summarizeLiteralCall(call *ssa.Call, idx int, st traceState, w *traceSummaryWalk) bool {
+	fns, ok := tr.funcLiteralsCalled(call)
+	if !ok {
+		return false
+	}
+	for _, fn := range fns {
+		for _, src := range tr.summarizeLiteral(fn, idx, st) {
+			switch {
+			case src.param != nil:
+				tr.summarizeResolved(tr.literalResolver(w, src.st).ResolveParam(*src.param, call), src.st, w)
+			case src.arg:
+				tr.summarizeValue(traceLiteralArg(src.v, call), src.st, w)
+			default:
+				w.sum.add(src)
+			}
+		}
+	}
+	return true
+}
+
+// summarizeResolved adds the sources of each value a resolver found, as
+// traceResolvedSource judges them: a nil event adds none, an unknown one is
+// a source that is not known, and a pointer that the resolver could not
+// follow is traced as it is.
+func (tr *tracer) summarizeResolved(sources iter.Seq[ssaflow.Resolved], st traceState, w *traceSummaryWalk) {
+	for src := range sources {
+		switch {
+		case src.Param != nil:
+			w.sum.add(traceSummarySource{param: src.Param, st: st})
+		case src.V == nil:
+			w.sum.add(traceSummarySource{st: st})
+		case src.Pointer:
+			w.sum.add(traceSummarySource{v: src.V, st: st})
+		case ssaflow.IsNilConst(src.V) || tr.givesNil(src.V, st):
+		default:
+			tr.summarizeValue(src.V, st, w)
+		}
+	}
 }
 
 // receiverHasCtx reports whether the event c runs on, the receiver of the
@@ -644,73 +855,4 @@ func (tr *tracer) traceReceiver(recv ssa.Value, call ssa.Instruction, st traceSt
 		return found
 	}
 	return tr.traceValue(recv, st)
-}
-
-// traceReturns traces the value at resultIndex from every return of fn, as
-// for an IIFE (Immediately Invoked Function Expression). Every one must have
-// context. call is the call whose result is traced, whose arguments a
-// parameter returned stands for.
-func (tr *tracer) traceReturns(fn *ssa.Function, resultIndex int, call *ssa.Call, st traceState) verdict {
-	// A result of another type, such as an interface, is traced through to
-	// the value it holds.
-	return all(func(yield func(verdict) bool) {
-		for instr := range ssaflow.InstrsIn(fn) {
-			ret, ok := instr.(*ssa.Return)
-			if !ok {
-				continue
-			}
-			found := no
-			if resultIndex < len(ret.Results) {
-				found = tr.traceResult(ret.Results[resultIndex], fn, call, st)
-			}
-			if !yield(found) {
-				return
-			}
-		}
-	})
-}
-
-// traceResult traces result, a value fn returns, as the result of call.
-//
-// A parameter of fn, or a chain of event methods on one, is what call passes
-// for it, unless a method of the chain sets the context (see
-// traceBoundChain). It is not also traced through every call of fn, as
-// traceArguments does: in a loop, one of those calls is call itself, fed its
-// own result, and a merge with some on that cycle answers by where the trace
-// enters it (#408, Cycle.alt_cycle_entry_matters).
-//
-// Otherwise, as for a pointer parameter that fn can update in place (see
-// Resolver.ResolvesThrough), the value itself, or the argument passed for
-// it, will do (see traceArgumentReturned).
-func (tr *tracer) traceResult(result ssa.Value, fn *ssa.Function, call *ssa.Call, st traceState) verdict {
-	origin := eventOrigin(result, tr.closures)
-	if param, ok := origin.(*ssa.Parameter); ok && param.Parent() == fn && !tr.resolver(st).ResolvesThrough(param) {
-		return tr.traceBoundChain(result, param, fn, call, st)
-	}
-	return tr.traceValue(result, st).or(func() verdict {
-		return tr.traceArgumentReturned(result, fn, call, st)
-	})
-}
-
-// traceBoundChain traces v, a chain of event methods on param that fn
-// returns, as the result of call: the first method from the end that sets
-// the context decides it, as traceUncached does, and with none, the
-// argument call passes for param does.
-//
-//	id := func(e *zerolog.Event) *zerolog.Event { return e.Str("k", "v") }
-//	a := id(logger.Info().Ctx(ctx)) // a has the context of this argument
-func (tr *tracer) traceBoundChain(v ssa.Value, param *ssa.Parameter, fn *ssa.Function, call *ssa.Call, st traceState) verdict {
-	for v != param {
-		step := v.(*ssa.Call) // eventOrigin stepped through it
-		c, _ := tr.calleeOf(&step.Call)
-		if st.setsCtx(c.api) {
-			return verdictOf(!tr.givesFreshContext(&step.Call))
-		}
-		next, ok := st.receiverState(c.api)
-		if !ok {
-			return no
-		}
-		v, st = c.Recv, next
-	}
-	return tr.traceBoundArgument(param, fn, call, st)
 }

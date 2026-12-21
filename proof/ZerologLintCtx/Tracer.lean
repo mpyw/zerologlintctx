@@ -6,7 +6,7 @@ import ZerologLintCtx.Prog
 `graphOf p` is the graph that `internal/chain/tracing.go` walks for the
 program `p`: a node is a value in a trace state, a Phi is a node of its
 edges, a call of zerolog is a source or a node of its receiver
-(`traceUncached`, `tracing.go:169-204`), and the answer is `Cycle.trace` on
+(`traceUncached`, `tracing.go:175-210`), and the answer is `Cycle.trace` on
 it. `silent_sound` says what a silent terminator is worth, for every run
 of the program, whatever its loops.
 -/
@@ -29,25 +29,25 @@ differential test, which must catch it. -/
 choice that the tracer has but that this part of the model does not vary (a
 call it knows nothing of is `no`) is not here. -/
 structure Guards where
-  /-- `traceState.setsCtx`, `tracing.go:44`: a call gives its value a context. -/
+  /-- `traceState.setsCtx`, `tracing.go:45`: a call gives its value a context. -/
   setsCtx : TraceState → Method → Bool
-  /-- `traceState.receiverState`, `tracing.go:66`: where a call's value comes from. -/
+  /-- `traceState.receiverState`, `tracing.go:67`: where a call's value comes from. -/
   receiverState : TraceState → Method → Option TraceState
   /-- `traceSource` and `traceUncached`: a nil event logs nothing, so it is
   `neutral` on a Phi, and `yes` where a method is called on it or it is
   logged. When false, it is `no` in both. -/
   nilNeutral : Bool
-  /-- `traceUncached`, `tracing.go:195-199`: a `Ctx` given a fresh
+  /-- `traceUncached`, `tracing.go:201-205`: a `Ctx` given a fresh
   `context.Background()` or `TODO()` has no context. When false, it has. -/
   freshNoCtx : Bool
-  /-- `traceCommon`, `tracing.go:263-268`: every edge of a Phi must have
+  /-- `traceCommon`, `tracing.go:269-274`: every edge of a Phi must have
   context, so a Phi merges with `all`. When false, with `some`. -/
   phiAll : Bool
-  /-- `traceResult` and `traceBoundChain`, `tracing.go:675-715`: the call of a
-  func literal that returns its parameter is the argument that call passes.
+  /-- `traceLiteralSource`, `tracing.go:486-496`: the call of a func literal
+  that returns its parameter is the argument that call passes.
   When false, it is the parameter, which every call passes an argument for. -/
   litArg : Bool
-  /-- `traceArguments`, `tracing.go:430-440`: the parameter of a func literal
+  /-- `traceArguments`, `tracing.go:436-446`: the parameter of a func literal
   has context when every call passes an argument that has. When false, when
   one does. -/
   argsAll : Bool
@@ -71,11 +71,11 @@ structure Guards where
   function carries the value the caller passed, which is not known: `no`.
   When false, nothing. -/
   entryUnknown : Bool
-  /-- `traceResolved`, `tracing.go:372-380`: every value that a read can see
+  /-- `traceResolved`, `tracing.go:378-386`: every value that a read can see
   must have context, so the stores that reach a read merge with `all`. When
   false, with `some`. -/
   storesAll : Bool
-  /-- `yieldFreeVar`, `resolve.go:214`: a variable that a closure captures holds
+  /-- `yieldFreeVar`, `resolve.go:247`: a variable that a closure captures holds
   what the walk finds from where the closure runs. When false, nothing is known
   of it, as for a closure that is made where it cannot be seen. -/
   capturedKnown : Bool
@@ -130,7 +130,7 @@ def Guards.real : Guards where
 /-! ## Naming the nodes
 
 A node is a value in a trace state, and a nil event in `traceSource`, which
-is neutral there (`tracing.go:226-231`), and that is a node of its own. -/
+is neutral there (`tracing.go:232-237`), and that is a node of its own. -/
 
 def ZType.idx : ZType → Nat
   | .none => 0
@@ -508,7 +508,7 @@ def Prog.escOut (gd : Guards) (p : Prog) (P : Place) (E : List (List Out)) (e : 
 /-- What a walk finds at the top of the block `b`, given what the walks from the
 ends of the blocks `E` find. At the entry of a closure, a variable that it reads
 is the one it captures, which holds what the walk from where the closure runs
-finds (`yieldFreeVar`, `resolve.go:214`), from the top of the block that
+finds (`yieldFreeVar`, `resolve.go:247`), from the top of the block that
 runs it. -/
 def Prog.topOf (gd : Guards) (p : Prog) (P : Place) (E : List (List Out)) (b : Nat) : List Out :=
   match p.blocks[b]? with
@@ -587,9 +587,9 @@ def Prog.outNode (gd : Guards) (p : Prog) (st : TraceState) : Out → Nat
   | .zero r => nodeId r st gd.zeroNeutral
   | .unknown => nodeId 0 st false
 
-/-- `traceUncached`, `tracing.go:169-204`, for a value that is a node, with
+/-- `traceUncached`, `tracing.go:175-210`, for a value that is a node, with
 the guards `gd`, given what a walk back from each load finds (`Prog.outsTable`).
-A load is `traceUnOp`, `tracing.go:337`. -/
+A load is `traceUnOp`, `tracing.go:343`. -/
 def nodeOfT (gd : Guards) (p : Prog) (tbl : List (Option (List Out))) (n : Nat) : Node :=
   let x := owner n
   let st := stateOf n
@@ -617,12 +617,12 @@ def nodeOfT (gd : Guards) (p : Prog) (tbl : List (Option (List Out))) (n : Nat) 
     if src = false ∧ st ∈ TraceState.states then
       (if gd.phiAll then Node.phi else Node.alt) (edges.map fun c => p.edgeNodeG gd c st)
     else .leaf no
-  -- `traceArguments`, `tracing.go:430`: every call must pass one with context
+  -- `traceArguments`, `tracing.go:436`: every call must pass one with context
   | some (.litParam args) =>
     if src = false ∧ st ∈ TraceState.states ∧ args ≠ [] then
       (if gd.argsAll then Node.phi else Node.alt) (args.map fun a => nodeId a st false)
     else .leaf no
-  -- `traceResult`, `tracing.go:675-715`: the argument that this call passes
+  -- `traceLiteralSource`, `tracing.go:486-496`: the argument that this call passes
   -- for the parameter that it returns
   | some (.litCall param arg) =>
     if src = false ∧ st ∈ TraceState.states then
@@ -682,7 +682,7 @@ theorem Prog.graph_phiOnly (p : Prog) : p.graph.PhiOnly := fun i cs => by
   exact nodeOf_ne_alt p i cs
 
 /-- What the trace answers for the value `x`, which is the receiver of a
-terminator: `receiverHasCtx` reads `traceEvent` (`tracing.go:593-596`). -/
+terminator: `receiverHasCtx` reads `traceEvent` (`tracing.go:804-807`). -/
 def Prog.verdictAtG (gd : Guards) (p : Prog) (x : Nat) : Verdict :=
   trace (p.graphG gd) (p.graphG gd).length [] (nodeId x TraceState.event false)
 

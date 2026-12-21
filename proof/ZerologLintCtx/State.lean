@@ -10,7 +10,7 @@ tested against the Go code on every state and every method.
 
 namespace ZerologLintCtx
 
-/-- `traceState`, `tracing.go:24-33`: the zerolog type the value traced is,
+/-- `traceState`, `tracing.go:25-34`: the zerolog type the value traced is,
 and the sources of context that still count for it. -/
 structure TraceState where
   typ : ZType
@@ -19,18 +19,18 @@ structure TraceState where
 
 namespace TraceState
 
-/-- `traceEvent`, `tracing.go:37`: the event of a terminator. -/
+/-- `traceEvent`, `tracing.go:38`: the event of a terminator. -/
 def event : TraceState := ⟨.event, Sources.all⟩
 
 /-- `traceLogger`: the Logger of a direct logging call. -/
 def logger : TraceState := ⟨.logger, Sources.all⟩
 
-/-- `setsCtx`, `tracing.go:44-46`: a call of `m` gives the value its
+/-- `setsCtx`, `tracing.go:45-47`: a call of `m` gives the value its
 context. A source that `st` does not accept is a method like any other. -/
 def setsCtx (st : TraceState) (m : Method) : Bool :=
   m.kind == .source && Sources.meets st.accepts m.source
 
-/-- `receiverState`, `tracing.go:66-80`: the state to trace the receiver of a
+/-- `receiverState`, `tracing.go:67-81`: the state to trace the receiver of a
 call of `m` in, when the value `st` traces is made from that receiver. A call
 that returns `nil` makes nothing from it. -/
 def receiverState (st : TraceState) (m : Method) : Option TraceState :=
