@@ -2,14 +2,15 @@ import ZerologLintCtx.InPlaceSound
 import ZerologLintCtx.Guards
 
 /-!
-# The programs that #414, #416, #423, #446 and #447 found
+# The programs that #414, #416, #423, #442, #446 and #447 found
 
 `inPlace_sound` once asked three things of the events the receiver can be,
 and each had a program here on which the analyzer was silent, and a run that
 gets to the terminator and logs an event with no context. The walk now asks
 them of each `Ctx` call and each Phi edge itself, so the theorem asks nothing
 of the events. Each program stays as a theorem that the analyzer reports it,
-beside the run that shows the report is right. `TestCtxInPlaceAgreesWithLean`
+beside the run that shows the report is right. #442 is one more: a rule it
+asked about would have made the analyzer silent on it. `TestCtxInPlaceAgreesWithLean`
 holds the analyzer to `Prog.silentAt`, so the analyzer reports each of these
 too.
 
@@ -323,6 +324,42 @@ theorem inPlace_loop_reported :
         ¬ (g.logged 3).ok Sources.all :=
   ⟨by decide +kernel, rfl, by decide +kernel,
     Prog.bad_of_badGhostRun (picks := [0, 0, 0, 0, 0, 1]) (by decide +kernel)⟩
+
+/-! ## #442: a `Ctx` call on what `Event.Discard` returns -/
+
+/-- A `Ctx` call on a Phi of the event and `Event.Discard` on it (#442):
+
+```go
+e := logger.Info()
+d := e
+if c {
+    d = e.Discard()     // nil, and e disabled
+}
+d.Ctx(ctx)              // runs on nil when c is true
+e.Msg("x")              // reported
+```
+
+`Discard` sets the level of `e` to `Disabled` and returns nil (zerolog
+`event.go:103-109`), so the `Ctx` call runs on nil, as for the nil constant.
+`Msg` on a disabled event writes nothing (`event.go:85`), but `msg` runs the
+hooks of the Logger first (`event.go:150-153`), and a hook reads the context
+of the event, which has none. So the ghost logs the state of `e` whatever its
+level (`Ghost.logged`), and the analyzer is right to report it. A rule that
+counted the call for `e` because `Discard` disabled it would make this program
+silent, and the hook would run with no context. -/
+def discardOwnProg : Prog where
+  ops := [opNew, opOn .logger "Info" 0, opOn .event "Discard" 1, .phi [1, 2], opOn .event "Ctx" 3,
+    opOn .event "Msg" 1]
+  blocks := [blk [] [] [0, 1] [1, 2], blk [0] [] [] [3], blk [0] [] [2] [3], blk [1, 2] [3] [4, 5] []]
+
+/-- **A `Ctx` call on what `Discard` returns does not count, even for the
+event `Discard` ran on.** -/
+theorem inPlace_ctxOnOwnDiscard_reported :
+    discardOwnProg.wfPlace = true ∧ discardOwnProg.termRecv 5 = some 1 ∧ discardOwnProg.silentAt 5 = false ∧
+      ∃ s g, GReach discardOwnProg s g ∧ discardOwnProg.pointOf 5 = some (s.blk, s.idx) ∧
+        ¬ (g.logged 1).ok Sources.all :=
+  ⟨by decide +kernel, rfl, by decide +kernel,
+    Prog.bad_of_badGhostRun (picks := [0, 0, 1, 0, 0, 0]) (by decide +kernel)⟩
 
 /-! ## The theorem says something -/
 

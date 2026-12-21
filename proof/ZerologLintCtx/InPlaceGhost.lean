@@ -305,7 +305,10 @@ theorem GReach.reach {p : Prog} {s : St} {g : Ghost} (h : GReach p s g) : Reach 
   | step _ ht ih => exact Reach.step ih ht
 
 /-- What a terminator on `r` logs: the state of the event that `r` is, or
-nothing, for a nil event. -/
+nothing, for a nil event. An event that `Event.Discard` disabled writes
+nothing, but `msg` runs the hooks of the Logger on it first, with its state
+(zerolog `event.go:150-153`, before `write` checks the level at `:85`), so it
+is logged here too (`inPlace_ctxOnOwnDiscard_reported`, #442). -/
 def Ghost.logged (g : Ghost) (r : Nat) : Val :=
   match g.org r with
   | some a => g.heap a

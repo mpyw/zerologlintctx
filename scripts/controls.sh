@@ -429,6 +429,14 @@ control --lean "the model reads no nil check" proof/Main.lean \
 control "a Ctx call that a nil check lets count may hold another run" internal/chain/event.go \
     's/if cc\.nilChecked && !q\.onCarriedPhi\(cc, carried\) \{/if false {/' \
     go test -count=1 -run 'TestZerolog/inplace' .
+# #442: Event.Discard returns nil, and disables the event it runs on, but
+# zerolog runs the hooks on a disabled event, with no context. The rule before
+# #433 took what Discard returns for that event, so a Ctx call on a Phi of it
+# counted. The generator puts no Discard and Ctx call on one event in a row
+# often enough, so the fixtures catch it.
+control "a Ctx call on what Discard returns counts for the event it ran on" internal/chain/callee.go \
+    's/return c\.api\.Recv == zerologapi\.TypeEvent && c\.api\.SameAsRecv/return c.api.Recv == zerologapi.TypeEvent \&\& (c.api.SameAsRecv || c.api.Kind == zerologapi.KindNil)/' \
+    go test -count=1 -run 'TestZerolog/(inplace|deferred)' .
 control "a Ctx call in place on a Phi counts for each event the receiver can be" internal/chain/event.go \
     's/\tcase q\.byMemory\(cc\):\n\t\treturn q\.within\(cc\)/\tcase true:\n\t\treturn q.within(cc)/' \
     "${inplace[@]}"

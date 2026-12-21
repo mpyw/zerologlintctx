@@ -235,6 +235,30 @@ func badDeferredMsgFreshCtxBeforeReturn(ctx context.Context, log zerolog.Logger,
 	}
 }
 
+// A Ctx call after the defer, on a Phi with an edge that Event.Discard
+// returns, may run on nil, as for the nil constant (#442). Discard on the
+// deferred event disables it, but its hooks still run with no context.
+
+func badDeferredMsgCtxOnPhiWithOwnDiscard(ctx context.Context, log zerolog.Logger, c bool) {
+	e := log.Info()
+	defer e.Msg("deferred, ctx on a Phi of the event and its Discard") // want `zerolog call chain missing .Ctx\(ctx\)`
+	d := e
+	if c {
+		d = e.Discard()
+	}
+	d.Ctx(ctx)
+}
+
+func badDeferredMsgFreshCtxOnPhiWithOtherDiscard(ctx context.Context, log zerolog.Logger, c bool) {
+	e := log.Info().Ctx(ctx)
+	defer e.Msg("deferred, fresh ctx on a Phi of the event and another's Discard") // want `zerolog call chain missing .Ctx\(ctx\)`
+	d := e
+	if c {
+		d = log.Warn().Discard()
+	}
+	d.Ctx(context.Background())
+}
+
 // LIMITATION(#430) (false positive): The walk from the defer does not know the
 // branch conditions, so it takes a path that no run takes: attempt == 0 and
 // attempt == 1 on the same iteration.
