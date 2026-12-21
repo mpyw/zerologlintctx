@@ -9,6 +9,7 @@ import (
 )
 
 // nilCheck recognizes v == nil and v != nil.
+//
 //declscope:shared // the transfer reads branch nil checks
 func nilCheck(cond ssa.Value) (v ssa.Value, ok, negated bool) {
 	bin, isBin := cond.(*ssa.BinOp)

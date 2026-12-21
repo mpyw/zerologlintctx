@@ -1,3 +1,36 @@
+// Package abstract is the forward abstract interpretation of
+// docs/REDESIGN.md (#454), behind the analyzer's -abstract flag. It
+// imports zerologapi for what a zerolog call does, and nothing of
+// internal/chain or internal/ssaflow. The files in pipeline order,
+// each with the section of docs/REDESIGN.md it implements:
+//
+//   - check.go: the entry point and the verdict at a terminator
+//     ("The verdict at a terminator").
+//   - fixpoint.go: the iteration over blocks and functions, its
+//     rounds and caps ("Join, loops, and termination").
+//   - fixpoint_facts.go: the cross-function facts the iteration
+//     reads and writes — call edges, escapes, globals
+//     ("Calls the analysis cannot see").
+//   - fixpoint_summary.go: summary construction from a function's
+//     last analysis ("Closures and func literals").
+//   - transfer_block.go: the transfer of blocks, branches and
+//     values ("Path conditions").
+//   - transfer_memory.go: loads, stores and places
+//     ("Abstract values and cells").
+//   - transfer_call.go: calls, known and unseen
+//     ("Calls the analysis cannot see").
+//   - transfer_zerolog.go: the zerolog chain transfer
+//     ("Context state").
+//   - summary.go: applying a summary at a call
+//     ("Closures and func literals").
+//   - nil.go: nil checks on SSA values ("Path conditions").
+//
+// The domain subpackage is the lattice itself, one file per
+// concept of "The domain": prov.go (provenance), value.go
+// (abstract values), object.go (abstract objects and cells),
+// state.go (the state and its join), must.go (must-write
+// facts), weak.go (the weak-write layer) and unknown.go (type
+// relevance and unknown values).
 package abstract
 
 import (
