@@ -200,6 +200,41 @@ func goodDeferredChainCtxOnEachBranch(ctx context.Context, other context.Context
 	}
 }
 
+// A fresh Ctx call counts at an edge with context of its own only for a return
+// it can run before (#446). On the path to the first return, the last Ctx
+// call sets the context. The second return has no fresh call before it.
+func goodDeferredMsgFreshCtxBeforeOtherReturn(ctx context.Context, log zerolog.Logger, c, d bool) {
+	lc := log.With().Ctx(ctx).Logger()
+	e := lc.Info()
+	r := e
+	if c {
+		w := log.Warn()
+		w.Ctx(ctx)
+		r = w
+	}
+	defer r.Msg("deferred, fresh ctx before another return") // OK
+	if d {
+		e.Ctx(context.Background())
+		e.Ctx(ctx)
+		return
+	}
+}
+
+func badDeferredMsgFreshCtxBeforeReturn(ctx context.Context, log zerolog.Logger, c, d bool) {
+	lc := log.With().Ctx(ctx).Logger()
+	e := lc.Info()
+	r := e
+	if c {
+		w := log.Warn()
+		w.Ctx(ctx)
+		r = w
+	}
+	defer r.Msg("deferred, fresh ctx before the return") // want `zerolog call chain missing .Ctx\(ctx\)`
+	if d {
+		e.Ctx(context.Background())
+	}
+}
+
 // LIMITATION(#430) (false positive): The walk from the defer does not know the
 // branch conditions, so it takes a path that no run takes: attempt == 0 and
 // attempt == 1 on the same iteration.

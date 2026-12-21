@@ -145,10 +145,10 @@ func inPlaceProgramShapes(shapes map[string]int, res *programResult) {
 
 // programInPlaceSeed is the seed of rapid that TestCtxInPlaceAgreesWithLean
 // counts its floors on. Of the seeds 2 to 25, it gives the most room above the
-// floors: each share is at least 1.43 times its floor. Seed 16 falls below
-// two floors. The controls in scripts/controls.sh run this test with no seed
-// given, and each catches its bug on this one.
-const programInPlaceSeed = "4"
+// floors: each share is at least 1.52 times its floor. Seeds 12, 20 and 25 fall
+// below the floor of #446. The controls in scripts/controls.sh run this test
+// with no seed given, and each catches its bug on this one.
+const programInPlaceSeed = "19"
 
 // TestCtxInPlaceAgreesWithLean generates functions whose events are given a
 // context by Ctx calls in place, through aliases, branches and loops, and
@@ -204,6 +204,9 @@ func TestCtxInPlaceAgreesWithLean(t *testing.T) {
 		"walk met nil edge, silent":                   0.005,
 		"walk met edge of another event":              0.015,
 		"walk met edge with context of its own":       0.01,
+		// #446: the walk is good only since the fresh call that can run
+		// on the event cannot run before the terminator.
+		"walk met edge with context of its own, fresh call after the point, silent": 0.003,
 	} {
 		if float64(shapes[name]) < share*float64(terms) {
 			t.Errorf("%d of %d terminators had %s, want at least %.1f%%", shapes[name], terms, name, share*100)

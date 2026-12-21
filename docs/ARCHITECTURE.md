@@ -555,9 +555,11 @@ as for a parameter. A path that does not carry the source needs no call for
 it: it takes an edge of a Phi the receiver is read through that is nil,
 another event, or one with context of its own, or it stores such a value
 where the receiver is read from. Context of its own counts only when no `Ctx`
-call given a fresh context can run on the source, since one before the edge
-replaces it (#414). That is any such call of the function, even one that
-cannot run before the terminator (#446). A path that takes the edge of a Phi the
+call given a fresh context can run on the source before the terminator, since
+one before the edge replaces it (#414). One in a branch that returns, or after
+the terminator, does not count (#446). For a deferred terminator, that is
+before each return after the `defer`, so what the source has at the `defer`
+is found for each return. A path that takes the edge of a Phi the
 receiver is, back through the methods that return the event and through
 reads from memory that see only that Phi, stored there before the read on
 every path, as `(&box{e}).v` does, carries that edge before it, so only a
@@ -1675,7 +1677,7 @@ negative is a missed report.
 | An IIFE with an unreachable return | Every return of the func literal is checked, even one that cannot run | `iife` |
 | A pointer put in a field, with a call after it (#390) | A store through a pointer read back from a field may not be followed. That is so when a call, a `go` or `defer` statement, or a store through another pointer may run first. It counts from where the pointer is put in the field to where the field is read. For a second load of the pointer from memory, such as `m.f` read again, it also counts from the first load to the second. That includes the calls that make the value stored | `memory` |
 | A loop with a counter of one run (#391) | `for i := 0; i < 1; i++` always runs once, but its check is on a Phi of the counter, which is not folded. An in-place `e.Ctx(ctx)` in it is taken to be skipped. `for range 1` is folded (see [Branches on Constants](#branches-on-constants)) | `inplace` |
-| A fresh `Ctx` call that cannot reach the terminator (#446) | An edge of a Phi with context of its own carries the event when any fresh `Ctx` call of the function can run on it. That includes one in a branch that returns, or one after the terminator. The path then needs a `Ctx` call before the event is made | `inplace` |
+| A fresh `Ctx` call on an event made again (#446) | An edge of a Phi with context of its own carries the event when a fresh `Ctx` call that can run on it can run before the terminator. In a loop, that includes one on the event of an earlier iteration, which a `continue` takes back to where the event is made again. The path then needs a `Ctx` call before the event is made | `inplace` |
 | A nil check on the receiver of `Ctx` (#447) | A `Ctx` call in place on a value that may be nil does not count. A nil check, `if e != nil` or `if e == nil { return }`, does not narrow the value, so a call under it does not count either | `inplace` |
 | Related branch conditions (#430) | The walks do not know the branch conditions, so they take paths that no run takes. Such a path is through two branches whose conditions exclude each other, such as `if !c` and `if c`, or `i == 0` and `i == 1` in one iteration. A fresh `Ctx` call on it is taken to run before the terminator, or after the `defer` | `freshctx`, `deferred` |
 

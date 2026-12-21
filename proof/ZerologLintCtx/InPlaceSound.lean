@@ -32,26 +32,68 @@ variable {p : Prog}
 
 /-- What `Prog.walkGood` gives: the blocks the walk enters, each with what the
 path carries, which every path from the start and from each of them stays
-in. -/
+in. Each block leads to the block `bt` of the start. -/
 structure Prog.Cert (p : Prog) (w : WalkFor) (bt it : Nat) (S : List (Nat × Nat)) : Prop where
   start : ∃ S0, p.itemOut w bt it w.r = some S0 ∧ ∀ q ∈ S0, q ∈ S
   closed : ∀ q ∈ S, ∃ o, p.itemOut w q.1 (p.blockLen q.1) q.2 = some o ∧ ∀ q' ∈ o, q' ∈ S
+  leads : ∀ q ∈ S, ∃ c ∈ p.succsOf q.1, Steps p.succsOf c bt
 
-theorem Prog.cert_of_walkGood {w : WalkFor} {bt it : Nat} (h : p.walkGood w bt it = true) :
-    p.Cert w bt it (p.walkSet w bt it) := by
+/-- The walk goes on into a block before the one it is in. -/
+theorem Prog.itemOut_pred {w : WalkFor} {b k c : Nat} {o : List (Nat × Nat)} (h : p.itemOut w b k c = some o)
+    {q : Nat × Nat} (hq : q ∈ o) : ∃ blk, p.blocks[b]? = some blk ∧ q.1 ∈ blk.preds := by
+  unfold Prog.itemOut at h
+  cases hb : p.blocks[b]? with
+  | none =>
+    rw [hb] at h
+    cases h
+    cases hq
+  | some blk =>
+    rw [hb] at h
+    simp only at h
+    split at h
+    · cases h
+    · cases h
+      cases hq
+    · cases h
+      obtain ⟨j, _, hj⟩ := List.mem_filterMap.1 hq
+      split at hj
+      · obtain ⟨q', hq', rfl⟩ := Option.map_eq_some_iff.1 hj
+        exact ⟨blk, rfl, List.mem_of_getElem? hq'⟩
+      · cases hj
+
+theorem Prog.cert_of_walkGood (hwf : p.wfPlace = true) {w : WalkFor} {bt it : Nat}
+    (h : p.walkGood w bt it = true) : ∃ S, p.Cert w bt it S := by
   unfold Prog.walkGood at h
   cases h0 : p.itemOut w bt it w.r with
   | none => simp [h0] at h
   | some S0 =>
     simp only [h0, Bool.and_eq_true, List.all_eq_true] at h
-    refine ⟨⟨S0, h0, fun q hq => by simpa using h.1 q hq⟩, ?_⟩
-    intro q hq
-    have := h.2 q hq
-    cases ho : p.itemOut w q.1 (p.blockLen q.1) q.2 with
-    | none => simp [ho] at this
-    | some o =>
-      simp only [ho, List.all_eq_true, decide_eq_true_eq] at this
-      exact ⟨o, rfl, this⟩
+    have hclosed : ∀ q ∈ p.walkSet w bt it,
+        ∃ o, p.itemOut w q.1 (p.blockLen q.1) q.2 = some o ∧ ∀ q' ∈ o, q' ∈ p.walkSet w bt it := by
+      intro q hq
+      have := h.2 q hq
+      cases ho : p.itemOut w q.1 (p.blockLen q.1) q.2 with
+      | none => simp [ho] at this
+      | some o =>
+        simp only [ho, List.all_eq_true, decide_eq_true_eq] at this
+        exact ⟨o, rfl, this⟩
+    -- Each block the walk enters from `b`, which is `bt` or leads to it, leads to `bt`.
+    have hpred : ∀ {b k c : Nat} {o : List (Nat × Nat)}, p.itemOut w b k c = some o →
+        Steps p.succsOf b bt → ∀ q ∈ o, (p.following q.1).contains bt = true := by
+      intro b k c o ho hs q hq
+      obtain ⟨blk, hb, hqp⟩ := p.itemOut_pred ho hq
+      exact List.contains_iff_mem.2 (p.mem_following hwf (p.wfPlace_pred hwf hb hqp) hs)
+    refine ⟨(p.walkSet w bt it).filter fun q => (p.following q.1).contains bt, ⟨S0, h0, ?_⟩, ?_, ?_⟩
+    · intro q hq
+      exact List.mem_filter.2 ⟨by simpa using h.1 q hq, hpred h0 (Steps.refl _) q hq⟩
+    · intro q hq
+      obtain ⟨hqS, hqf⟩ := List.mem_filter.1 hq
+      obtain ⟨o, ho, hoS⟩ := hclosed q hqS
+      obtain ⟨d, hd, hds⟩ := p.following_steps (List.contains_iff_mem.1 hqf)
+      exact ⟨o, ho, fun q' hq' =>
+        List.mem_filter.2 ⟨hoS q' hq', hpred ho ((Steps.single hd).trans hds) q' hq'⟩⟩
+    · intro q hq
+      exact p.following_steps (List.contains_iff_mem.1 (List.mem_filter.1 hq).2)
 
 /-- Where a path of the walk starts going back in a block: the terminator, or
 the end of a block it enters. -/
@@ -108,18 +150,13 @@ def Prog.FwdInv (p : Prog) (w : WalkFor) (bt it : Nat) (S : List (Nat × Nat)) (
   ∀ c, p.Cov w bt it S s.blk s.idx c → p.den g c = some w.a →
     (g.heap w.a).ok Sources.all ∨ (w.inChain = true ∧ g.clean w.a = true)
 
-/-- What the theorem asks of the walk: the analyzer's `hasCtx`, and an
-origin. -/
-structure Prog.WalkHyp (p : Prog) (w : WalkFor) : Prop where
+/-- What the theorem asks of the walk from the point before the `it`th
+instruction of block `bt`: the analyzer's `hasCtx`, an origin, and whether a
+fresh `Ctx` call can run on it before the point. -/
+structure Prog.WalkHyp (p : Prog) (w : WalkFor) (bt it : Nat) : Prop where
   hasCtx : ∀ v, w.hasCtx v = true → p.verdictAt v = yes
   origin : p.isOrigin w.a = true
-
-theorem Prog.mem_ctxRecvs {x y : Nat} {fresh : Bool} (h : p.ctxCallOf x = some (y, fresh)) :
-    y ∈ p.ctxRecvs fresh := by
-  obtain ⟨ei, e, hop, _, _⟩ := p.ctxCallOf_spec h
-  unfold Prog.ctxRecvs
-  refine List.mem_filterMap.2 ⟨x, List.mem_range.2 (p.lt_of_ops hop), ?_⟩
-  simp [h]
+  fresh : w.fresh = p.freshCanRun w.a bt it
 
 end walk
 
@@ -178,13 +215,22 @@ theorem Prog.ctxCallOn_fresh {w : WalkFor} {x y c : Nat} (hcc : p.ctxCallOf x = 
     (ha : w.a ∈ p.sources y) : p.ctxCallOn w x c = .fresh := by
   simp [Prog.ctxCallOn, hcc, ha]
 
-/-- No `Ctx` call given a fresh context can run on the origin. -/
-theorem Prog.not_freshCanRun {w : WalkFor} (h : p.freshCanRun w.a = false) {x y : Nat}
-    (hcc : p.ctxCallOf x = some (y, true)) : w.a ∉ p.sources y := by
-  intro ha
+/-- No `Ctx` call given a fresh context can run on `a` before the point: the
+point cannot run after one that can run on `a`. -/
+theorem Prog.not_freshCanRun {a bt it : Nat} (h : p.freshCanRun a bt it = false) {x y fb j : Nat}
+    {blk : Block} (hcc : p.ctxCallOf x = some (y, true)) (ha : a ∈ p.sources y)
+    (hb : p.blocks[fb]? = some blk) (hx : blk.instrs[j]? = some x) : p.afterPt (fb, j) bt it = false := by
   unfold Prog.freshCanRun at h
-  have := List.any_eq_false.1 h y (p.mem_ctxRecvs hcc)
-  simp [ha] at this
+  have hfb : fb < p.blocks.length := (List.getElem?_eq_some_iff.1 hb).1
+  have hj : j < blk.instrs.length := (List.getElem?_eq_some_iff.1 hx).1
+  have h1 := List.any_eq_false.1 h fb (List.mem_range.2 hfb)
+  rw [hb] at h1
+  have h2 := List.any_eq_false.1 (Bool.eq_false_iff.2 h1) j (List.mem_range.2 hj)
+  rw [hx] at h2
+  simp only [hcc] at h2
+  cases hpt : p.afterPt (fb, j) bt it
+  · rfl
+  · simp [ha, hpt] at h2
 
 theorem Prog.FwdInv.init (w : WalkFor) (tb ti : Nat) (S : List (Nat × Nat)) (iv orc : List Nat) :
     p.FwdInv w tb ti S (p.initSt iv orc) Ghost.init := by
@@ -330,7 +376,7 @@ theorem Prog.preds_of_succs (hwf : p.wfPlace = true) {b b' : Nat} {blk bt : Bloc
   exact this
 
 theorem Prog.FwdInv.enter (hwf : p.wfPlace = true) {w : WalkFor} {tb ti : Nat} {S : List (Nat × Nat)}
-    (hw : p.WalkHyp w) (hc : p.Cert w tb ti S) {s : St} {g : Ghost} (hR : Reach p s) (hI : p.GInv s g)
+    (hw : p.WalkHyp w tb ti) (hc : p.Cert w tb ti S) {s : St} {g : Ghost} (hR : Reach p s) (hI : p.GInv s g)
     (hF : p.FwdInv w tb ti S s g) {blk bt : Block} {b' : Nat} (hb : p.blocks[s.blk]? = some blk)
     (hx : blk.instrs[s.idx]? = none) (hb' : b' ∈ blk.succs) (hbt : p.blocks[b']? = some bt) :
     p.FwdInv w tb ti S { s with blk := b', idx := 0, prev := s.blk, log := s.log ++ p.phiEntries bt s.blk s.log }
@@ -428,23 +474,36 @@ theorem Prog.FwdInv.enter (hwf : p.wfPlace = true) {w : WalkFor} {tb ti : Nat} {
       · cases hoth
       · simp only [Bool.or_eq_true, Bool.and_eq_true, Bool.not_eq_true', decide_eq_true_eq,
           List.isEmpty_eq_false_iff] at hoth
-        obtain ⟨hhas, hnf⟩ : w.hasCtx e = true ∧ p.freshCanRun w.a = false := by
+        obtain ⟨hhas, hnf⟩ : w.hasCtx e = true ∧ w.fresh = false := by
           rcases hoth with ⟨_, h⟩ | h
           · exact absurd hsa (by simpa using h)
           · exact h
         have hv := hw.hasCtx e hhas
+        -- A fresh `Ctx` call that ran on the origin can run before the point
+        -- of the walk: the run went from it to this block, and this block
+        -- leads to the point.
         have hclean : g.clean w.a = true := by
           cases hcl : g.clean w.a with
           | true => rfl
           | false =>
-            obtain ⟨x, y, hxy, hay⟩ := hI.clean w.a hcl
-            exact absurd hay (p.not_freshCanRun hnf hxy)
+            exfalso
+            obtain ⟨x, y, fb, j, fblk, hxy, hay, hfb, hfx, hup⟩ := hI.clean w.a hcl
+            obtain ⟨c0, hc0, hs0⟩ := hup.enter (p.mem_succsOf hb hb')
+            have hlead : ∃ c ∈ p.succsOf fb, Steps p.succsOf c tb := by
+              rcases hst with ⟨rfl, -, -⟩ | ⟨hm, -⟩
+              · exact ⟨c0, hc0, hs0⟩
+              · obtain ⟨d, hd, hds⟩ := hc.leads _ hm
+                exact ⟨c0, hc0, (hs0.trans (Steps.single hd)).trans hds⟩
+            obtain ⟨c1, hc1, hs1⟩ := hlead
+            have ht := p.afterPt_of_steps hwf (m := (fb, j)) (i := ti) hc1 hs1
+            rw [p.not_freshCanRun (hw.fresh ▸ hnf) hxy hay hfb hfx] at ht
+            cases ht
         obtain ⟨uv, huv⟩ := Option.isSome_iff_exists.1 hd
         left
         exact hI.mono e w.a uv hclean he huv (silent_sound p (p.wfPlace_wf hwf) hv s hR uv huv)
 
 theorem GReach.fwd {p : Prog} (hwf : p.wfPlace = true) {w : WalkFor} {tb ti : Nat} {S : List (Nat × Nat)}
-    (hw : p.WalkHyp w) (hc : p.Cert w tb ti S) {s : St} {g : Ghost} (h : GReach p s g) :
+    (hw : p.WalkHyp w tb ti) (hc : p.Cert w tb ti S) {s : St} {g : Ghost} (h : GReach p s g) :
     p.FwdInv w tb ti S s g := by
   induction h with
   | init iv orc => exact Prog.FwdInv.init w tb ti S iv orc
@@ -510,7 +569,7 @@ theorem inPlace_sound_at (p : Prog) (hwf : p.wfPlace = true) {r b k : Nat}
       | true => rfl
       | false =>
         exfalso
-        obtain ⟨x, y, hxy, _⟩ := hI.clean a hcl
+        obtain ⟨x, y, _, _, _, hxy, _⟩ := hI.clean a hcl
         obtain ⟨ei, e, hop, _, _, _⟩ := p.ctxCallOf_spec hxy
         have hx : x ∈ p.ctxCalls := List.mem_filter.2 ⟨List.mem_range.2 (p.lt_of_ops hop), by simp [hxy]⟩
         simp only [Bool.or_eq_true, List.isEmpty_iff, Bool.and_eq_true, Bool.not_eq_true',
@@ -525,14 +584,15 @@ theorem inPlace_sound_at (p : Prog) (hwf : p.wfPlace = true) {r b k : Nat}
         cases has
       · simp only [Bool.and_eq_true, List.all_eq_true] at h
         have hg := h.2 a has
-        let w : WalkFor := ⟨r, a, p.verdictAt r == yes, p.hasCtxTable⟩
-        have hc := p.cert_of_walkGood (w := w) hg
-        have hw : p.WalkHyp w :=
+        let w : WalkFor := ⟨r, a, p.verdictAt r == yes, p.hasCtxTable, p.freshCanRun a s.blk s.idx⟩
+        obtain ⟨S, hc⟩ := p.cert_of_walkGood hwf (w := w) hg
+        have hw : p.WalkHyp w s.blk s.idx :=
           { hasCtx := fun v hv => p.hasCtxTable_yes hv
-            origin := (List.mem_filter.1 has).2 }
+            origin := (List.mem_filter.1 has).2
+            fresh := rfl }
         have hF := hR.fwd hwf hw hc
         obtain ⟨blk, hb, _⟩ := hI.blk
-        have hcov : p.Cov w s.blk s.idx (p.walkSet w s.blk s.idx) s.blk s.idx r :=
+        have hcov : p.Cov w s.blk s.idx S s.blk s.idx r :=
           ⟨s.idx, blk, hb, Nat.le_refl _, Or.inl ⟨rfl, rfl, rfl⟩, fun j _ h1 h2 _ => absurd h2 (by omega)⟩
         rcases hF r hcov (hI.agree r a hra) with hok | ⟨hin, hcl⟩
         · exact hok

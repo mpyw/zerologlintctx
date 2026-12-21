@@ -180,7 +180,10 @@ def ZerologLintCtx.Prog.inPlaceMet (p : Prog) (t : Nat) : List String :=
     else
       let hasCtx := p.hasCtxTable
       let met := (p.sources r).flatMap fun a =>
-        let w : WalkFor := ⟨r, a, inChain, hasCtx⟩
+        let w : WalkFor := ⟨r, a, inChain, hasCtx, p.freshCanRun a bt it⟩
+        -- the walk is good only since a fresh `Ctx` call that can run on `a`
+        -- cannot run before the point
+        let freshAfter := !w.fresh && p.walkGood w bt it && !p.walkGood { w with fresh := true } bt it
         let items := (bt, it, r) :: (p.walkSet w bt it).map fun bc => (bc.1, p.blockLen bc.1, bc.2)
         items.flatMap fun (b, k, c) =>
           match p.blocks[b]? with
@@ -201,18 +204,22 @@ def ZerologLintCtx.Prog.inPlaceMet (p : Prog) (t : Nat) : List String :=
             let edges := if p.scanDown w c blk.instrs k != .on then [] else
               if blk.preds.isEmpty then ["entry"] else
               (List.range blk.preds.length).flatMap fun j =>
-                blk.phis.filterMap fun φ =>
-                  if p.phiOf c != some φ then none else
+                blk.phis.flatMap fun φ =>
+                  if p.phiOf c != some φ then [] else
                   match p.ops[φ]? with
                   | some (.phi edges) =>
                     match edges[j]? with
                     | some e =>
-                      if p.isNil e then some "nil edge"
+                      if p.isNil e then ["nil edge"]
                       else if p.isOther w e then
-                        if hasCtx e then some "edge with context of its own" else some "edge of another event"
-                      else none
-                    | none => none
-                  | _ => none
+                        if hasCtx e then
+                          ["edge with context of its own"] ++
+                            if freshAfter && a ∈ p.sources e then ["edge with context of its own, fresh call after the point"]
+                            else []
+                        else ["edge of another event"]
+                      else []
+                    | none => []
+                  | _ => []
             ends ++ edges
       (if inChain then ["fresh call in a chain with context"] else []) ++ met.eraseDups
   | _, _ => []

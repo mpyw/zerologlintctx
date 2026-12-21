@@ -69,7 +69,7 @@ func (g *programInPlaceGen) block(depth int, inLoop bool) {
 // programInPlaceStatements are the kinds of statement, some more than once to draw
 // them more often. Those that nest come last, so that rapid shrinks to a flat
 // function.
-var programInPlaceStatements = []int{0, 0, 1, 1, 2, 3, 4, 5, 6, 6, 10, 9, 7, 7, 8}
+var programInPlaceStatements = []int{0, 0, 1, 1, 2, 3, 4, 5, 6, 6, 10, 11, 9, 7, 7, 8}
 
 func (g *programInPlaceGen) statement(depth int, inLoop bool) {
 	kinds := programInPlaceStatements
@@ -101,6 +101,21 @@ func (g *programInPlaceGen) statement(depth int, inLoop bool) {
 		g.line("if %s {", g.cond())
 		g.line("\treturn")
 		g.line("}")
+	case 11:
+		// The shape of #446: a Ctx call given a fresh context in a branch
+		// that returns, then a Phi of the event and another one given its
+		// context in place, and a terminator on the Phi. The fresh call
+		// cannot run before the terminator.
+		x, v := g.event(), g.event()
+		g.line("if %s {", g.cond())
+		g.line("\t%s.Ctx(context.Background())", x)
+		g.line("\treturn")
+		g.line("}")
+		g.line("if %s {", g.cond())
+		g.line("\t%s.Ctx(ctx)", v)
+		g.line("\t%s = %s", x, v)
+		g.line("}")
+		g.line("%s.Msg(\"m\")", x)
 	case 9:
 		// An event that gets its context in a branch, and another
 		// variable that holds it only there, and nil or another event

@@ -101,8 +101,8 @@ func (p Positions) of(instr ssa.Instruction) int {
 	return p[instr]
 }
 
-// reaches reports whether b can run after a.
-func (p Positions) reaches(a, b ssa.Instruction) bool {
+// Reaches reports whether b can run after a.
+func (p Positions) Reaches(a, b ssa.Instruction) bool {
 	return p.after(a)(b)
 }
 

@@ -315,7 +315,10 @@ terminator logs the state of its event, not the snapshot its value holds
 | Claim | Theorem | Go check |
 | --- | --- | --- |
 | The ghost agrees with the program: the event a value is is one of its sources, or the value may be nil. While no fresh `Ctx` call has run on an event, a snapshot with context means the event has it | `GInv`, kept by `GReach.ginv` | |
+| A fresh `Ctx` call that has run on an event is one the run got to on its way to its point (`Prog.FreshRan`) | `GInv.clean` | |
 | At a point that the walk gets to with a value whose event is the origin `a`, `a` has context, or the chain has it and no fresh `Ctx` call has run on `a` | `FwdInv`, kept by `GReach.fwd` | |
+| Each block the walk enters leads to the point it is from | `Prog.Cert.leads`, from `cert_of_walkGood` | |
+| `Prog.following` has every block a path enters after a block, in a program with no loop | `Prog.mem_following` | |
 | **A silent answer for `Ctx` in place is right**: when `Prog.silentAt` holds for a terminator, every run that gets to it logs an event with context, or a nil event | `inPlace_sound` | `TestCtxInPlaceAgreesWithLean`, both ways |
 | The answer at any point is right for the event there, after every call that ran on it before the point | `inPlace_sound_at` | |
 | The theorem is about programs that need the walk: one where the trace alone is not silent and the walk is | `inPlace_sound_applies` | |
@@ -331,11 +334,14 @@ theorem that the analyzer reports it, beside that run.
 | --- | --- | --- | --- |
 | A `Ctx` call given the context in scope counts only on the event alone, never nil, or on the Phi the path carries or a value of its chain (`counts`) | `var e *Event; if c { e = o }; e.Ctx(ctx); o.Msg("x")` was silent, and a call on a Phi of two events counted for both | `inPlace_ctxOnNil_reported`, `inPlace_ctxOnTwo_reported` | #416 |
 | A fresh `Ctx` call that can run on the event counts (`ctxCallOn`) | `o.Ctx(ctx); e.Ctx(context.Background()); o.Msg("x")`, with `e` a Phi of `o` and another event, was silent | `inPlace_freshOnTwo_reported` | #416 |
-| An edge with context of its own ends a path only when no fresh `Ctx` call can run on the event (`isOther`, `freshCanRun`) | The walk ended the path at the edge, before the fresh call | `inPlace_freshEdge_reported` | #414 |
+| An edge with context of its own ends a path only when no fresh `Ctx` call can run on the event before the point the walk is from (`isOther`, `freshCanRun`). A call that ran on the run got to the point, through a block the walk entered, so the point can run after it (`Prog.afterPt`) | The walk ended the path at the edge, before the fresh call. Then, from #414 to #446, a fresh call that cannot run before the terminator also made the edge carry the event, and `r.Msg("x"); e.Ctx(context.Background())` was reported | `inPlace_freshEdge_reported`, `inPlace_freshAfter_silent` | #414, #446 |
 | Only the Phi the path carries decides its edges (`edgeCarries`) | A Phi edge from the iteration before dropped a path that the receiver does not take | `inPlace_loop_reported` | #423 |
 
 No loop (`Prog.wfPlace`) stays a hypothesis: the ghost run enters each block
-once, so each value is defined once. No program is known that the analyzer
+once, so each value is defined once, and `Prog.following` finds each block a
+path enters. `Prog.wfPlace` also asks that a block before another leads to
+it, as SSA has it, so that the blocks the walk enters back from the point lead
+to it. No program is known that the analyzer
 gets wrong for want of it. The analyzer keeps the old count for a call or a
 receiver read from memory, which the model has none of: the known limitation
 "Events stored back".
@@ -422,6 +428,7 @@ It is fixed, with the fixture `badDeferredMsgFreshCtxOnPhiAfterDefer`.
 | --- | --- |
 | The walk from the `defer` carries the receiver, so a fresh `Ctx` call on its Phi counts (`event.go:763`) | "the walk to the returns after a defer drops the receiver" |
 | A path that runs the receiver's Phi again with another event goes on without it, as the Phi holds the event of the next iteration there (`event.go:831`) | "the walk to the returns after a defer carries the receiver past its Phi" |
+| What the event has at the `defer` is found for each return, as `Prog.silentDeferred` walks back from each: a fresh `Ctx` call counts at an edge with context of its own only when it can run before that return (`eventQuery.loggedAt`, #446) | "a deferred terminator counts every fresh Ctx call at each return" |
 | The Phi run again keeps the deferred event when its edge is a Phi that took the receiver on the path (`event.go:828`) | "the walk to the returns after a defer drops the receiver past a Phi that took it" |
 | Or when its edge is the source alone, made once (`event.go:831`) | "the walk to the returns after a defer drops the receiver at a Phi of its event made once" |
 | An event made in a loop is not taken for the deferred one there (`event.go:843`) | "the walk to the returns after a defer takes an event made in a loop for the deferred one" |

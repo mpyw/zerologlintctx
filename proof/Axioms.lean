@@ -3,6 +3,7 @@ import ZerologLintCtx
 -- verify.sh reads what these print: each theorem may rest only on Lean's
 -- standard axioms, so none of them is proved with sorry.
 #print axioms ZerologLintCtx.accepts_needed
+#print axioms ZerologLintCtx.addNew_sub
 #print axioms ZerologLintCtx.allCalls_needed
 #print axioms ZerologLintCtx.allocStops_needed
 #print axioms ZerologLintCtx.alt_cycle_entry_matters
@@ -30,6 +31,7 @@ import ZerologLintCtx
 #print axioms ZerologLintCtx.CellsI.mono
 #print axioms ZerologLintCtx.CellsI.of_cells
 #print axioms ZerologLintCtx.CellsI.to_cells
+#print axioms ZerologLintCtx.closeIter_complete
 #print axioms ZerologLintCtx.closeIter_steps
 #print axioms ZerologLintCtx.closureStore_needed
 #print axioms ZerologLintCtx.Cover.meet_eq_must
@@ -70,6 +72,7 @@ import ZerologLintCtx
 #print axioms ZerologLintCtx.exec_fits
 #print axioms ZerologLintCtx.exec_prov
 #print axioms ZerologLintCtx.exists_path_phi
+#print axioms ZerologLintCtx.foldl_addNew_length_le
 #print axioms ZerologLintCtx.foldl_addNew_mem
 #print axioms ZerologLintCtx.free_cons_le
 #print axioms ZerologLintCtx.free_cons_lt
@@ -86,6 +89,7 @@ import ZerologLintCtx
 #print axioms ZerologLintCtx.hasLeaf_leaf
 #print axioms ZerologLintCtx.inPlace_ctxOnNil_reported
 #print axioms ZerologLintCtx.inPlace_ctxOnTwo_reported
+#print axioms ZerologLintCtx.inPlace_freshAfter_silent
 #print axioms ZerologLintCtx.inPlace_freshEdge_reported
 #print axioms ZerologLintCtx.inPlace_freshOnTwo_reported
 #print axioms ZerologLintCtx.inPlace_loop_reported
@@ -156,6 +160,7 @@ import ZerologLintCtx
 #print axioms ZerologLintCtx.Place.cover_ne_none
 #print axioms ZerologLintCtx.Prog.afterClosed_self
 #print axioms ZerologLintCtx.Prog.afterClosed_succ
+#print axioms ZerologLintCtx.Prog.afterPt_of_steps
 #print axioms ZerologLintCtx.Prog.bad_of_badGhostRun
 #print axioms ZerologLintCtx.Prog.before_exec
 #print axioms ZerologLintCtx.Prog.before_le
@@ -193,6 +198,9 @@ import ZerologLintCtx
 #print axioms ZerologLintCtx.Prog.exec_ext
 #print axioms ZerologLintCtx.Prog.exec_nil
 #print axioms ZerologLintCtx.Prog.fixTable_stable
+#print axioms ZerologLintCtx.Prog.following_steps
+#print axioms ZerologLintCtx.Prog.FreshRan.enter
+#print axioms ZerologLintCtx.Prog.FreshRan.next
 #print axioms ZerologLintCtx.Prog.FwdInv.enter
 #print axioms ZerologLintCtx.Prog.FwdInv.exec
 #print axioms ZerologLintCtx.Prog.FwdInv.init
@@ -223,6 +231,7 @@ import ZerologLintCtx
 #print axioms ZerologLintCtx.Prog.instr_not_phi
 #print axioms ZerologLintCtx.Prog.isOrigin_call
 #print axioms ZerologLintCtx.Prog.itemOut_on
+#print axioms ZerologLintCtx.Prog.itemOut_pred
 #print axioms ZerologLintCtx.Prog.leftFwd_eq_once
 #print axioms ZerologLintCtx.Prog.leftOf_store
 #print axioms ZerologLintCtx.Prog.loadPlaces_root
@@ -231,10 +240,10 @@ import ZerologLintCtx
 #print axioms ZerologLintCtx.Prog.lt_of_phi
 #print axioms ZerologLintCtx.Prog.mayNil_self
 #print axioms ZerologLintCtx.Prog.mayNil_step
-#print axioms ZerologLintCtx.Prog.mem_ctxRecvs
 #print axioms ZerologLintCtx.Prog.mem_deferredOut
 #print axioms ZerologLintCtx.Prog.mem_dTop
 #print axioms ZerologLintCtx.Prog.mem_escOut
+#print axioms ZerologLintCtx.Prog.mem_following
 #print axioms ZerologLintCtx.Prog.mem_fwdIn
 #print axioms ZerologLintCtx.Prog.mem_leftFwd
 #print axioms ZerologLintCtx.Prog.mem_loadPlaces
@@ -242,6 +251,7 @@ import ZerologLintCtx
 #print axioms ZerologLintCtx.Prog.mem_reach_self
 #print axioms ZerologLintCtx.Prog.mem_sources_self
 #print axioms ZerologLintCtx.Prog.mem_storePlaces
+#print axioms ZerologLintCtx.Prog.mem_succsOf
 #print axioms ZerologLintCtx.Prog.mem_topOf
 #print axioms ZerologLintCtx.Prog.not_allFine_of_badRun
 #print axioms ZerologLintCtx.Prog.not_freshCanRun
@@ -290,9 +300,12 @@ import ZerologLintCtx
 #print axioms ZerologLintCtx.Prog.step_instr
 #print axioms ZerologLintCtx.Prog.steps_defBlk
 #print axioms ZerologLintCtx.Prog.steps_split
+#print axioms ZerologLintCtx.Prog.stepsN_bound
+#print axioms ZerologLintCtx.Prog.succsOf_spec
 #print axioms ZerologLintCtx.Prog.topOf_call
 #print axioms ZerologLintCtx.Prog.topOf_entry
 #print axioms ZerologLintCtx.Prog.topOf_main
+#print axioms ZerologLintCtx.Prog.Upto.enter
 #print axioms ZerologLintCtx.Prog.verdictAt_eq_yes_iff
 #print axioms ZerologLintCtx.Prog.visit_on
 #print axioms ZerologLintCtx.Prog.visit_stop
@@ -321,6 +334,7 @@ import ZerologLintCtx
 #print axioms ZerologLintCtx.Prog.wfPlace_op
 #print axioms ZerologLintCtx.Prog.wfPlace_origin
 #print axioms ZerologLintCtx.Prog.wfPlace_placed
+#print axioms ZerologLintCtx.Prog.wfPlace_pred
 #print axioms ZerologLintCtx.Prog.wfPlace_wf
 #print axioms ZerologLintCtx.Prov.append
 #print axioms ZerologLintCtx.Prov.sound
@@ -357,7 +371,9 @@ import ZerologLintCtx
 #print axioms ZerologLintCtx.stateOf_nodeId
 #print axioms ZerologLintCtx.Steps.mem_of_closed
 #print axioms ZerologLintCtx.Steps.single
+#print axioms ZerologLintCtx.Steps.stepsN
 #print axioms ZerologLintCtx.Steps.trans
+#print axioms ZerologLintCtx.StepsN.snoc
 #print axioms ZerologLintCtx.storesAfter_needed
 #print axioms ZerologLintCtx.storesAll_needed
 #print axioms ZerologLintCtx.terminators_exact
