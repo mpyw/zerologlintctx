@@ -371,7 +371,7 @@ func (w *storeWalk) walkPastCopyIn(c storeCopySource) {
 	var copies []storeCopySource
 	visit := func(in ssa.Instruction) WalkStep {
 		store, isStore := in.(*ssa.Store)
-		if !isStore || w.positions.reaches(c.load, store) ||
+		if !isStore || w.positions.Reaches(c.load, store) ||
 			!matchOverwrites(store, c.load.X) && !storeOverwritesWithin(store, c.load.X, c.sels) {
 			return past.stepAt(in)
 		}
@@ -659,7 +659,7 @@ func (w *storeWalk) walkPastCopy(call ssa.Instruction, from ssa.Value) {
 	load, isLoad := AsLoad(copied.Val)
 	sels := storeSelsOfRoot(from)
 	overwrites := func(store *ssa.Store) bool {
-		return isLoad && !w.positions.reaches(load, store) &&
+		return isLoad && !w.positions.Reaches(load, store) &&
 			(matchOverwrites(store, load.X) || storeOverwritesWithin(store, load.X, sels)) ||
 			storeOverwritesAcross(store, from, runs)
 	}
@@ -1909,7 +1909,7 @@ func (w *storeWalk) walkToRuns(mc *ssa.MakeClosure, st storePath) bool {
 // variable than the one a closure deferred earlier captures.
 func (w *storeWalk) declaredInLoop() bool {
 	alloc, ok := w.at.root.(*ssa.Alloc)
-	return ok && w.positions.reaches(alloc, alloc)
+	return ok && w.positions.Reaches(alloc, alloc)
 }
 
 // pointerMadeAfter reports whether the root of the walk is a pointer that is
@@ -1921,7 +1921,7 @@ func (w *storeWalk) pointerMadeAfter(d *ssa.Defer) bool {
 	if w.pointer == nil || w.guard != nil || w.pointer.def == nil {
 		return false
 	}
-	return w.positions.reaches(d, w.pointer.def)
+	return w.positions.Reaches(d, w.pointer.def)
 }
 
 // walkDeferred walks to the returns after d, where what d defers runs, along
@@ -1972,7 +1972,7 @@ func storeReturnsAfter(d *ssa.Defer, positions Positions) []ssa.Instruction {
 		if !isReturn || b == fn.Recover {
 			continue
 		}
-		if positions.reaches(d, ret) {
+		if positions.Reaches(d, ret) {
 			rets = append(rets, ret)
 		}
 	}
@@ -2574,7 +2574,7 @@ func (w *storeWalk) indexOnce(a, b ssa.Value) bool {
 		return okA && okB && va == vb && w.storeVariableOnce(va)
 	}
 	def, ok := a.(ssa.Instruction)
-	return !ok || !w.positions.reaches(def, def)
+	return !ok || !w.positions.Reaches(def, def)
 }
 
 // storeLoadedVariable returns the local variable that v, a load, reads: its
@@ -2640,7 +2640,7 @@ func (w *storeWalk) storeVariableOnce(alloc *ssa.Alloc) bool {
 		}
 		return true
 	}
-	if !only(alloc, true) || store == nil || w.positions.reaches(store, store) {
+	if !only(alloc, true) || store == nil || w.positions.Reaches(store, store) {
 		return false
 	}
 	for _, use := range uses {

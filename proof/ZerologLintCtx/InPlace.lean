@@ -139,21 +139,18 @@ def Prog.ctxCallOf (p : Prog) (x : Nat) : Option (Nat × Bool) :=
 def Prog.ctxCalls (p : Prog) : List Nat :=
   (List.range p.ops.length).filter fun x => (p.ctxCallOf x).isSome
 
-/-- The `Ctx` calls of the program given a fresh context, by their receiver,
-or given the context in scope. -/
-def Prog.ctxRecvs (p : Prog) (fresh : Bool) : List Nat :=
-  (List.range p.ops.length).filterMap fun x =>
-    (p.ctxCallOf x).bind fun yf => if yf.2 = fresh then some yf.1 else none
-
 /-- What a walk is for: the receiver `r` of the terminator, the origin `a`,
 and `inChain`, that the chain of the receiver has context of its own, which
 makes it the walk of `freshCtxLastBefore`. `hasCtx` tells whether a value has
-context in its own chain (`traceValue`, `tracing.go:595`). -/
+context in its own chain (`traceValue`, `tracing.go:595`). `fresh` tells that
+a `Ctx` call given a fresh context can run on `a` before the point the walk is
+from (`Prog.freshCanRun`). -/
 structure WalkFor where
   r : Nat
   a : Nat
   inChain : Bool
   hasCtx : Nat → Bool
+  fresh : Bool
 
 /-- What a `Ctx` call does to the origin of a walk (`eventCtxFound`). -/
 inductive CtxOn where
@@ -217,18 +214,33 @@ def Prog.scanDown (p : Prog) (w : WalkFor) (c : Nat) (instrs : List Nat) : Nat �
       | s => s
     | none => p.scanDown w c instrs k
 
-/-- A `Ctx` call given a fresh context can run on `a` (`freshCallCanRunOn`). -/
-def Prog.freshCanRun (p : Prog) (a : Nat) : Bool := (p.ctxRecvs true).any fun y => a ∈ p.sources y
+/-- A `Ctx` call given a fresh context can run on `a` before the point before
+the `it`th instruction of block `bt` (`freshCallCanRunOn`): the point can run
+after the call (`Prog.afterPt`, `runsBeforeLog`). A call that cannot get
+there, in a branch that returns or after the point, does not (#446). -/
+def Prog.freshCanRun (p : Prog) (a bt it : Nat) : Bool :=
+  (List.range p.blocks.length).any fun b =>
+    match p.blocks[b]? with
+    | none => false
+    | some blk =>
+      (List.range blk.instrs.length).any fun j =>
+        match blk.instrs[j]? with
+        | none => false
+        | some x =>
+          match p.ctxCallOf x with
+          | some (y, true) => decide (a ∈ p.sources y) && p.afterPt (b, j) bt it
+          | _ => false
 
 /-- `isOther` (`event.go`): the edge `v` is another event than `a`, or has
 context of its own. A walk with context in the chain takes an edge that can
 only be `a`, or is a Phi that can be `a`, as `a`, with its context replaced.
-Context of its own counts only when no fresh `Ctx` call can run on `a`, which
-may have replaced it before the edge (#414). -/
+Context of its own counts only when no fresh `Ctx` call can run on `a` before
+the point the walk is from (`WalkFor.fresh`), which may have replaced it
+before the edge (#414). -/
 def Prog.isOther (p : Prog) (w : WalkFor) (v : Nat) : Bool :=
   let s := p.sources v
   if w.inChain && w.a ∈ s && ((p.phiOf v).isSome || s.length == 1) then false
-  else (!s.isEmpty && w.a ∉ s) || (w.hasCtx v && !p.freshCanRun w.a)
+  else (!s.isEmpty && w.a ∉ s) || (w.hasCtx v && !w.fresh)
 
 /-- `edgeCarries` (`event.go`): a path that carries `c` at the top of `b` goes
 on into its `j`th predecessor unless the Phi that `c` is (`phiOf`, `phisOf`)
@@ -350,7 +362,7 @@ def Prog.silentAtPoint (p : Prog) (r bt it : Nat) : Bool :=
     if s.isEmpty then inChain
     else
       let hasCtx := p.hasCtxTable
-      p.evClosed && s.all fun a => p.walkGood ⟨r, a, inChain, hasCtx⟩ bt it
+      p.evClosed && s.all fun a => p.walkGood ⟨r, a, inChain, hasCtx, p.freshCanRun a bt it⟩ bt it
 
 /-- **The analyzer's answer for the terminator `t`**: `silentAtPoint` for its
 receiver, at its own point. -/

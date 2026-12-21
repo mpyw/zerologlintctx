@@ -2,7 +2,7 @@ import ZerologLintCtx.InPlaceSound
 import ZerologLintCtx.Guards
 
 /-!
-# The programs that #414, #416 and #423 found
+# The programs that #414, #416, #423 and #446 found
 
 `inPlace_sound` once asked three things of the events the receiver can be,
 and each had a program here on which the analyzer was silent, and a run that
@@ -12,6 +12,10 @@ of the events. Each program stays as a theorem that the analyzer reports it,
 beside the run that shows the report is right. `TestCtxInPlaceAgreesWithLean`
 holds the analyzer to `Prog.silentAt`, so the analyzer reports each of these
 too.
+
+#446 is the other way: a program on which the analyzer reported a terminator
+that every run logs with context. It stays as a theorem that the analyzer is
+silent, which `inPlace_sound` says is right.
 
 The Go form of each is in the issue it names, and in
 `testdata/src/zerolog/inplace`.
@@ -178,6 +182,43 @@ theorem inPlace_freshEdge_reported :
         ¬ (g.logged 5).ok Sources.all :=
   ⟨by decide +kernel, rfl, by decide +kernel,
     Prog.bad_of_badGhostRun (picks := [0, 0, 0, 0, 0, 0]) (by decide +kernel)⟩
+
+/-! ## #446: a fresh `Ctx` call that cannot run before the terminator -/
+
+/-- An edge with context of its own, and a fresh `Ctx` call on the event after
+the terminator (#446):
+
+```go
+e := zerolog.Ctx(ctx).Info()    // e has context in its chain
+w := logger.Warn()
+r := e
+if c {
+    w.Ctx(ctx)
+    r = w
+}
+r.Msg("x")                      // silent: each run logs an event with context
+e.Ctx(context.Background())     // after the terminator
+```
+-/
+def freshAfterProg : Prog where
+  ops := [.call (ix .none "Ctx") none false, opOn .logger "Info" 0, opNew, opOn .logger "Warn" 2,
+    opOn .event "Ctx" 3, .phi [1, 3], opOn .event "Msg" 5, opOn .event "Ctx" 1 true]
+  blocks := [blk [] [] [0, 1, 2, 3] [1, 2], blk [0] [] [4] [2], blk [0, 1] [5] [6, 7] []]
+
+/-- **A fresh `Ctx` call counts at an edge with context of its own only when it
+can run before the terminator.** The analyzer is silent, and `inPlace_sound`
+says each run that gets to the terminator logs an event with context. The walk
+that counts every fresh call of the program, as it did before #446, ends not
+good for the origin `e`. -/
+theorem inPlace_freshAfter_silent :
+    freshAfterProg.wfPlace = true ∧ freshAfterProg.termRecv 6 = some 5 ∧ freshAfterProg.silentAt 6 = true ∧
+      (∀ s g, GReach freshAfterProg s g → freshAfterProg.pointOf 6 = some (s.blk, s.idx) →
+        (g.logged 5).ok Sources.all) ∧
+      freshAfterProg.walkGood ⟨5, 1, freshAfterProg.verdictAt 5 == .yes, freshAfterProg.hasCtxTable, true⟩ 2 0 =
+        false := by
+  have hwf : freshAfterProg.wfPlace = true := by decide +kernel
+  have hs : freshAfterProg.silentAt 6 = true := by decide +kernel
+  exact ⟨hwf, rfl, hs, inPlace_sound _ hwf rfl hs, by decide +kernel⟩
 
 /-! ## #423: a loop -/
 

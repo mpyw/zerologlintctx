@@ -328,10 +328,10 @@ control "a path to the entry of the function carries nothing" internal/ssaflow/s
     's/(\tdefault:\n)\t\tw\.out\.unknown = true\n(\t\}\n\}\n\n\/\/ walkOut)/$1$2/' \
     go test -tags leanmodel -count=1 -run 'TestProgramAgreesWithLean/through_memory' .
 control "an index that is a parameter is not one value" internal/ssaflow/store.go \
-    's/return !ok \|\| !w\.positions\.reaches\(def, def\)/_, _ = def, ok\n\treturn false/' \
+    's/return !ok \|\| !w\.positions\.Reaches\(def, def\)/_, _ = def, ok\n\treturn false/' \
     go test -tags leanmodel -count=1 -run 'TestProgramAgreesWithLean/through_memory' .
 control "an index that a loop computes again is one value" internal/ssaflow/store.go \
-    's/return !ok \|\| !w\.positions\.reaches\(def, def\)/_, _ = def, ok\n\treturn true/' \
+    's/return !ok \|\| !w\.positions\.Reaches\(def, def\)/_, _ = def, ok\n\treturn true/' \
     go test -tags leanmodel -count=1 -run 'TestProgramAgreesWithLean/through_memory' .
 # A slice that make returns holds nil events, as a variable does (#411).
 control "a read of a slice that no store reaches is a no" internal/ssaflow/store.go \
@@ -424,6 +424,14 @@ control "a fresh Ctx call in place counts only on the event alone" internal/chai
 control "an edge with context of its own ends a path before a fresh Ctx call" internal/chain/event.go \
     's/ \|\| q\.hasCtx\(v\) && !q\.freshCallCanRunOn\(src\)/ || q.hasCtx(v)/' \
     "${inplace[@]}"
+# #446: a fresh Ctx call counts there only when it can run before the
+# terminator, or before each return for a deferred one.
+control "a fresh Ctx call that cannot run before the terminator counts at an edge with context of its own" internal/chain/event.go \
+    's/return q\.logAt == nil \|\| q\.ix\.positions\.Reaches\(instr, q\.logAt\)/return true/' \
+    "${inplace[@]}"
+control "a deferred terminator counts every fresh Ctx call at each return" internal/chain/event.go \
+    's/\tat\.logAt = ret\n/\tat.logAt = nil\n/' \
+    go test -count=1 -run 'TestZerolog/deferred' .
 control "a Phi edge counts for every Phi the path can lead back to" internal/chain/event.go \
     's/values := q\.phisOf\(carried\)/values := q.carriedBy(carried).current/' \
     "${inplace[@]}"

@@ -157,12 +157,12 @@ const (
 )
 
 // eventReturnPath is the state of a path of the walk from a deferred
-// terminator to the returns (see eventQuery.ctxSetAfterDefer): whether the
-// event has context there, the receiver while it holds the deferred event
-// there, or else nil, and a Phi that took the receiver on the path, or nil
-// (see eventQuery.carriedOn).
+// terminator to the returns (see eventQuery.ctxSetAfterDefer): the last Ctx
+// call on the event on the path, or eventCtxNone for none, the receiver while
+// it holds the deferred event there, or else nil, and a Phi that took the
+// receiver on the path, or nil (see eventQuery.carriedOn).
 type eventReturnPath struct {
-	set     bool
+	found   eventCtxFound
 	carried ssa.Value
 	via     *ssa.Phi
 }
@@ -299,9 +299,11 @@ func (ix *eventIndex) eventCtxSetInPlace(c callee, at ssa.Instruction, inChain b
 	before := ssaflow.WalkPointBefore(at, ix.positions)
 	d, deferred := at.(*ssa.Defer)
 	for _, src := range q.sources.list {
-		set := q.ctxSetBefore(src, before, inChain)
+		var set bool
 		if deferred {
-			set = q.ctxSetAfterDefer(src, d, set)
+			set = q.ctxSetAfterDefer(src, d, before, inChain)
+		} else {
+			set = q.ctxSetBefore(src, before, inChain)
 		}
 		if !set {
 			return false
@@ -329,6 +331,11 @@ type eventQuery struct {
 	// at is the terminator, and recv the step back from its receiver.
 	at   ssa.Instruction
 	recv eventStep
+	// logAt is where the event is logged: at, or for a deferred terminator,
+	// the return a walk is for (see eventQuery.loggedAt). Only a Ctx call
+	// given a fresh context that can run before it counts (see
+	// eventQuery.freshCallCanRunOn). With none, every one counts.
+	logAt ssa.Instruction
 	// runs holds the runs the receiver can hold of each source asked about.
 	runs map[eventSource]*eventRuns
 	// graph is what runs is found in, built at the first source asked about.
@@ -339,7 +346,7 @@ type eventQuery struct {
 	// event the receiver cannot be.
 	withinOf map[*eventCtxCall]bool
 	// freshCan holds, for each event asked about, whether a Ctx call given a
-	// fresh context can run on it.
+	// fresh context can run on it before logAt.
 	freshCan map[eventSource]bool
 	// sources are the events the receiver can be.
 	sources *eventSources
@@ -434,7 +441,21 @@ func (ix *eventIndex) queryOf(c callee, at ssa.Instruction, hasCtx func(ssa.Valu
 	q.picks = ix.picksIn(q.values)
 	q.current = ix.currentIn(q.recv)
 	q.now = ix.readNowOf(q.carriedValue(nil), q.recv, q.reads)
+	if _, deferred := at.(*ssa.Defer); !deferred {
+		q.logAt = at
+	}
 	return q
+}
+
+// loggedAt returns q for a deferred terminator, for the walk from ret, a
+// return the terminator runs at: only a Ctx call given a fresh context that
+// can run before ret counts, or every one for no ret. The two share what they
+// found, but for that.
+func (q *eventQuery) loggedAt(ret ssa.Instruction) *eventQuery {
+	at := *q
+	at.logAt = ret
+	at.freshCan = make(map[eventSource]bool)
+	return &at
 }
 
 // ctxCallOn tells what instr does to src as a Ctx call, on a path that
@@ -825,18 +846,49 @@ func (q *eventQuery) freshCtxLastBefore(src eventSource, before ssaflow.WalkPoin
 }
 
 // ctxSetAfterDefer reports whether src has context at each return after d, a
-// deferred terminator, given whether it has context at d. The last Ctx call
-// on src on each path from d decides: one given the context in scope, or
-// none when src has context at d. A path that makes src again, in a loop, has
+// deferred terminator, and before is the point before d. The last Ctx call on
+// src on each path from d decides: one given the context in scope, or, with
+// none, what src has at d, by the walk back from before with inChain (see
+// eventQuery.ctxSetBefore). A path that makes src again, in a loop, has
 // another event after, so what src has there holds. The recover block,
 // reached after a panic, is not looked at, as it has no path from d.
+//
+// What src has at d is found for each return, since a Ctx call given a fresh
+// context counts on that walk only when it can run before the return (see
+// eventQuery.loggedAt). A path that gets to no return counts every one:
+//
+//	e := logger.With().Ctx(ctx).Logger().Info() // context of its own
+//	r := e
+//	if c {
+//	    w := logger.Warn()
+//	    w.Ctx(ctx)
+//	    r = w
+//	}
+//	defer r.Msg("x")        // OK
+//	if d {
+//	    e.Ctx(context.Background())
+//	    e.Ctx(ctx)          // the last Ctx call before this return
+//	    return
+//	}
+//	return                  // no fresh Ctx call runs before this return
 //
 // The walk carries the receiver while it holds the deferred event, so a fresh
 // Ctx call on its Phi counts (see eventQuery.onCarried and
 // eventQuery.carriedOn).
-func (q *eventQuery) ctxSetAfterDefer(src eventSource, d *ssa.Defer, set bool) bool {
-	if !set && !q.hasCtxCallOn(src) {
-		return false // A path that never returns does not end the walk
+func (q *eventQuery) ctxSetAfterDefer(src eventSource, d *ssa.Defer, before ssaflow.WalkPoint, inChain bool) bool {
+	// setAt holds what src has at d, for the walk from each return asked
+	// about, and for nil, the walk for a path that gets to no return
+	setAt := make(map[ssa.Instruction]bool)
+	setOn := func(p *eventReturnPath, ret ssa.Instruction) bool {
+		if p.found != eventCtxNone {
+			return p.found == eventCtxSet
+		}
+		set, ok := setAt[ret]
+		if !ok {
+			set = q.loggedAt(ret).ctxSetBefore(src, before, inChain)
+			setAt[ret] = set
+		}
+		return set
 	}
 	def := q.defOf(src)
 	end := func(set bool) ssaflow.WalkStep {
@@ -845,24 +897,31 @@ func (q *eventQuery) ctxSetAfterDefer(src eventSource, d *ssa.Defer, set bool) b
 		}
 		return ssaflow.WalkAbort
 	}
+	returned := false
 	visit := func(instr ssa.Instruction, p *eventReturnPath) ssaflow.WalkStep {
 		q.ix.work++
 		if instr == def {
-			return end(p.set) // The event is made again, so a Ctx call after is on another one
+			return end(setOn(p, nil)) // The event is made again, so a Ctx call after is on another one
 		}
 		if found := q.ctxCallOn(instr, src, p.carried, false); found != eventCtxNone {
-			p.set = found == eventCtxSet
+			p.found = found
 		}
 		if _, ok := instr.(*ssa.Return); ok {
-			return end(p.set)
+			returned = true
+			return end(setOn(p, instr))
 		}
 		return ssaflow.WalkOn
 	}
 	edge := func(b *ssa.BasicBlock, i int, p eventReturnPath) eventReturnPath {
 		return q.carriedOn(b, i, src, p)
 	}
-	start := eventReturnPath{set: set, carried: q.carriedValue(nil)}
-	return ssaflow.WalkFwdIn(ssaflow.WalkPointAfter(d, q.ix.positions), start, visit, edge)
+	start := eventReturnPath{carried: q.carriedValue(nil)}
+	if !ssaflow.WalkFwdIn(ssaflow.WalkPointAfter(d, q.ix.positions), start, visit, edge) {
+		return false
+	}
+	// With no return after d, no path ends the walk: what src has at d
+	// decides, unless a Ctx call can set it
+	return returned || q.hasCtxCallOn(src) || setOn(&start, nil)
 }
 
 // carriedOn returns the path p goes on as into b from its i-th predecessor.
@@ -919,12 +978,12 @@ func (q *eventQuery) carriedOn(b *ssa.BasicBlock, i int, src eventSource, p even
 		}
 	}
 	if phi.Block() == b && !holds(phi.Edges[i]) && !q.sameEventOn(phi.Edges[i], src) {
-		return eventReturnPath{set: p.set} // The Phi holds another event from here
+		return eventReturnPath{found: p.found} // The Phi holds another event from here
 	}
 	if via != nil && !q.ix.viaKept(via)[b] {
 		via = nil // No path from b looks at via, so the paths are one
 	}
-	return eventReturnPath{set: p.set, carried: p.carried, via: via}
+	return eventReturnPath{found: p.found, carried: p.carried, via: via}
 }
 
 // viaKept returns the blocks at whose top via, as eventReturnPath.via, can
@@ -1334,22 +1393,44 @@ func (q *eventQuery) isOther(v ssa.Value, src eventSource, fresh bool) bool {
 }
 
 // freshCallCanRunOn reports whether a Ctx call of the function given a fresh
-// context can run on src, which it finds once for each src.
+// context can run on src before q.logAt, where the event is logged, which it
+// finds once for each src. One that cannot get there, in a branch that
+// returns, or after the terminator, does not replace the context the event
+// has there (#446):
+//
+//	e := logger.With().Ctx(ctx).Logger().Info() // context of its own
+//	if d {
+//	    e.Ctx(context.Background()).Msg("y")
+//	    return
+//	}
+//	r := e
+//	if c {
+//	    w := logger.Warn()
+//	    w.Ctx(ctx)
+//	    r = w
+//	}
+//	r.Msg("x")              // OK
 func (q *eventQuery) freshCallCanRunOn(src eventSource) bool {
 	if !q.calls.fresh {
 		return false
 	}
 	can, ok := q.freshCan[src]
 	if !ok {
-		for _, ccs := range q.calls.at {
+		for instr, ccs := range q.calls.at {
 			for _, cc := range ccs {
 				q.ix.work++
-				can = can || cc.fresh && cc.sources.has(src)
+				can = can || cc.fresh && cc.sources.has(src) && q.runsBeforeLog(instr)
 			}
 		}
 		q.freshCan[src] = can
 	}
 	return can
+}
+
+// runsBeforeLog reports whether instr can run before q.logAt, where the event
+// is logged. With no logAt, every instruction can.
+func (q *eventQuery) runsBeforeLog(instr ssa.Instruction) bool {
+	return q.logAt == nil || q.ix.positions.Reaches(instr, q.logAt)
 }
 
 // ctxCallsIn returns the calls of Event.Ctx in fn, with the events each runs

@@ -1079,11 +1079,10 @@ func badEventFreshCtxBeforePhiEdgeWithLoggerCtx(ctx context.Context, log zerolog
 	r.Msg("fresh ctx before an edge with ctx from the Logger") // want `zerolog call chain missing .Ctx\(ctx\)`
 }
 
-// LIMITATION(#446) (false positive): Any fresh Ctx call that can run on the
-// event makes an edge with context of its own carry it, even one that cannot
-// run before the terminator: in a branch that returns, or after it.
+// A fresh Ctx call counts at an edge with context of its own only when it can
+// run before the terminator (#446): not in a branch that returns, or after it.
 
-func limitationEventFreshCtxThatReturnsBeforePhiEdgeWithCtx(ctx context.Context, log zerolog.Logger, c, d bool) {
+func goodEventFreshCtxThatReturnsBeforePhiEdgeWithCtx(ctx context.Context, log zerolog.Logger, c, d bool) {
 	lc := log.With().Ctx(ctx).Logger()
 	e := lc.Info()
 	if d {
@@ -1096,10 +1095,10 @@ func limitationEventFreshCtxThatReturnsBeforePhiEdgeWithCtx(ctx context.Context,
 		w.Ctx(ctx)
 		r = w
 	}
-	r.Msg("the fresh call returns before") // want `zerolog call chain missing .Ctx\(ctx\)`
+	r.Msg("the fresh call returns before") // OK
 }
 
-func limitationEventFreshCtxAfterPhiEdgeWithCtx(ctx context.Context, log zerolog.Logger, c, d bool) {
+func goodEventFreshCtxAfterPhiEdgeWithCtx(ctx context.Context, log zerolog.Logger, c, d bool) {
 	lc := log.With().Ctx(ctx).Logger()
 	e := lc.Info()
 	r := e
@@ -1109,11 +1108,30 @@ func limitationEventFreshCtxAfterPhiEdgeWithCtx(ctx context.Context, log zerolog
 		r = w
 	}
 	if d {
-		r.Msg("the fresh call comes after") // want `zerolog call chain missing .Ctx\(ctx\)`
+		r.Msg("the fresh call comes after") // OK
 		return
 	}
 	e.Ctx(context.Background()).Msg("detached") // want `zerolog call chain missing .Ctx\(ctx\)`
 }
+
+func badEventFreshCtxThatReachesPhiEdgeWithCtx(ctx context.Context, log zerolog.Logger, c, d bool) {
+	lc := log.With().Ctx(ctx).Logger()
+	e := lc.Info()
+	if d {
+		e.Ctx(context.Background())
+	}
+	r := e
+	if c {
+		w := log.Warn()
+		w.Ctx(ctx)
+		r = w
+	}
+	r.Msg("the fresh call runs before on one path") // want `zerolog call chain missing .Ctx\(ctx\)`
+}
+
+// LIMITATION(#446) (false positive): A fresh Ctx call that can run before the
+// terminator only on an event made again, on a later iteration of a loop,
+// still makes an edge with context of its own carry the event.
 
 func limitationEventFreshCtxThatContinuesBeforePhiEdgeWithCtx(ctx context.Context, log zerolog.Logger, xs []int) {
 	lc := log.With().Ctx(ctx).Logger()

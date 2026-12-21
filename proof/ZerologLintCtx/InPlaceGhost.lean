@@ -183,6 +183,8 @@ def Block.has (blk : Block) (x : Nat) : Bool := blk.phis.contains x || blk.instr
 * No loop: each block leads only to blocks after it. Then a run enters each
   block once, so an event is made once, and a value is defined once. A loop
   is where the walk drops a path that it must keep: #423.
+* A block before another leads to it, as SSA has it: the walk goes back
+  through the blocks before, and a run forward through the blocks after.
 * Each value is a Phi or an instruction of one block, once, and what it reads
   is defined in that block or one before it, as SSA has it.
 * `eventOrigin` ends within as many steps as the program has values, and the
@@ -196,7 +198,8 @@ def Prog.wfPlace (p : Prog) : Bool :=
     | _ => false) &&
   (List.range p.ops.length).all (fun v => (List.range p.blocks.length).any fun b => (p.blocks[b]?).any (·.has v)) &&
   (List.range p.blocks.length).all (fun b => (p.blocks[b]?).all fun blk =>
-    blk.succs.all (decide <| b < ·) && blk.preds.all (decide <| · < b) &&
+    blk.succs.all (decide <| b < ·) &&
+    blk.preds.all (fun q => decide (q < b) && (p.blocks[q]?).any (·.succs.contains b)) &&
     decide (blk.phis ++ blk.instrs).Nodup &&
     (blk.phis ++ blk.instrs).all (p.defBlk · == b) &&
     blk.phis.all (fun φ =>
@@ -372,7 +375,10 @@ theorem Prog.wfPlace_block (h : p.wfPlace = true) {b : Nat} {blk : Block} (hb : 
   simp only [hb, Option.all_some, Bool.and_eq_true, decide_eq_true_eq] at this
   obtain ⟨⟨⟨⟨⟨hs, hp⟩, hnd⟩, hdb⟩, hphi⟩, hrecv⟩ := this
   refine ⟨fun t ht => by simpa using List.all_eq_true.1 hs t ht,
-    fun q hq => by simpa using List.all_eq_true.1 hp q hq, hnd,
+    fun q hq => by
+      have := List.all_eq_true.1 hp q hq
+      simp only [Bool.and_eq_true, decide_eq_true_eq] at this
+      exact this.1, hnd,
     fun x hx => by simpa using List.all_eq_true.1 hdb x hx, ?_, ?_⟩
   · intro φ hφ
     have := List.all_eq_true.1 hphi φ hφ
@@ -404,7 +410,148 @@ theorem Prog.wfPlace_evClosed (h : p.wfPlace = true) : p.closedUnder p.evNext = 
 theorem Prog.wfPlace_nilClosed (h : p.wfPlace = true) : p.closedUnder p.nilNext = true := by
   unfold Prog.wfPlace at h; simp only [Bool.and_eq_true] at h; exact h.2
 
+theorem Prog.mem_succsOf {b t : Nat} {blk : Block} (hb : p.blocks[b]? = some blk) (ht : t ∈ blk.succs) :
+    t ∈ p.succsOf b := by
+  simp [Prog.succsOf, hb, ht]
+
+theorem Prog.succsOf_spec {b t : Nat} (h : t ∈ p.succsOf b) : ∃ blk, p.blocks[b]? = some blk ∧ t ∈ blk.succs := by
+  unfold Prog.succsOf at h
+  cases hb : p.blocks[b]? with
+  | none => simp [hb] at h
+  | some blk => exact ⟨blk, rfl, by simpa [hb] using h⟩
+
+/-- A block before `b` leads to it. -/
+theorem Prog.wfPlace_pred (h : p.wfPlace = true) {b q : Nat} {blk : Block} (hb : p.blocks[b]? = some blk)
+    (hq : q ∈ blk.preds) : b ∈ p.succsOf q := by
+  unfold Prog.wfPlace at h; simp only [Bool.and_eq_true] at h
+  have hlt : b < p.blocks.length := (List.getElem?_eq_some_iff.1 hb).1
+  have := List.all_eq_true.1 h.1.1.1.2 b (List.mem_range.2 hlt)
+  simp only [hb, Option.all_some, Bool.and_eq_true] at this
+  have := List.all_eq_true.1 this.1.1.1.1.2 q hq
+  simp only [Bool.and_eq_true] at this
+  obtain ⟨blq, hbq, hs⟩ := (Option.any_eq_true _ _).1 this.2
+  exact p.mem_succsOf hbq (List.contains_iff_mem.1 hs)
+
 end wfPlace
+
+/-! ## The blocks a run goes through
+
+A run goes forward through the successors of each block, and the walk back
+through the predecessors. `Prog.following`, which the analyzer reads a block
+that can run after another from, finds every block that a path enters: a path
+with no loop passes each block once at most. -/
+
+/-- `y` is got to from `x` in `n` steps of `next`. -/
+inductive StepsN (next : Nat → List Nat) : Nat → Nat → Nat → Prop where
+  | refl (x : Nat) : StepsN next 0 x x
+  | head {n x y z : Nat} : y ∈ next x → StepsN next n y z → StepsN next (n + 1) x z
+
+theorem StepsN.snoc {next : Nat → List Nat} :
+    ∀ {n x y z : Nat}, StepsN next n x y → z ∈ next y → StepsN next (n + 1) x z
+  | _, _, _, _, .refl _, hz => .head hz (.refl _)
+  | _, _, _, _, .head hy hs, hz => .head hy (hs.snoc hz)
+
+theorem Steps.stepsN {next : Nat → List Nat} {x y : Nat} (h : Steps next x y) : ∃ n, StepsN next n x y := by
+  induction h with
+  | refl => exact ⟨0, .refl _⟩
+  | tail _ hz ih =>
+    obtain ⟨n, hn⟩ := ih
+    exact ⟨n + 1, hn.snoc hz⟩
+
+theorem foldl_addNew_length_le :
+    ∀ (xs l : List Nat), l.length ≤ (xs.foldl (fun acc x => if x ∈ acc then acc else acc ++ [x]) l).length
+  | [], _ => Nat.le_refl _
+  | y :: ys, l => by
+    simp only [List.foldl_cons]
+    refine Nat.le_trans ?_ (foldl_addNew_length_le ys _)
+    split <;> simp
+
+/-- A round of `closeIter` that adds nothing had each step already. -/
+theorem addNew_sub {l xs : List Nat} (h : (addNew l xs).length = l.length) : ∀ x ∈ xs, x ∈ l := by
+  unfold addNew at h
+  induction xs generalizing l with
+  | nil => intro x hx; cases hx
+  | cons y ys ih =>
+    intro x hx
+    simp only [List.foldl_cons] at h
+    by_cases hy : y ∈ l
+    · simp only [hy, ↓reduceIte] at h
+      rcases List.mem_cons.1 hx with rfl | hx
+      · exact hy
+      · exact ih h x hx
+    · simp only [hy, ↓reduceIte] at h
+      have := foldl_addNew_length_le ys (l ++ [y])
+      simp only [List.length_append, List.length_singleton] at this
+      omega
+
+/-- `closeIter` has what `next` gets to from what it starts with, in as many
+steps as it has rounds. -/
+theorem closeIter_complete {next : Nat → List Nat} :
+    ∀ (f : Nat) {l : List Nat} {n x y : Nat}, x ∈ l → StepsN next n x y → n ≤ f → y ∈ closeIter next f l
+  | 0, l, n, x, y, hx, hs, hn => by
+    cases hs with
+    | refl => simpa [closeIter] using hx
+    | head => omega
+  | f + 1, l, n, x, y, hx, hs, hn => by
+    simp only [closeIter]
+    split
+    · rename_i heq
+      have hcl : ∀ u ∈ l, ∀ v ∈ next u, v ∈ l := fun u hu v hv =>
+        addNew_sub heq v (List.mem_flatMap.2 ⟨u, hu, hv⟩)
+      clear hn
+      induction hs with
+      | refl => exact hx
+      | head hy _ ih => exact ih (hcl _ hx _ hy)
+    · cases hs with
+      | refl => exact mem_closeIter_of_mem f (mem_addNew.2 (Or.inl hx))
+      | head hy hs' =>
+        exact closeIter_complete f (mem_addNew.2 (Or.inr (List.mem_flatMap.2 ⟨x, hx, hy⟩))) hs' (by omega)
+
+section blocks
+
+variable {p : Prog}
+
+/-- With no loop, a path of `n + 1` steps from `x` passes `n + 1` blocks from
+`x` on. -/
+theorem Prog.stepsN_bound (hwf : p.wfPlace = true) :
+    ∀ (n : Nat) {x y : Nat}, StepsN p.succsOf (n + 1) x y → x + n < p.blocks.length
+  | n, x, y, .head hy hs => by
+    obtain ⟨blk, hb, ht⟩ := p.succsOf_spec hy
+    have hx : x < p.blocks.length := (List.getElem?_eq_some_iff.1 hb).1
+    have hlt := (p.wfPlace_block hwf hb).1 _ ht
+    cases n with
+    | zero => simpa using hx
+    | succ m =>
+      have := Prog.stepsN_bound hwf m hs
+      omega
+
+/-- `Prog.following m` has every block that a path from a successor of `m`
+enters. -/
+theorem Prog.mem_following (hwf : p.wfPlace = true) {m c b : Nat} (hc : c ∈ p.succsOf m)
+    (hs : Steps p.succsOf c b) : b ∈ p.following m := by
+  obtain ⟨n, hn⟩ := hs.stepsN
+  have hle : n ≤ p.blocks.length + 1 := by
+    cases n with
+    | zero => omega
+    | succ k =>
+      have := Prog.stepsN_bound hwf k hn
+      omega
+  unfold Prog.following
+  exact closeIter_complete _ hc hn hle
+
+/-- The point before the `i`th instruction of `b` can run after the
+instruction at `m` (`Prog.afterPt`) when a path from a successor of its block
+enters `b`. -/
+theorem Prog.afterPt_of_steps (hwf : p.wfPlace = true) {m : Nat × Nat} {b i c : Nat}
+    (hc : c ∈ p.succsOf m.1) (hs : Steps p.succsOf c b) : p.afterPt m b i = true := by
+  unfold Prog.afterPt
+  simp [p.mem_following hwf hc hs]
+
+/-- What `Prog.following` has is got to from a successor. -/
+theorem Prog.following_steps {m b : Nat} (h : b ∈ p.following m) : ∃ c ∈ p.succsOf m, Steps p.succsOf c b :=
+  closeIter_steps _ h
+
+end blocks
 
 /-! ## The events a value can be, and the order of the blocks -/
 

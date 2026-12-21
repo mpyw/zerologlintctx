@@ -165,6 +165,37 @@ def Prog.Before (p : Prog) (s : St) (v : Nat) : Prop :=
   p.defBlk v < s.blk ∨ (p.defBlk v = s.blk ∧ ∃ blk, p.blocks[s.blk]? = some blk ∧
      (v ∈ blk.phis ∨ ∃ j, j < s.idx ∧ blk.instrs[j]? = some v))
 
+/-- A run at the point before the `i`th instruction of block `b` has got to the
+instruction at `m` on its way: `m` is in `b`, not after the point, or `b` is a
+block that a path from the block of `m` enters. -/
+def Prog.Upto (p : Prog) (m : Nat × Nat) (b i : Nat) : Prop :=
+  (b = m.1 ∧ m.2 ≤ i) ∨ ∃ c ∈ p.succsOf m.1, Steps p.succsOf c b
+
+/-- A `Ctx` call given a fresh context that can run on `a` is one that a run
+at the point before the `i`th instruction of block `b` has got to. -/
+def Prog.FreshRan (p : Prog) (a b i : Nat) : Prop :=
+  ∃ x y fb j blk, p.ctxCallOf x = some (y, true) ∧ a ∈ p.sources y ∧ p.blocks[fb]? = some blk ∧
+    blk.instrs[j]? = some x ∧ p.Upto (fb, j) b i
+
+/-- A run that enters a block after `b` has passed the block of `m`. -/
+theorem Prog.Upto.enter {p : Prog} {m : Nat × Nat} {b i b' : Nat} (h : p.Upto m b i) (hb' : b' ∈ p.succsOf b) :
+    ∃ c ∈ p.succsOf m.1, Steps p.succsOf c b' := by
+  rcases h with ⟨rfl, _⟩ | ⟨c, hc, hs⟩
+  · exact ⟨b', hb', Steps.refl _⟩
+  · exact ⟨c, hc, Steps.tail hs hb'⟩
+
+theorem Prog.FreshRan.next {p : Prog} {a b i : Nat} (h : p.FreshRan a b i) : p.FreshRan a b (i + 1) := by
+  obtain ⟨x, y, fb, j, blk, h1, h2, h3, h4, h5⟩ := h
+  refine ⟨x, y, fb, j, blk, h1, h2, h3, h4, ?_⟩
+  rcases h5 with ⟨h5, h6⟩ | h5
+  · exact Or.inl ⟨h5, by simp only at h6 ⊢; omega⟩
+  · exact Or.inr h5
+
+theorem Prog.FreshRan.enter {p : Prog} {a b i b' : Nat} (h : p.FreshRan a b i) (hb' : b' ∈ p.succsOf b) :
+    p.FreshRan a b' 0 := by
+  obtain ⟨x, y, fb, j, blk, h1, h2, h3, h4, h5⟩ := h
+  exact ⟨x, y, fb, j, blk, h1, h2, h3, h4, Or.inr (h5.enter hb')⟩
+
 /-- What every run keeps, with its ghost. -/
 structure Prog.GInv (p : Prog) (s : St) (g : Ghost) : Prop where
   blk : ∃ blk, p.blocks[s.blk]? = some blk ∧ s.idx ≤ blk.instrs.length
@@ -179,7 +210,7 @@ structure Prog.GInv (p : Prog) (s : St) (g : Ghost) : Prop where
   phiNone : ∀ v ψ, Defined s.log v → g.org v = none → p.phiOf v = some ψ → g.org ψ = none
   mono : ∀ v a u, g.clean a = true → g.org v = some a → lookup s.log v = some u → u.ok Sources.all →
     (g.heap a).ok Sources.all
-  clean : ∀ a, g.clean a = false → ∃ x y, p.ctxCallOf x = some (y, true) ∧ a ∈ p.sources y
+  clean : ∀ a, g.clean a = false → p.FreshRan a s.blk s.idx
 
 /-! ## Facts the invariant is proved from -/
 
@@ -412,7 +443,7 @@ theorem Prog.GInv.exec_org (hwf : p.wfPlace = true) {s : St} {g : Ghost} (hI : p
       agree := ?_
       phiNone := ?_
       mono := ?_
-      clean := hI.clean }
+      clean := fun a h => (hI.clean a h).next }
   · intro v hv
     rcases (hdef v).1 hv with h | h
     · exact p.before_exec hwf hb hx _ (Or.inr h)
@@ -470,6 +501,7 @@ theorem Prog.GInv.exec_org (hwf : p.wfPlace = true) {s : St} {g : Ghost} (hI : p
 
 /-- `Event.Ctx` on the event `a`: its state changes in place. -/
 theorem Prog.GInv.ctx_heap {s : St} {g : Ghost} (hI : p.GInv s g) {x y a ei : Nat} {fresh : Bool} {e : Entry}
+    {blk : Block} (hb : p.blocks[s.blk]? = some blk) (hx : blk.instrs[s.idx]? = some x)
     (hop : p.ops[x]? = some (.call ei (some y) fresh)) (he : catalog[ei]? = some e)
     (hctx : e.recv = .event ∧ e.effect = .setsSlot true) (hya : g.org y = some a) :
     p.GInv s { g with heap := upd g.heap a ((e.results fresh (g.heap a)).getD (g.heap a)),
@@ -507,8 +539,9 @@ theorem Prog.GInv.ctx_heap {s : St} {g : Ghost} (hI : p.GInv s g) {x y a ei : Na
   · intro a' hc
     by_cases h : fresh = true ∧ a' = a
     · obtain ⟨rfl, rfl⟩ := h
-      refine ⟨x, y, p.ctxCallOf_of hop he (catalog_sets_ctxCall e (mem_catalog he) hctx.1 hctx.2), ?_⟩
-      exact hI.orgSome y a' hya
+      exact ⟨x, y, s.blk, s.idx, blk,
+        p.ctxCallOf_of hop he (catalog_sets_ctxCall e (mem_catalog he) hctx.1 hctx.2),
+        hI.orgSome y a' hya, hb, hx, Or.inl ⟨rfl, Nat.le_refl _⟩⟩
     · have hc' : g.clean a' = false := by
         cases fresh <;> by_cases ha : a' = a <;> simp_all [upd]
       exact hI.clean a' hc'
@@ -616,7 +649,7 @@ theorem Prog.GInv.exec_new (hwf : p.wfPlace = true) {s : St} {g : Ghost} (hI : p
     by_cases hax : a = x
     · simp [upd, hax] at hc
     · simp only [upd, hax, ↓reduceIte] at hc
-      exact hI.clean a hc
+      exact (hI.clean a hc).next
 
 /-- A call that gives no value, and is no event. -/
 theorem Prog.GInv.exec_same (hwf : p.wfPlace = true) {s : St} {g : Ghost} (hI : p.GInv s g)
@@ -635,7 +668,7 @@ theorem Prog.GInv.exec_same (hwf : p.wfPlace = true) {s : St} {g : Ghost} (hI : 
       agree := hI.agree
       phiNone := hI.phiNone
       mono := hI.mono
-      clean := hI.clean }
+      clean := fun a h => (hI.clean a h).next }
 
 end ginv
 
@@ -776,7 +809,7 @@ theorem Prog.GInv.exec_step (hwf : p.wfPlace = true) {s : St} {g : Ghost} (hI : 
                            org := upd g.org x (some a) } := by
                 simp [Prog.ghostCall, hop, he, hk, hya, hs]
               rw [hg]
-              have h1 := hI.ctx_heap hop he ⟨hrecv, hs⟩ hya
+              have h1 := hI.ctx_heap hb hx hop he ⟨hrecv, hs⟩ hya
               refine h1.exec_org hwf hb hx (o := some a) ?_ (by simp) (by simp)
               intro a' ha'
               cases ha'
@@ -912,7 +945,7 @@ theorem Prog.GInv.enter (hwf : p.wfPlace = true) {s : St} {g : Ghost} (hI : p.GI
       agree := ?_
       phiNone := ?_
       mono := ?_
-      clean := hI.clean }
+      clean := fun a h => (hI.clean a h).enter (p.mem_succsOf hb hb') }
   · intro v hv
     unfold Defined at hv
     rw [hlk] at hv
