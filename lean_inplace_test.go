@@ -150,11 +150,13 @@ func inPlaceProgramShapes(shapes map[string]int, res *programResult) {
 
 // programInPlaceSeed is the seed of rapid that TestCtxInPlaceAgreesWithLean
 // counts its floors on. Of the seeds 2 to 20, after the Discard edges of #442
-// joined the generator, it gives the most room above the floors: each share is
-// at least 1.35 times its floor. Seeds 2, 7, 8, 16 and 19 pass too, and the
-// others fall below a floor, 3 among them. The controls in scripts/controls.sh
-// run this test with no seed given, and each catches its bug on this one.
-const programInPlaceSeed = "13"
+// joined the generator, it gives nearly the most room above the floors: each
+// share is at least 1.34 times its floor. Seeds 7, 8, 13, 16 and 19 pass too,
+// and the others fall below a floor, 3 among them. Seed 13 gives 1.36, but
+// the control "an edge with context of its own ends a path before a fresh
+// Ctx call" passes on it. The controls in scripts/controls.sh run this test
+// with no seed given, and each catches its bug on this one.
+const programInPlaceSeed = "2"
 
 // TestCtxInPlaceAgreesWithLean generates functions whose events are given a
 // context by Ctx calls in place, through aliases, branches and loops, and
