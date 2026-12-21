@@ -202,7 +202,11 @@ theorem RunInv.step {p : Prog} {s t : St} (hwf : p.wf = true) (h : RunInv p s) (
         cases hbt : p.blocks[t']? with
         | none => simp [hbt] at hbt'
         | some bt =>
-          simp only [hbt, Option.some.injEq] at hbt'
+          simp only [hbt] at hbt'
+          split at hbt'
+          rotate_left
+          · cases hbt'
+          simp only [Option.some.injEq] at hbt'
           subst hbt'
           refine ⟨h.block hwf hb hi ht' hbt, ?_⟩
           cases hret : s.ret with

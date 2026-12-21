@@ -517,8 +517,14 @@ a context that is not fresh, on every path from the source to the
 terminator. A `Ctx` call counts for a source when it runs on that source on
 every run that gets to it (`eventQuery.counts`, #416):
 
-- Its receiver can be that source alone, and is never nil: no Phi on the way
-  back has a nil edge, and no read can see nil stored.
+- Its receiver can be that source alone, and is not nil there: no Phi on the
+  way back has a nil edge, and no read can see nil stored. Or a nil check on
+  the receiver itself rules nil out: every path to the call enters the arm of
+  `if e != nil`, or the else arm of `if e == nil`, from the branch
+  (`ssaflow.NonNilAt`, #447). For an event made in a loop, such a call must
+  also run on the same iteration's event as the terminator on every path
+  (`eventQuery.onRunOf`): the check rules out nil, not the event of the
+  iteration before.
 - Or its receiver is the Phi of events that the path carries in place of the
   terminator's receiver there, or a value of its chain, back through the
   methods that return the event (`eventQuery.onCarriedPhi`). Whichever event
@@ -535,7 +541,15 @@ if cond {
 }
 e.Ctx(ctx)              // nil when cond is false
 o.Msg("x")              // reported
+if e != nil {
+    e.Ctx(ctx)          // o here
+    o.Msg("x")          // OK
+}
 ```
+
+A check of another value, or a call that a path gets to past the check, does
+not rule nil out. Neither does a check of a value the receiver is a chain of,
+such as `if e != nil { e.Str("k", "v").Ctx(ctx) }`, a false positive.
 
 When the call or the terminator's receiver is read from memory, the call
 counts when it runs on no event the receiver cannot be, as the "Events stored
@@ -1678,7 +1692,7 @@ negative is a missed report.
 | A pointer put in a field, with a call after it (#390) | A store through a pointer read back from a field may not be followed. That is so when a call, a `go` or `defer` statement, or a store through another pointer may run first. It counts from where the pointer is put in the field to where the field is read. For a second load of the pointer from memory, such as `m.f` read again, it also counts from the first load to the second. That includes the calls that make the value stored | `memory` |
 | A loop with a counter of one run (#391) | `for i := 0; i < 1; i++` always runs once, but its check is on a Phi of the counter, which is not folded. An in-place `e.Ctx(ctx)` in it is taken to be skipped. `for range 1` is folded (see [Branches on Constants](#branches-on-constants)) | `inplace` |
 | A fresh `Ctx` call on an event made again (#446) | An edge of a Phi with context of its own carries the event when a fresh `Ctx` call that can run on it can run before the terminator. In a loop, that includes one on the event of an earlier iteration, which a `continue` takes back to where the event is made again. The path then needs a `Ctx` call before the event is made | `inplace` |
-| A nil check on the receiver of `Ctx` (#447) | A `Ctx` call in place on a value that may be nil does not count. A nil check, `if e != nil` or `if e == nil { return }`, does not narrow the value, so a call under it does not count either | `inplace` |
+| A nil check through a chain | A `Ctx` call in place on a value that may be nil counts under a nil check on the receiver itself (#447). A check of a value the receiver is a chain call on, such as `if e != nil { e.Str("k", "v").Ctx(ctx) }`, does not narrow it, and neither does a check of a value read again from memory | `inplace` |
 | Related branch conditions (#430) | The walks do not know the branch conditions, so they take paths that no run takes. Such a path is through two branches whose conditions exclude each other, such as `if !c` and `if c`, or `i == 0` and `i == 1` in one iteration. A fresh `Ctx` call on it is taken to run before the terminator, or after the `defer` | `freshctx`, `deferred` |
 
 ### False negatives

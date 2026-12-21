@@ -29,10 +29,10 @@ var programInPlaceOrigins = []string{
 // programInPlaceGen writes the Go source of a function whose events are made once,
 // outside loops, held by more than one variable, some of which start nil, and
 // given a context in place by Ctx calls whose result is not used, in branches
-// and loops, with returns in branches, and terminators deferred where no
-// branch or loop is around them. It draws each
-// choice from t, so that rapid shrinks a failing function to a small one: the
-// first of each choice is the simplest.
+// and loops and under nil checks, with returns in branches, and terminators
+// deferred where no branch or loop is around them. It draws each choice from
+// t, so that rapid shrinks a failing function to a small one: the first of
+// each choice is the simplest.
 type programInPlaceGen struct {
 	t      *rapid.T
 	out    strings.Builder
@@ -69,7 +69,7 @@ func (g *programInPlaceGen) block(depth int, inLoop bool) {
 // programInPlaceStatements are the kinds of statement, some more than once to draw
 // them more often. Those that nest come last, so that rapid shrinks to a flat
 // function.
-var programInPlaceStatements = []int{0, 0, 1, 1, 2, 3, 4, 5, 6, 6, 10, 11, 9, 7, 7, 8}
+var programInPlaceStatements = []int{0, 0, 1, 1, 2, 3, 4, 5, 6, 6, 10, 11, 12, 9, 7, 7, 8}
 
 func (g *programInPlaceGen) statement(depth int, inLoop bool) {
 	kinds := programInPlaceStatements
@@ -116,6 +116,28 @@ func (g *programInPlaceGen) statement(depth int, inLoop bool) {
 		g.line("\t%s = %s", x, v)
 		g.line("}")
 		g.line("%s.Msg(\"m\")", x)
+	case 12:
+		// The shape of #447: a variable that takes an event in a branch,
+		// so that it is a Phi of nil or another value, then a nil check,
+		// and a Ctx call under it, or after a return on nil. The check and
+		// the call may be on other variables.
+		x, v := g.event(), g.event()
+		g.line("if %s {", g.cond())
+		g.line("\t%s = %s", x, v)
+		g.line("}")
+		checked := rapid.SampledFrom([]string{x, x, g.event()}).Draw(g.t, "checked")
+		recv := rapid.SampledFrom([]string{x, x, g.event()}).Draw(g.t, "receiver")
+		if rapid.Bool().Draw(g.t, "return on nil") {
+			g.line("if %s == nil {", checked)
+			g.line("\treturn")
+			g.line("}")
+			g.line("%s.Ctx(ctx)", recv)
+			return
+		}
+		g.line("if %s != nil {", checked)
+		g.line("\t%s.Ctx(ctx)", recv)
+		g.line("\t%s.Msg(\"m\")", g.event())
+		g.line("}")
 	case 9:
 		// An event that gets its context in a branch, and another
 		// variable that holds it only there, and nil or another event

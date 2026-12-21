@@ -63,6 +63,9 @@ type exportedBlock struct {
 	Instrs    []int `json:"instrs"`
 	Succs     []int `json:"succs"`
 	InClosure bool  `json:"clo"`
+	// NonNil is the value whose nil check the block is the arm of where it
+	// is not nil (Block.nonNil), or nil.
+	NonNil *int `json:"nonNil,omitempty"`
 }
 
 // exportedProgram is a function as the Lean model reads it, with the receivers
@@ -239,6 +242,13 @@ func (e *exporter) export() (*exportedProgram, error) {
 				if err := e.emit(prog, &blk, in); err != nil {
 					return nil, err
 				}
+			}
+			if v := exportNonNilArm(b); v != nil {
+				id, ok := e.ids[v]
+				if !ok {
+					return nil, fmt.Errorf("%w: a nil check of %s, which is not in the model", errExportUnsupported, v.Name())
+				}
+				blk.NonNil = &id
 			}
 			prog.Blocks = append(prog.Blocks, blk)
 		}
@@ -514,14 +524,69 @@ func (e *exporter) emit(prog *exportedProgram, blk *exportedBlock, in ssa.Instru
 		blk.Instrs = append(blk.Instrs, id)
 	case *ssa.If, *ssa.Jump, *ssa.Return, *ssa.DebugRef, *ssa.RunDefers:
 	case *ssa.BinOp:
-		// The counter of a loop over an int.
-		if b, ok := in.X.Type().Underlying().(*types.Basic); !ok || b.Info()&types.IsInteger == 0 {
+		// The counter of a loop over an int, or a nil check, which the block
+		// it leads to records (exportNonNilArm).
+		_, isNilCheck := exportNilCheckOf(in)
+		if b, ok := in.X.Type().Underlying().(*types.Basic); !isNilCheck && (!ok || b.Info()&types.IsInteger == 0) {
 			return fmt.Errorf("%w: instruction %s", errExportUnsupported, in)
 		}
 	default:
 		return fmt.Errorf("%w: instruction %s", errExportUnsupported, in)
 	}
 	return nil
+}
+
+// exportNilCheckOf returns the value cmp compares with nil, when cmp is v != nil
+// or v == nil, in either order. v is nil itself for a variable that holds nil
+// on every path, which no block records.
+func exportNilCheckOf(cmp *ssa.BinOp) (ssa.Value, bool) {
+	if cmp.Op != token.EQL && cmp.Op != token.NEQ {
+		return nil, false
+	}
+	isNil := func(v ssa.Value) bool {
+		c, ok := v.(*ssa.Const)
+		return ok && c.IsNil()
+	}
+	switch {
+	case isNil(cmp.X) && isNil(cmp.Y):
+		return nil, true
+	case isNil(cmp.Y):
+		return cmp.X, true
+	case isNil(cmp.X):
+		return cmp.Y, true
+	}
+	return nil, false
+}
+
+// exportNonNilArm returns the value that b is the arm of a nil check of where
+// it is not nil: b has one predecessor, which ends with a branch on a nil
+// check, and b is the arm of != or the else arm of ==. It is nil for any
+// other block.
+func exportNonNilArm(b *ssa.BasicBlock) ssa.Value {
+	if len(b.Preds) != 1 {
+		return nil
+	}
+	pred := b.Preds[0]
+	br, ok := pred.Instrs[len(pred.Instrs)-1].(*ssa.If)
+	if !ok || pred.Succs[0] == pred.Succs[1] {
+		return nil
+	}
+	cmp, ok := br.Cond.(*ssa.BinOp)
+	if !ok {
+		return nil
+	}
+	v, ok := exportNilCheckOf(cmp)
+	if !ok || v == nil {
+		return nil
+	}
+	arm := pred.Succs[0]
+	if cmp.Op == token.EQL {
+		arm = pred.Succs[1]
+	}
+	if arm != b {
+		return nil
+	}
+	return v
 }
 
 // emitCatalogCall writes the call of zerolog in, whose op is id, into blk.

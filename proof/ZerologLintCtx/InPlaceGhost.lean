@@ -169,11 +169,6 @@ theorem catalog_ctx_ok :
 
 /-! ## The programs the theorem is for -/
 
-/-- The block that `x` is a Phi or an instruction of. -/
-def Prog.defBlk (p : Prog) (x : Nat) : Nat :=
-  ((List.range p.blocks.length).find? fun b =>
-    (p.blocks[b]?).any fun blk => blk.phis.contains x || blk.instrs.contains x).getD 0
-
 /-- `x` is a Phi or an instruction of block `b`. -/
 def Block.has (blk : Block) (x : Nat) : Bool := blk.phis.contains x || blk.instrs.contains x
 
@@ -550,6 +545,65 @@ theorem Prog.afterPt_of_steps (hwf : p.wfPlace = true) {m : Nat × Nat} {b i c :
 /-- What `Prog.following` has is got to from a successor. -/
 theorem Prog.following_steps {m b : Nat} (h : b ∈ p.following m) : ∃ c ∈ p.succsOf m, Steps p.succsOf c b :=
   closeIter_steps _ h
+
+theorem StepsN.mono {next next' : Nat → List Nat} (h : ∀ x y, y ∈ next x → y ∈ next' x) :
+    ∀ {n x y : Nat}, StepsN next n x y → StepsN next' n x y
+  | _, _, _, .refl x => .refl x
+  | _, _, _, .head hy hs => .head (h _ _ hy) (StepsN.mono h hs)
+
+/-- `Prog.reachAvoiding d` has each block after one of it, but `d`. -/
+theorem Prog.reachAvoiding_step (hwf : p.wfPlace = true) {d c t : Nat} (hc : c ∈ p.reachAvoiding d)
+    (ht : t ∈ p.succsOf c) (htd : t ≠ d) : t ∈ p.reachAvoiding d := by
+  obtain ⟨x, hx, hs⟩ := closeIter_steps _ hc
+  rw [List.mem_singleton] at hx
+  subst hx
+  have hs' : Steps (fun c => (p.succsOf c).filter (· != d)) 0 t :=
+    Steps.tail hs (List.mem_filter.2 ⟨ht, by simpa using htd⟩)
+  obtain ⟨n, hn⟩ := hs'.stepsN
+  have hle : n ≤ p.blocks.length + 1 := by
+    cases n with
+    | zero => omega
+    | succ k =>
+      have := Prog.stepsN_bound hwf k (hn.mono fun _ _ h => (List.mem_filter.1 h).1)
+      omega
+  exact closeIter_complete _ (List.mem_singleton.2 rfl) hn hle
+
+theorem Prog.nonNilAt_spec {v b : Nat} (h : p.nonNilAt v b = true) :
+    ∃ d bd, p.blocks[d]? = some bd ∧ bd.nonNil = some v ∧ d ≠ 0 ∧ b ∉ p.reachAvoiding d := by
+  unfold Prog.nonNilAt at h
+  obtain ⟨d, _, hd⟩ := List.any_eq_true.1 h
+  simp only [Bool.and_eq_true] at hd
+  obtain ⟨h1, h2⟩ := hd
+  cases hbd : p.blocks[d]? with
+  | none => simp [hbd] at h1
+  | some bd =>
+    simp only [hbd, Option.any_some, beq_iff_eq] at h1
+    unfold Prog.dominates at h2
+    simp only [Bool.and_eq_true, bne_iff_ne, ne_eq, Bool.not_eq_true'] at h2
+    exact ⟨d, bd, hbd, h1, h2.1, by simpa using h2.2⟩
+
+/-- The entry is dominated by no block, so no nil check holds there. -/
+theorem Prog.nonNilAt_entry {v : Nat} : p.nonNilAt v 0 = false := by
+  cases h : p.nonNilAt v 0 with
+  | false => rfl
+  | true =>
+    obtain ⟨d, _, _, _, _, hnot⟩ := p.nonNilAt_spec h
+    exact absurd (mem_closeIter_of_mem _ (List.mem_singleton.2 rfl)) hnot
+
+/-- A nil check that holds in a block after `b` holds in `b`, or is the check
+of that block itself. -/
+theorem Prog.nonNilAt_enter (hwf : p.wfPlace = true) {v b t : Nat} (ht : t ∈ p.succsOf b)
+    (h : p.nonNilAt v t = true) :
+    p.nonNilAt v b = true ∨ ∃ bt, p.blocks[t]? = some bt ∧ bt.nonNil = some v := by
+  obtain ⟨d, bd, hbd, hnn, hd0, hnot⟩ := p.nonNilAt_spec h
+  by_cases htd : t = d
+  · subst htd; exact Or.inr ⟨bd, hbd, hnn⟩
+  · left
+    have hb : b ∉ p.reachAvoiding d := fun hm => hnot (p.reachAvoiding_step hwf hm ht htd)
+    have hdl : d < p.blocks.length := (List.getElem?_eq_some_iff.1 hbd).1
+    unfold Prog.nonNilAt
+    refine List.any_eq_true.2 ⟨d, List.mem_range.2 hdl, ?_⟩
+    simp [hbd, hnn, Prog.dominates, hd0, hb]
 
 end blocks
 

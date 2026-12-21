@@ -314,7 +314,8 @@ terminator logs the state of its event, not the snapshot its value holds
 
 | Claim | Theorem | Go check |
 | --- | --- | --- |
-| The ghost agrees with the program: the event a value is is one of its sources, or the value may be nil. While no fresh `Ctx` call has run on an event, a snapshot with context means the event has it | `GInv`, kept by `GReach.ginv` | |
+| The ghost agrees with the program: the event a value is is one of its sources, or the value may be nil and is nil. While no fresh `Ctx` call has run on an event, a snapshot with context means the event has it | `GInv`, kept by `GReach.ginv` | |
+| A value that a nil check rules nil out for in a block (`Prog.nonNilAt`) is not nil in a run there: the run entered the arm of the check, which dominates the block, and the value was defined before it | `GInv.guard`, with `Prog.nonNilAt_enter` | |
 | A fresh `Ctx` call that has run on an event is one the run got to on its way to its point (`Prog.FreshRan`) | `GInv.clean` | |
 | At a point that the walk gets to with a value whose event is the origin `a`, `a` has context, or the chain has it and no fresh `Ctx` call has run on `a` | `FwdInv`, kept by `GReach.fwd` | |
 | Each block the walk enters leads to the point it is from | `Prog.Cert.leads`, from `cert_of_walkGood` | |
@@ -336,6 +337,17 @@ theorem that the analyzer reports it, beside that run.
 | A fresh `Ctx` call that can run on the event counts (`ctxCallOn`) | `o.Ctx(ctx); e.Ctx(context.Background()); o.Msg("x")`, with `e` a Phi of `o` and another event, was silent | `inPlace_freshOnTwo_reported` | #416 |
 | An edge with context of its own ends a path only when no fresh `Ctx` call can run on the event before the point the walk is from (`isOther`, `freshCanRun`). A call that ran on the run got to the point, through a block the walk entered, so the point can run after it (`Prog.afterPt`) | The walk ended the path at the edge, before the fresh call. Then, from #414 to #446, a fresh call that cannot run before the terminator also made the edge carry the event, and `r.Msg("x"); e.Ctx(context.Background())` was reported | `inPlace_freshEdge_reported`, `inPlace_freshAfter_silent` | #414, #446 |
 | Only the Phi the path carries decides its edges (`edgeCarries`) | A Phi edge from the iteration before dropped a path that the receiver does not take | `inPlace_loop_reported` | #423 |
+| A nil check on the receiver of a `Ctx` call rules nil out where its arm dominates the call (`counts`, `Prog.nonNilAt`) | `if e != nil { e.Ctx(ctx); o.Msg("x") }`, with `e` a Phi of `o` and nil, was reported. A check that a path to the call skips still does not count | `inPlace_nilCheck_silent`, `inPlace_pastNilCheck_reported` | #447 |
+
+A run enters the arm of a nil check only when the value it checks is not nil
+(`Block.nonNil`, `Block.admits`). That the arm is the block go/ssa builds for
+`if e != nil`, or the else arm of `if e == nil`, with the branch as its one
+predecessor, is the exporter's to read (`exportNonNilArm`,
+`lean_export_test.go`), and the differential test's to hold the analyzer's
+reading (`ssaflow.NonNilAt`) to. The analyzer also asks a call that counts by a
+nil check to run on the same iteration's event as the terminator
+(`eventQuery.onRunOf`). The model makes no event in a loop, so it does not
+have that guard, and the `inplace` fixtures check it.
 
 No loop (`Prog.wfPlace`) stays a hypothesis: the ghost run enters each block
 once, so each value is defined once, and `Prog.following` finds each block a
@@ -362,6 +374,9 @@ which the fixtures reach.
 | Only the Phi the path carries decides its edges (`phisOf`, #423) | "a Phi edge counts for every Phi the path can lead back to" |
 | A `Ctx` call counts only on one event (`counts`) | "a Ctx call in place counts for every event it can run on" |
 | ... that is never nil (`counts`, #416) | "a Ctx call in place counts on a value that may be nil" |
+| ... or not nil by a nil check on it (`ssaflow.NonNilAt`, #447) | "a nil check on the receiver does not rule nil out", "the model reads no nil check" |
+| ... on the value it checks, and its arm where it is not nil (`ssaflow.NonNilAt`) | "a nil check of another value rules nil out", "a nil check rules nil out on its nil arm too" |
+| ... on the same iteration's event (`onRunOf`), which the model has no loop origin for | "a Ctx call that a nil check lets count may hold another run", against the `inplace` fixtures |
 | ... or on the Phi the path carries (`onCarriedPhi`) | "a Ctx call in place on the Phi the path carries does not count" |
 | ... or on a value of its chain (`onCarriedPhi`) | "a Ctx call in place on a chain of the Phi the path carries does not count", against the `inplace` fixtures: the differential test seldom draws the shape |
 | A call on a Phi of events counts for none of them, unless read from memory (`byMemory`, #416) | "a Ctx call in place on a Phi counts for each event the receiver can be" |
@@ -370,7 +385,7 @@ which the fixtures reach.
 `TestCtxInPlaceAgreesWithLean` generates functions with `pgregory.net/rapid`:
 events made once, outside loops, held by aliases and chain calls, some
 variables nil at first, and `Ctx` calls with their result unused, in branches
-and loops. The exporter refuses a function with a `Ctx` call next to anything
+and loops and under nil checks. The exporter refuses a function with a `Ctx` call next to anything
 the model does not have (`outsideInPlace`), and the test fails on one. Each
 guard has a floor: a share of the terminators whose walk meets it
 (`Prog.inPlaceMet`). A guard that drops an edge changes the answer only for a

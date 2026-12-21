@@ -188,11 +188,12 @@ theorem Prog.visit_stop {w : WalkFor} {c x : Nat} (h : p.visit w c x = .stop) :
   · cases h
 
 /-- A `Ctx` call where the walk stops runs on the origin on every run: on it
-alone, never nil, or on the Phi that the path carries, or a value of its
-chain. -/
+alone, never nil or not nil by a nil check there, or on the Phi that the path
+carries, or a value of its chain. -/
 theorem Prog.ctxCallOn_set {w : WalkFor} {x c : Nat} (h : p.ctxCallOn w x c = .set) :
     ∃ rv, p.ctxCallOf x = some (rv, false) ∧
-      ((p.sources rv = [w.a] ∧ p.mayNil rv = false) ∨ ∃ φ, p.phiOf c = some φ ∧ p.phiOf rv = some φ) := by
+      ((p.sources rv = [w.a] ∧ (p.mayNil rv = false ∨ p.nonNilAt rv (p.defBlk x) = true)) ∨
+        ∃ φ, p.phiOf c = some φ ∧ p.phiOf rv = some φ) := by
   unfold Prog.ctxCallOn at h
   split at h
   · split at h <;> cases h
@@ -202,8 +203,8 @@ theorem Prog.ctxCallOn_set {w : WalkFor} {x c : Nat} (h : p.ctxCallOn w x c = .s
       refine ⟨rv, hcc, ?_⟩
       unfold Prog.counts at hcnt
       simp only [Bool.and_eq_true, Bool.or_eq_true, beq_iff_eq, Bool.not_eq_true'] at hcnt
-      rcases hcnt.2 with h1 | ⟨hs, he⟩
-      · exact Or.inl h1
+      rcases hcnt.2 with ⟨h1, h2⟩ | ⟨hs, he⟩
+      · exact Or.inl ⟨h1, by simpa [Bool.or_eq_true, Bool.not_eq_true'] using h2⟩
       · obtain ⟨φ, hφ⟩ := Option.isSome_iff_exists.1 hs
         exact Or.inr ⟨φ, hφ, he.symm.trans hφ⟩
     · cases h
@@ -306,7 +307,18 @@ theorem Prog.FwdInv.exec (hwf : p.wfPlace = true) {w : WalkFor} {tb ti : Nat} {S
       have hya : g.org rv = some w.a := by
         rcases hcase with ⟨hsrc, hmn⟩ | hphi
         · cases hya : g.org rv with
-          | none => rw [hI.orgNone rv hdr hya] at hmn; cases hmn
+          | none =>
+            rcases hmn with hmn | hnn
+            · rw [hI.orgNone rv hdr hya] at hmn; cases hmn
+            · -- A nil check rules nil out where the call is, so the receiver is
+              -- an event.
+              have hxb : p.defBlk x = s.blk :=
+                (p.wfPlace_block hwf hb).2.2.2.1 x (List.mem_append_right _ (List.mem_of_getElem? hx))
+              rw [hxb] at hnn
+              obtain ⟨u, hu, hne⟩ := hI.guard rv hnn
+              rw [hI.orgNil rv hdr hya] at hu
+              cases hu
+              exact absurd rfl hne
           | some o =>
             have := hI.orgSome rv o hya
             rw [hsrc, List.mem_singleton] at this
@@ -516,7 +528,7 @@ theorem GReach.fwd {p : Prog} (hwf : p.wfPlace = true) {w : WalkFor} {tb ti : Na
       rw [p.gstep_instr hb hx]
       exact ih.exec hwf hc hI hb hx hlog
     | none =>
-      obtain ⟨b', bt, hb', hbt, rfl⟩ := p.step_end hwf hb hx hI.ret ht
+      obtain ⟨b', bt, hb', hbt, _, rfl⟩ := p.step_end hwf hb hx hI.ret ht
       rw [p.gstep_end hb hx hbt]
       exact ih.enter hwf hw hc hs.reach hI hb hx hb' hbt
 

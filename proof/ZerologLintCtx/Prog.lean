@@ -120,6 +120,11 @@ structure Block where
   entry has no block before it, and a block of it with no successor returns to
   the call. -/
   clo : Bool := false
+  /-- The block is the arm of a branch on `v != nil`, or the else arm of one on
+  `v == nil`, that its one predecessor ends with: a run enters it only when
+  `v` is not nil there (`Block.admits`). That go/ssa builds such a block for a
+  nil check is the exporter's to read (`lean_export_test.go`). -/
+  nonNil : Option Nat := none
   deriving DecidableEq, Repr
 
 /-- A function. Block `0` is its entry, and has no Phi. -/
@@ -554,6 +559,13 @@ def Prog.evalAddr (p : Prog) (iv : List Nat) (inst : List (Nat × Nat)) :
         | .many => some ({ l with path := l.path ++ [.e (orc'.headD 0)] }, orc'.tail)
     | _ => none
 
+/-- A run with the values `log` may enter `bt`: it is no arm of a nil check,
+or the value it checks is defined and not nil. -/
+def Block.admits (bt : Block) (log : Log Val) : Bool :=
+  match bt.nonNil with
+  | none => true
+  | some v => (lookup log v).any (· != .nil)
+
 /-- The value of the receiver of a call, read from `log`, which a function has none of. -/
 def recvVal (log : Log Val) : Option Nat → Option Val
   | none => some Val.nil
@@ -648,8 +660,8 @@ def Op.isMem : Op → Bool
   | _ => false
 
 /-- One step of a run: the next instruction of the block, or, at the end of
-it, any block it leads to, with that block's Phis. A call of a closure goes to
-its body, and `ret` keeps the place after the call. A block of a body that has
+it, any block it leads to that it may enter (`Block.admits`), with that
+block's Phis. A call of a closure goes to its body, and `ret` keeps the place after the call. A block of a body that has
 no successor returns to that place. A `defer` keeps the closure in `defers`.
 At the end of a block of the function that returns, the body of the latest
 runs, and comes back to the same place, where the next one runs. A run in the
@@ -694,7 +706,10 @@ def Prog.stepIn (p : Prog) (s : St) : List St :=
       else
         b.succs.filterMap fun t =>
           match p.blocks[t]? with
-          | some bt => some { s with blk := t, idx := 0, prev := s.blk, log := s.log ++ p.phiEntries bt s.blk s.log }
+          | some bt =>
+            if bt.admits s.log then
+              some { s with blk := t, idx := 0, prev := s.blk, log := s.log ++ p.phiEntries bt s.blk s.log }
+            else none
           | none => none
 
 /-- The runs of the bodies of the closures made that escape, from a point of

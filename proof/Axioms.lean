@@ -93,6 +93,8 @@ import ZerologLintCtx
 #print axioms ZerologLintCtx.inPlace_freshEdge_reported
 #print axioms ZerologLintCtx.inPlace_freshOnTwo_reported
 #print axioms ZerologLintCtx.inPlace_loop_reported
+#print axioms ZerologLintCtx.inPlace_nilCheck_silent
+#print axioms ZerologLintCtx.inPlace_pastNilCheck_reported
 #print axioms ZerologLintCtx.inPlace_sound
 #print axioms ZerologLintCtx.inPlace_sound_applies
 #print axioms ZerologLintCtx.inPlace_sound_at
@@ -219,6 +221,7 @@ import ZerologLintCtx
 #print axioms ZerologLintCtx.Prog.GInv.exec_org
 #print axioms ZerologLintCtx.Prog.GInv.exec_same
 #print axioms ZerologLintCtx.Prog.GInv.exec_step
+#print axioms ZerologLintCtx.Prog.GInv.guard_snoc
 #print axioms ZerologLintCtx.Prog.GInv.init
 #print axioms ZerologLintCtx.Prog.GInv.step
 #print axioms ZerologLintCtx.Prog.GInv.undef
@@ -253,6 +256,9 @@ import ZerologLintCtx
 #print axioms ZerologLintCtx.Prog.mem_storePlaces
 #print axioms ZerologLintCtx.Prog.mem_succsOf
 #print axioms ZerologLintCtx.Prog.mem_topOf
+#print axioms ZerologLintCtx.Prog.nonNilAt_enter
+#print axioms ZerologLintCtx.Prog.nonNilAt_entry
+#print axioms ZerologLintCtx.Prog.nonNilAt_spec
 #print axioms ZerologLintCtx.Prog.not_allFine_of_badRun
 #print axioms ZerologLintCtx.Prog.not_freshCanRun
 #print axioms ZerologLintCtx.Prog.originOf_of_none
@@ -282,6 +288,7 @@ import ZerologLintCtx
 #print axioms ZerologLintCtx.Prog.preds_of_succs
 #print axioms ZerologLintCtx.Prog.reach_closed
 #print axioms ZerologLintCtx.Prog.reach_sub
+#print axioms ZerologLintCtx.Prog.reachAvoiding_step
 #print axioms ZerologLintCtx.Prog.recvVal_some
 #print axioms ZerologLintCtx.Prog.returns_of_returnRun
 #print axioms ZerologLintCtx.Prog.runPicks_reach
@@ -373,6 +380,7 @@ import ZerologLintCtx
 #print axioms ZerologLintCtx.Steps.single
 #print axioms ZerologLintCtx.Steps.stepsN
 #print axioms ZerologLintCtx.Steps.trans
+#print axioms ZerologLintCtx.StepsN.mono
 #print axioms ZerologLintCtx.StepsN.snoc
 #print axioms ZerologLintCtx.storesAfter_needed
 #print axioms ZerologLintCtx.storesAll_needed

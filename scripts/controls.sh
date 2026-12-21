@@ -407,6 +407,26 @@ control "a Ctx call in place counts for every event it can run on" internal/chai
 control "a Ctx call in place counts on a value that may be nil" internal/chain/event.go \
     's/case len\(cc\.sources\.list\) == 1 && !cc\.mayNil:/case len(cc.sources.list) == 1:/' \
     "${inplace[@]}"
+# #447: a nil check on the receiver rules nil out where every path to the
+# call passes its arm. The Lean model's own counts with the old rule does not
+# build: inPlace_nilCheck_silent decides its program is silent.
+control "a nil check on the receiver does not rule nil out" internal/chain/event.go \
+    's/nilChecked := mayNil && c\.Embedded == nil && ssaflow\.NonNilAt\(c\.Recv, call\)/nilChecked := false/' \
+    "${inplace[@]}"
+control "a nil check of another value rules nil out" internal/ssaflow/value.go \
+    's/!\(cmp\.X == v && IsNilConst\(cmp\.Y\) \|\| cmp\.Y == v && IsNilConst\(cmp\.X\)\)/!(IsNilConst(cmp.Y) || IsNilConst(cmp.X))/' \
+    "${inplace[@]}"
+control "a nil check rules nil out on its nil arm too" internal/ssaflow/value.go \
+    's/\tcase token\.EQL:\n\t\treturn b == pred\.Succs\[1\]/\tcase token.EQL:\n\t\treturn true/' \
+    "${inplace[@]}"
+control --lean "the model reads no nil check" proof/Main.lean \
+    's/clo := ← j\.getObjValAs\? Bool "clo", nonNil \}/clo := ← j.getObjValAs? Bool "clo", nonNil := none }/' \
+    "${inplace[@]}"
+# An origin in a loop, which the generator does not write, so the fixture is
+# the check: a nil check rules out nil, not the event of another run.
+control "a Ctx call that a nil check lets count may hold another run" internal/chain/event.go \
+    's/if cc\.nilChecked && !q\.onCarriedPhi\(cc, carried\) \{/if false {/' \
+    go test -count=1 -run 'TestZerolog/inplace' .
 control "a Ctx call in place on a Phi counts for each event the receiver can be" internal/chain/event.go \
     's/\tcase q\.byMemory\(cc\):\n\t\treturn q\.within\(cc\)/\tcase true:\n\t\treturn q.within(cc)/' \
     "${inplace[@]}"
