@@ -343,3 +343,17 @@ func TokenValue(t Token) Value {
 func ObjectValue(obj int) Value {
 	return TokenValue(Token(obj))
 }
+
+// MayBeNil reports whether val may hold nil: a nil or
+// unknown token, or an unknown object, whose concrete value the
+// caller or an unseen call chose and may have chosen nil. A known
+// object — an allocation site, a func literal, a global's address
+// — is never nil.
+func (e *ObjectTable) MayBeNil(val Value) bool {
+	for _, t := range val.Points.Tokens {
+		if t < 0 || e.Objects[t].Unknown {
+			return true
+		}
+	}
+	return false
+}

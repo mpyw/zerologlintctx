@@ -149,7 +149,7 @@ func (e *fixpointEngine) fixpointStats() (funcs, objects, rounds int, capped boo
 //declscope:shared // the engine the other stages run on
 func newFixpointEngine() *fixpointEngine {
 	return &fixpointEngine{
-		ObjectTable:                   domain.NewObjectTable(),
+		ObjectTable:             domain.NewObjectTable(),
 		funcs:                   make(map[*ssa.Function]bool),
 		entries:                 make(map[*ssa.Function]*domain.State),
 		summaries:               make(map[*ssa.Function]*functionSummary),

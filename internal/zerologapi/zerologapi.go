@@ -309,3 +309,10 @@ func isNamedType(t types.Type, pkgPath, typeName string) bool {
 	obj := named.Obj()
 	return obj.Pkg() != nil && obj.Pkg().Path() == pkgPath && obj.Name() == typeName
 }
+
+// IsZerologFunc reports whether tf is a function of zerolog or
+// zerolog/log, whatever Classify says of it.
+func IsZerologFunc(tf *types.Func) bool {
+	return tf.Pkg() != nil &&
+		(tf.Pkg().Path() == "github.com/rs/zerolog" || tf.Pkg().Path() == "github.com/rs/zerolog/log")
+}

@@ -115,7 +115,7 @@ func (ctx *fixpointContext) transferBlock(in *domain.State, phis []*ssa.Phi, phi
 // take hands st itself to the edge, refined in place; the caller
 // clones the other edge from st first.
 func (ctx *fixpointContext) transferIfEdge(st *domain.State, instr *ssa.If, i int, take bool) *domain.State {
-	if cond, ok := transferConstBool(ctx, st, instr.Cond); ok {
+	if cond, ok := st.ConstBool(instr.Cond); ok {
 		if (i == 0) != cond {
 			return nil
 		}
@@ -135,11 +135,11 @@ func (ctx *fixpointContext) transferIfEdge(st *domain.State, instr *ssa.If, i in
 	// value holds no nil token, so the edge where it is nil is
 	// reachable however the tokens read; only a value of known
 	// objects alone cannot be nil.
-	if v, isNilCheck, negated := transferNilCheck(instr.Cond); isNilCheck {
+	if v, isNilCheck, negated := nilCheck(instr.Cond); isNilCheck {
 		holds := (i == 0) != negated // v == nil holds on this edge
 		if val, ok := edge.Vals[v]; ok {
 			if holds {
-				if len(val.Points.Tokens) > 0 && !ctx.transferMayBeNil(val) {
+				if len(val.Points.Tokens) > 0 && !ctx.e.MayBeNil(val) {
 					return nil // v cannot be nil here
 				}
 				val.Points.Tokens = []domain.Token{domain.TokenNil}
@@ -153,61 +153,6 @@ func (ctx *fixpointContext) transferIfEdge(st *domain.State, instr *ssa.If, i in
 		}
 	}
 	return edge
-}
-
-// transferMayBeNil reports whether val may hold nil: a nil or
-// unknown token, or an unknown object, whose concrete value the
-// caller or an unseen call chose and may have chosen nil. A known
-// object — an allocation site, a func literal, a global's address
-// — is never nil.
-func (ctx *fixpointContext) transferMayBeNil(val domain.Value) bool {
-	for _, t := range val.Points.Tokens {
-		if t < 0 || ctx.e.Objects[t].Unknown {
-			return true
-		}
-	}
-	return false
-}
-
-// transferNilCheck recognizes v == nil and v != nil.
-func transferNilCheck(cond ssa.Value) (v ssa.Value, ok, negated bool) {
-	bin, isBin := cond.(*ssa.BinOp)
-	if !isBin || bin.Op != token.EQL && bin.Op != token.NEQ {
-		return nil, false, false
-	}
-	for _, pair := range [][2]ssa.Value{{bin.X, bin.Y}, {bin.Y, bin.X}} {
-		if c, isConst := pair[1].(*ssa.Const); isConst && c.Value == nil {
-			return pair[0], true, bin.Op == token.NEQ
-		}
-	}
-	return nil, false, false
-}
-
-// transferConstBool is the value of cond when it is a constant, or a
-// comparison of two constants.
-func transferConstBool(ctx *fixpointContext, st *domain.State, cond ssa.Value) (bool, bool) {
-	switch cond := cond.(type) {
-	case *ssa.Const:
-		if cond.Value != nil && cond.Value.Kind() == constant.Bool {
-			return constant.BoolVal(cond.Value), true
-		}
-	case *ssa.BinOp:
-		x, xConst := cond.X.(*ssa.Const)
-		y, yConst := cond.Y.(*ssa.Const)
-		if xConst && yConst && x.Value != nil && y.Value != nil {
-			switch x.Value.Kind() {
-			case constant.Bool, constant.String, constant.Int, constant.Float:
-				if x.Value.Kind() == y.Value.Kind() {
-					return constant.Compare(x.Value, cond.Op, y.Value), true
-				}
-			}
-		}
-		// A value the state knows is one constant.
-		if val, ok := st.Vals[cond]; ok && val.Constant != nil {
-			return val.Constant.Str == "true", true
-		}
-	}
-	return false, false
 }
 
 // transferFilteredState is st kept to what roots reach: the cells
@@ -526,55 +471,6 @@ func (ctx *fixpointContext) transferUnknownResult(instr ssa.Instruction, typ typ
 	}
 	return ctx.e.UnknownOriginValue(typ, fmt.Sprintf("call:%p", instr),
 		!ctx.transferLoopSite(instr), instr.Parent())
-}
-
-// transferRetypeValue is val read as a value of type typ, after a
-// conversion or a type assertion. A token whose object is of typ,
-// or of a type assignable to typ as an event is to an interface it
-// implements, or of a type with the same underlying type as typ
-// (a defined Logger converted back to Logger is the same value),
-// keeps its object. Any other token — an interface origin
-// asserted to a pointer type, a pointer converted to a type of
-// a different underlying — is replaced by the unknown
-// object of this instruction and typ, so may-alias is only ever
-// between objects of one type and a weak write is never keyed by a
-// type the object is not of.
-func (ctx *fixpointContext) transferRetypeValue(instr ssa.Instruction, val domain.Value, typ types.Type) domain.Value {
-	if len(val.Points.Tokens) == 0 {
-		// A value of an irrelevant type holds no token, but
-		// boxed in an interface it is a value the nil check
-		// reads: an error returned as a concrete pointer on
-		// one path and nil on another joined to nil alone,
-		// and the error branch was unreachable. Read as a
-		// relevant nil-able type, it is unknown.
-		if !val.IsBottom() && len(val.Fields) == 0 && ctx.e.RelevantType(typ) {
-			switch typ.Underlying().(type) {
-			case *types.Interface, *types.Pointer, *types.Slice,
-				*types.Map, *types.Chan, *types.Signature:
-				return ctx.transferUnknownResult(instr, typ)
-			}
-		}
-		return val
-	}
-	if domain.IsComposite(typ) {
-		return val
-	}
-	out := domain.Value{Fresh: val.Fresh, Fields: val.Fields}
-	for _, t := range val.Points.Tokens {
-		switch {
-		case t == domain.TokenNil:
-			out.AddToken(t)
-		case t == domain.TokenUnknown:
-			out.JoinInto(ctx.transferUnknownResult(instr, typ))
-		case types.Identical(ctx.e.Objects[t].Typ, typ) ||
-			types.AssignableTo(ctx.e.Objects[t].Typ, typ) ||
-			types.Identical(ctx.e.Objects[t].Typ.Underlying(), typ.Underlying()):
-			out.AddToken(t)
-		default:
-			out.JoinInto(ctx.transferUnknownResult(instr, typ))
-		}
-	}
-	return out
 }
 
 // transferMustIdentity names the choice a value holds, for the

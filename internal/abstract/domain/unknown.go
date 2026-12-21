@@ -394,3 +394,62 @@ func (e *ObjectTable) unknownInitialProv(obj int) Prov {
 	}
 	return 0
 }
+
+// IsSyncPool reports whether t is sync.Pool or a pointer to one.
+func IsSyncPool(t types.Type) bool {
+	if ptr, isPtr := types.Unalias(t).Underlying().(*types.Pointer); isPtr {
+		t = ptr.Elem()
+	}
+	named, isNamed := types.Unalias(t).(*types.Named)
+	return isNamed && named.Obj().Pkg() != nil &&
+		named.Obj().Pkg().Path() == "sync" && named.Obj().Name() == "Pool"
+}
+
+// RetypeValue is val read as a value of type typ, after a
+// conversion or a type assertion. A token whose object is of typ,
+// or of a type assignable to typ as an event is to an interface it
+// implements, or of a type with the same underlying type as typ
+// (a defined Logger converted back to Logger is the same value),
+// keeps its object. Any other token — an interface origin
+// asserted to a pointer type, a pointer converted to a type of
+// a different underlying — is replaced by the unknown
+// object of this instruction and typ, so may-alias is only ever
+// between objects of one type and a weak write is never keyed by a
+// type the object is not of.
+func (e *ObjectTable) RetypeValue(val Value, typ types.Type, unknown func() Value) Value {
+	if len(val.Points.Tokens) == 0 {
+		// A value of an irrelevant type holds no token, but
+		// boxed in an interface it is a value the nil check
+		// reads: an error returned as a concrete pointer on
+		// one path and nil on another joined to nil alone,
+		// and the error branch was unreachable. Read as a
+		// relevant nil-able type, it is unknown.
+		if !val.IsBottom() && len(val.Fields) == 0 && e.RelevantType(typ) {
+			switch typ.Underlying().(type) {
+			case *types.Interface, *types.Pointer, *types.Slice,
+				*types.Map, *types.Chan, *types.Signature:
+				return unknown()
+			}
+		}
+		return val
+	}
+	if IsComposite(typ) {
+		return val
+	}
+	out := Value{Fresh: val.Fresh, Fields: val.Fields}
+	for _, t := range val.Points.Tokens {
+		switch {
+		case t == TokenNil:
+			out.AddToken(t)
+		case t == TokenUnknown:
+			out.JoinInto(unknown())
+		case types.Identical(e.Objects[t].Typ, typ) ||
+			types.AssignableTo(e.Objects[t].Typ, typ) ||
+			types.Identical(e.Objects[t].Typ.Underlying(), typ.Underlying()):
+			out.AddToken(t)
+		default:
+			out.JoinInto(unknown())
+		}
+	}
+	return out
+}

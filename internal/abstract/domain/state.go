@@ -2,6 +2,8 @@
 package domain
 
 import (
+	"go/constant"
+
 	"golang.org/x/tools/go/ssa"
 )
 
@@ -429,4 +431,31 @@ func (s *State) Equal(e *ObjectTable, o *State) bool {
 		}
 	}
 	return true
+}
+
+// ConstBool is the value of cond when it is a constant, or a
+// comparison of two constants.
+func (s *State) ConstBool(cond ssa.Value) (bool, bool) {
+	switch cond := cond.(type) {
+	case *ssa.Const:
+		if cond.Value != nil && cond.Value.Kind() == constant.Bool {
+			return constant.BoolVal(cond.Value), true
+		}
+	case *ssa.BinOp:
+		x, xConst := cond.X.(*ssa.Const)
+		y, yConst := cond.Y.(*ssa.Const)
+		if xConst && yConst && x.Value != nil && y.Value != nil {
+			switch x.Value.Kind() {
+			case constant.Bool, constant.String, constant.Int, constant.Float:
+				if x.Value.Kind() == y.Value.Kind() {
+					return constant.Compare(x.Value, cond.Op, y.Value), true
+				}
+			}
+		}
+		// A value the state knows is one constant.
+		if val, ok := s.Vals[cond]; ok && val.Constant != nil {
+			return val.Constant.Str == "true", true
+		}
+	}
+	return false, false
 }

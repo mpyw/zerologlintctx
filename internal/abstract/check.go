@@ -102,7 +102,7 @@ func CheckMayLog(info *buildssa.SSA) bool {
 				}
 				if tf, isFunc := callee.Object().(*types.Func); isFunc {
 					if zerologapi.Classify(tf).Kind != zerologapi.KindOther ||
-						transferIsZerologFunc(tf) {
+						zerologapi.IsZerologFunc(tf) {
 						return true
 					}
 				}

@@ -475,7 +475,7 @@ func (ctx *fixpointContext) transferKnownCallee(fn *ssa.Function) bool {
 func (ctx *fixpointContext) transferDeclaredPlan(st *domain.State, cc *ssa.CallCommon, fn *ssa.Function, tf *types.Func, args []domain.Value, result types.Type) (transferCallPlan, bool) {
 	e := ctx.e
 	api := zerologapi.Classify(tf)
-	if api.Kind != zerologapi.KindOther || transferIsZerologFunc(tf) {
+	if api.Kind != zerologapi.KindOther || zerologapi.IsZerologFunc(tf) {
 		plan := transferCallPlan{kind: transferCallZerolog, api: api, tf: tf, args: args, result: result}
 		if api.Recv != zerologapi.TypeNone && len(args) > 0 {
 			plan.recv, plan.hasRecv = ctx.transferResolveEmbedded(st, cc.Args[0], args[0], tf, api), true
@@ -500,7 +500,7 @@ func (ctx *fixpointContext) transferDeclaredPlan(st *domain.State, cc *ssa.CallC
 		return transferCallPlan{kind: transferCallDerivedContext, args: args, result: result}, true
 	}
 	if tf.Pkg() != nil && tf.Pkg().Path() == "sync" && (tf.Name() == "Get" || tf.Name() == "Put") &&
-		tf.Signature().Recv() != nil && transferIsSyncPool(tf.Signature().Recv().Type()) {
+		tf.Signature().Recv() != nil && domain.IsSyncPool(tf.Signature().Recv().Type()) {
 		plan := transferCallPlan{kind: transferCallPool, tf: tf, args: args, result: result}
 		if len(args) > 0 {
 			plan.recv, plan.hasRecv, plan.recvVal = args[0], true, cc.Args[0]
@@ -513,25 +513,6 @@ func (ctx *fixpointContext) transferDeclaredPlan(st *domain.State, cc *ssa.CallC
 		return transferCallPlan{kind: transferCallKnown, fn: fn, args: args, result: result}, true
 	}
 	return transferCallPlan{kind: transferCallUnseen, args: args, result: result}, true
-}
-
-// transferIsZerologFunc reports whether tf is a function of zerolog or
-// zerolog/log, whatever Classify says of it.
-//
-//declscope:shared // the transfer, used by summary, fixpoint and check
-func transferIsZerologFunc(tf *types.Func) bool {
-	return tf.Pkg() != nil &&
-		(tf.Pkg().Path() == "github.com/rs/zerolog" || tf.Pkg().Path() == "github.com/rs/zerolog/log")
-}
-
-// transferIsSyncPool reports whether t is sync.Pool or a pointer to one.
-func transferIsSyncPool(t types.Type) bool {
-	if ptr, isPtr := types.Unalias(t).Underlying().(*types.Pointer); isPtr {
-		t = ptr.Elem()
-	}
-	named, isNamed := types.Unalias(t).(*types.Named)
-	return isNamed && named.Obj().Pkg() != nil &&
-		named.Obj().Pkg().Path() == "sync" && named.Obj().Name() == "Pool"
 }
 
 // transferWrapperPlan resolves a call of a synthetic wrapper — a bound
@@ -558,7 +539,7 @@ func (ctx *fixpointContext) transferWrapperPlan(st *domain.State, cc *ssa.CallCo
 				continue
 			}
 			api := zerologapi.Classify(tf)
-			if api.Kind == zerologapi.KindOther && !transferIsZerologFunc(tf) {
+			if api.Kind == zerologapi.KindOther && !zerologapi.IsZerologFunc(tf) {
 				return transferCallPlan{}, false
 			}
 			plan := transferCallPlan{kind: transferCallZerolog, api: api, tf: tf, args: args, result: result}

@@ -94,7 +94,7 @@ func (ctx *fixpointContext) transferConversion(st *domain.State, instr ssa.Instr
 	x := instr.Operands(nil)[0]
 	val := ctx.transferValue(st, *x)
 	if v, isValue := instr.(ssa.Value); isValue {
-		val = ctx.transferRetypeValue(instr, val, v.Type())
+		val = ctx.e.RetypeValue(val, v.Type(), func() domain.Value { return ctx.transferUnknownResult(instr, v.Type()) })
 		if zerologapi.IsContextType(v.Type()) && val.Fresh == 0 {
 			val.Fresh = domain.OtherOnly
 		}
@@ -109,12 +109,12 @@ func (ctx *fixpointContext) transferTypeAssert(st *domain.State, instr *ssa.Type
 	x := ctx.transferValue(st, instr.X)
 	if !instr.CommaOk {
 		ctx.transferSetResult(st, instr,
-			ctx.transferRetypeValue(instr, x, instr.Type()))
+			ctx.e.RetypeValue(x, instr.Type(), func() domain.Value { return ctx.transferUnknownResult(instr, instr.Type()) }))
 		return
 	}
 	val := domain.Value{Fields: map[int]*domain.Value{}}
-	x = ctx.transferRetypeValue(instr, x,
-		instr.Type().Underlying().(*types.Tuple).At(0).Type())
+	asserted := instr.Type().Underlying().(*types.Tuple).At(0).Type()
+	x = ctx.e.RetypeValue(x, asserted, func() domain.Value { return ctx.transferUnknownResult(instr, asserted) })
 	val.Fields[0] = &x
 	ok := domain.Value{}
 	val.Fields[1] = &ok
