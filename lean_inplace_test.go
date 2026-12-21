@@ -153,8 +153,11 @@ func inPlaceProgramShapes(shapes map[string]int, res *programResult) {
 // the generator, it gave the most room above the floors. With the floor of
 // "walk met fresh" lowered for that statement, each share is at least 1.40
 // times its floor on it, and at least 1.35 on seeds 4 and 7. On all 24 seeds
-// the analyzer and the model agree. The controls in scripts/controls.sh run
-// this test with no seed given, and each catches its bug on this one.
+// the analyzer and the model agree. After the shape of #431 and #438 joined
+// it, they still agree on all 24, seed 8 still meets every floor, and the two
+// floors of that shape, 1.2%, hold on all 24, at 1.5% or more. The controls
+// in scripts/controls.sh run this test with no seed given, and each catches
+// its bug on this one, or on the fixtures it names too.
 const programInPlaceSeed = "8"
 
 // TestCtxInPlaceAgreesWithLean generates functions whose events are given a

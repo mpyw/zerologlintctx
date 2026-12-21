@@ -406,7 +406,8 @@ sees one Phi stored before it (`carriedByMemory`), and the `freshctx` and
 
 Each guard of the walk has a control. No guard needs a Lean counterexample:
 the differential test reaches each one but the chain of the carried Phi,
-which the fixtures reach.
+which the fixtures reach, and #414's on some seeds only, which the fixtures
+reach too.
 
 | Guard | Control |
 | --- | --- |
@@ -416,7 +417,7 @@ which the fixtures reach.
 | A nil Phi edge does not carry the event (`edgeCarries`) | "a nil edge of a Phi carries the event" |
 | An edge of another event does not carry it (`isOther`) | "an edge of another event carries the event" |
 | An edge with context of its own does not carry it (`isOther`) | "an edge with context of its own carries the event" |
-| ... unless a fresh `Ctx` call can run on the event (`isOther`, #414) | "an edge with context of its own ends a path before a fresh Ctx call" |
+| ... unless a fresh `Ctx` call can run on the event (`isOther`, #414) | "an edge with context of its own ends a path before a fresh Ctx call", against the `inplace` fixtures too: the differential test meets it on some seeds only |
 | Only the Phi the path carries decides its edges (`phisOf`, #423) | "a Phi edge counts for every Phi the path can lead back to" |
 | A `Ctx` call counts only on one event (`counts`) | "a Ctx call in place counts for every event it can run on" |
 | ... that is never nil (`counts`, #416) | "a Ctx call in place counts on a value that may be nil" |
