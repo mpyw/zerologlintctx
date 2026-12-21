@@ -94,6 +94,97 @@ func badDeferredMsgFreshCtxOnPhiAfterDefer(ctx context.Context, log zerolog.Logg
 	e.Ctx(context.Background())
 }
 
+// The fresh Ctx call after the defer runs on another Phi that shares an event
+// with the deferred one: an edge of it (#431), or one that takes it as an
+// edge (#438).
+
+func badDeferredMsgFreshCtxOnEdgePhiAfterDefer(ctx context.Context, log zerolog.Logger, a, b bool) {
+	f := log.Info().Ctx(ctx)
+	if a {
+		f = log.Warn().Ctx(ctx)
+	}
+	e := log.Error().Ctx(ctx)
+	if b {
+		e = f
+	}
+	defer e.Msg("deferred, fresh ctx on an edge of the Phi") // want `zerolog call chain missing .Ctx\(ctx\)`
+	f.Ctx(context.Background())
+}
+
+func badDeferredMsgFreshCtxOnPhiTakingDeferredAfterDefer(ctx context.Context, log zerolog.Logger, a, b bool) {
+	e := log.Info().Ctx(ctx)
+	if a {
+		e = log.Warn().Ctx(ctx)
+	}
+	defer e.Msg("deferred, fresh ctx on a Phi that takes it") // want `zerolog call chain missing .Ctx\(ctx\)`
+	f := log.Error().Ctx(ctx)
+	if b {
+		f = e
+	}
+	f.Ctx(context.Background())
+}
+
+func badDeferredMsgFreshCtxOnPhiTakingDeferredInLoop(ctx context.Context, log zerolog.Logger, a, b bool, n int) {
+	e := log.Info().Ctx(ctx)
+	if a {
+		e = log.Warn().Ctx(ctx)
+	}
+	defer e.Msg("deferred, fresh ctx on a Phi that takes it, in a loop") // want `zerolog call chain missing .Ctx\(ctx\)`
+	for range n {
+		f := log.Error().Ctx(ctx)
+		if b {
+			f = e
+		}
+		f.Ctx(context.Background())
+	}
+}
+
+type deferredEventHolder struct{ e *zerolog.Event }
+
+func badDeferredMsgReadBackFreshCtxOnEdgePhi(ctx context.Context, log zerolog.Logger, a, b bool) {
+	f := log.Info().Ctx(ctx)
+	if a {
+		f = log.Warn().Ctx(ctx)
+	}
+	e := log.Error().Ctx(ctx)
+	if b {
+		e = f
+	}
+	defer (&deferredEventHolder{e}).e.Msg("deferred, read back, fresh ctx on an edge of the Phi") // want `zerolog call chain missing .Ctx\(ctx\)`
+	f.Ctx(context.Background())
+}
+
+func goodDeferredMsgFreshCtxOnPhiTakenAfterDefer(ctx context.Context, log zerolog.Logger, a, b bool) {
+	f := log.Info().Ctx(ctx)
+	if a {
+		f = log.Warn().Ctx(ctx)
+	}
+	e := log.Error().Ctx(ctx)
+	defer e.Msg("deferred, the Phi taken after the defer") // OK - the deferred event is Error
+	if b {
+		e = f
+	}
+	f.Ctx(context.Background())
+	_ = e
+}
+
+// LIMITATION(#467) (false positive): A Ctx call given the context in scope on
+// another Phi that shares an event with the deferred one does not undo a
+// fresh Ctx call on the same Phi before it.
+func limitationDeferredMsgCtxAfterFreshCtxOnEdgePhi(ctx context.Context, log zerolog.Logger, a, b bool) {
+	f := log.Info().Ctx(ctx)
+	if a {
+		f = log.Warn().Ctx(ctx)
+	}
+	e := log.Error().Ctx(ctx)
+	if b {
+		e = f
+	}
+	defer e.Msg("deferred, ctx after a fresh ctx on an edge of the Phi") // want `zerolog call chain missing .Ctx\(ctx\)`
+	f.Ctx(context.Background())
+	f.Ctx(ctx)
+}
+
 // The deferred receiver is the Phi of a loop, and the fresh Ctx call runs on
 // it on a later iteration, when it holds the Warn event of the iteration
 // before, not the deferred Info event.

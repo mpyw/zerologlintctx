@@ -238,8 +238,9 @@ def Prog.counts (p : Prog) (rv a c b : Nat) : Bool :=
 
 /-- `ctxCallOn` (`event.go`), for a walk that carries `c` at `x`: a `Ctx` call
 given a fresh context replaces the context of `a` when it can run on `a`
-(`freshOn`, #416) or runs on the Phi that the path carries (`onCarried`). One
-given the context in scope sets it when it counts. -/
+(`freshOn`, #416), as on another Phi that shares `a` with the one `c` is (#431,
+#438), or runs on the Phi that the path carries (`onCarried`). One given the
+context in scope sets it when it counts. -/
 def Prog.ctxCallOn (p : Prog) (w : WalkFor) (x c : Nat) : CtxOn :=
   match p.ctxCallOf x with
   | some (rv, true) =>

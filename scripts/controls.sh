@@ -484,11 +484,21 @@ control "a Ctx call in place on the root counts for a Phi that does not dominate
     's/\(root == phi \|\| phi\.Parent\(\) == cc\.call\.Parent\(\) && phi\.Block\(\)\.Dominates\(cc\.call\.Block\(\)\)\)/true/' \
     go test -count=1 -run 'TestZerolog/inplace' .
 control "a fresh Ctx call in place counts only on the event alone" internal/chain/event.go \
-    's/\(len\(cc\.sources\.list\) == 1 \|\| carried != nil && !q\.byMemory\(cc\)\)/len(cc.sources.list) == 1/' \
+    's/\(len\(cc\.sources\.list\) == 1 \|\| carried != nil && !q\.carriedByMemory\(cc, carried\)\)/len(cc.sources.list) == 1/' \
     "${inplace[@]}"
+# A receiver read from memory, which the Lean model has none of, so the
+# fixtures are the check (#431).
+control "a fresh Ctx call keeps to the event alone for a receiver read from memory" internal/chain/event.go \
+    's/carried != nil \&\& !q\.carriedByMemory\(cc, carried\)/carried != nil \&\& !q.byMemory(cc)/' \
+    go test -count=1 -run 'TestZerolog/(freshctx|deferred)' .
+control "a fresh Ctx call does not see a Phi through a read of it" internal/chain/event.go \
+    's/if phi, ok := q\.ix\.phiOf\(carried\); ok \{\n\t\tcarried = phi/if phi, ok := q.ix.phiOf(carried); ok \&\& false {\n\t\tcarried = phi/' \
+    go test -count=1 -run 'TestZerolog/(freshctx|deferred)' .
+# #414: the differential test meets it on some seeds only, not on its own
+# since the shape of #431 joined the generator, so the fixtures check it too.
 control "an edge with context of its own ends a path before a fresh Ctx call" internal/chain/event.go \
     's/ \|\| q\.hasCtx\(v\) && !q\.freshCallCanRunOn\(src\)/ || q.hasCtx(v)/' \
-    "${inplace[@]}"
+    go test -tags leanmodel -count=1 -run 'TestCtxInPlaceAgreesWithLean|TestZerolog/inplace' -rapid.shrinktime=1s -rapid.nofailfile .
 # #446: a fresh Ctx call counts there only when it can run before the
 # terminator, or before each return for a deferred one.
 control "a fresh Ctx call that cannot run before the terminator counts at an edge with context of its own" internal/chain/event.go \

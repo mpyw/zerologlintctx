@@ -133,4 +133,80 @@ theorem deferredAtReturns_needed :
   exact ⟨by decide +kernel, hd, Prog.returns_of_returnRun (picks := [0, 0, 0, 0, 0]) (by decide +kernel),
     deferred_sound deferPanicProg (by decide +kernel) (t := 2) (it := 2) rfl (by decide +kernel) hd⟩
 
+/-! ## #431 and #438, deferred -/
+
+/-- The programs of `freshOtherPhiProg`, with the terminator deferred before
+the fresh `Ctx` call. With `takes`, the `defer` is before `f` is made:
+
+```go
+e := logger.Info().Ctx(ctx)       // takes: e, the deferred Phi
+if a {
+    e = logger.Warn().Ctx(ctx)
+}
+defer e.Msg("x")                  // reported
+f := logger.Error().Ctx(ctx)
+if b {
+    f = e
+}
+f.Ctx(context.Background())       // with b, the event e is
+```
+
+Without `takes`, it is the program of #431 with `defer e.Msg("x")` before
+`f.Ctx(context.Background())`. -/
+def freshOtherPhiDeferProg (takes : Bool) : Prog where
+  ops := if takes then
+      [opNew, opOn .logger "Info" 0, opOn .event "Ctx" 1, opOn .logger "Warn" 0, opOn .event "Ctx" 3,
+        .phi [2, 4], opOn .event "Msg" 5, opOn .logger "Error" 0, opOn .event "Ctx" 7, .phi [8, 5],
+        opOn .event "Ctx" 9 true]
+    else
+      [opNew, opOn .logger "Info" 0, opOn .event "Ctx" 1, opOn .logger "Warn" 0, opOn .event "Ctx" 3,
+        .phi [2, 4], opOn .logger "Error" 0, opOn .event "Ctx" 6, .phi [7, 5], opOn .event "Msg" 8,
+        opOn .event "Ctx" 5 true]
+  blocks := if takes then
+      [blk [] [] [0, 1, 2] [1, 2], blk [0] [] [3, 4] [2], blk [0, 1] [5] [6, 7, 8] [3, 4],
+        blk [2] [] [] [4], blk [2, 3] [9] [10] []]
+    else
+      [blk [] [] [0, 1, 2] [1, 2], blk [0] [] [3, 4] [2], blk [0, 1] [5] [6, 7] [3, 4],
+        blk [2] [] [] [4], blk [2, 3] [8] [9, 10] []]
+
+/-- The run that `picks` takes gets to the end of a block after `b` that
+returns, and logs the event that `r` is there with no context. -/
+def Prog.badReturnRun (p : Prog) (picks : List Nat) (b r : Nat) : Bool :=
+  match p.grun (p.initSt [] [], Ghost.init) picks with
+  | some (s, g) =>
+    (p.returnsAfter b).contains s.blk && s.idx == p.blockLen s.blk && !decide ((g.logged r).ok Sources.all)
+  | none => false
+
+theorem Prog.bad_of_badReturnRun {p : Prog} {picks : List Nat} {b r : Nat} (h : p.badReturnRun picks b r = true) :
+    ∃ s g, GReach p s g ∧ s.blk ∈ p.returnsAfter b ∧ s.idx = p.blockLen s.blk ∧
+      ¬ (g.logged r).ok Sources.all := by
+  unfold Prog.badReturnRun at h
+  cases hr : p.grun (p.initSt [] [], Ghost.init) picks with
+  | none => rw [hr] at h; cases h
+  | some sg =>
+    rw [hr] at h
+    obtain ⟨s, g⟩ := sg
+    simp only [Bool.and_eq_true, List.contains_iff_mem, beq_iff_eq, Bool.not_eq_true',
+      decide_eq_false_iff_not] at h
+    exact ⟨s, g, Prog.grun_greach picks (GReach.init [] []) hr, h.1.1, h.1.2, h.2⟩
+
+/-- **A fresh `Ctx` call after the `defer`, on a Phi that is an edge of the
+deferred one (#431), or that takes it as an edge (#438), replaces its
+context.** The answer at the returns is reported, though where it is
+deferred it is silent, and a run that returns logs the event with no
+context. -/
+theorem deferred_freshOnOtherPhi_reported :
+    (freshOtherPhiDeferProg false).wfPlace = true ∧ (freshOtherPhiDeferProg false).termRecv 9 = some 8 ∧
+      (freshOtherPhiDeferProg false).silentDeferred 9 = false ∧ (freshOtherPhiDeferProg false).silentAt 9 = true ∧
+      (∃ s g, GReach (freshOtherPhiDeferProg false) s g ∧ s.blk ∈ (freshOtherPhiDeferProg false).returnsAfter 4 ∧
+        s.idx = (freshOtherPhiDeferProg false).blockLen s.blk ∧ ¬ (g.logged 8).ok Sources.all) ∧
+      (freshOtherPhiDeferProg true).wfPlace = true ∧ (freshOtherPhiDeferProg true).termRecv 6 = some 5 ∧
+      (freshOtherPhiDeferProg true).silentDeferred 6 = false ∧ (freshOtherPhiDeferProg true).silentAt 6 = true ∧
+      ∃ s g, GReach (freshOtherPhiDeferProg true) s g ∧ s.blk ∈ (freshOtherPhiDeferProg true).returnsAfter 2 ∧
+        s.idx = (freshOtherPhiDeferProg true).blockLen s.blk ∧ ¬ (g.logged 5).ok Sources.all :=
+  ⟨by decide +kernel, rfl, by decide +kernel, by decide +kernel,
+    Prog.bad_of_badReturnRun (picks := [0, 0, 0, 1, 0, 0, 0, 0, 0, 0]) (by decide +kernel),
+    by decide +kernel, rfl, by decide +kernel, by decide +kernel,
+    Prog.bad_of_badReturnRun (picks := [0, 0, 0, 1, 0, 0, 0, 0, 0, 0]) (by decide +kernel)⟩
+
 end ZerologLintCtx

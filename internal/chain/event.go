@@ -527,19 +527,52 @@ func (q *eventQuery) onRunOf(cc *eventCtxCall, src eventSource, carried ssa.Valu
 //	e.Ctx(context.Background()) // replaces the context of o when cond is false
 //	o.Msg("x")                  // reported
 //
-// A call or a receiver read from memory (see eventQuery.byMemory), or a walk
-// that carries no value in place of the receiver (see
-// eventQuery.ctxSetAfterDefer), keeps to a call on src alone.
+// The call may run on another Phi that shares events with the receiver: an
+// edge of the receiver's Phi (#431), or a Phi with the receiver as an edge
+// (#438). It counts for each event the two share:
+//
+//	f := logger.Info().Ctx(ctx)
+//	if a {
+//	    f = logger.Warn().Ctx(ctx)
+//	}
+//	e := logger.Error().Ctx(ctx)
+//	if b {
+//	    e = f
+//	}
+//	f.Ctx(context.Background()) // with b, e is the event f is
+//	e.Msg("x")                  // reported
+//
+// A call, or a value the path carries, read from memory keeps to a call on
+// src alone (see eventQuery.carriedByMemory): the "Events stored back"
+// limitation. So does a path that carries no value in place of the receiver,
+// as the walk from a defer once the receiver's Phi holds another event (see
+// eventQuery.carriedOn).
 func (q *eventQuery) freshOn(cc *eventCtxCall, src eventSource, carried ssa.Value) bool {
 	q.ix.work++
-	return cc.sources.has(src) && (len(cc.sources.list) == 1 || carried != nil && !q.byMemory(cc)) &&
+	return cc.sources.has(src) && (len(cc.sources.list) == 1 || carried != nil && !q.carriedByMemory(cc, carried)) &&
 		q.runsOf(src).alwaysSameRun(q.ix.ctxRunsOf(cc, src))
+}
+
+// carriedByMemory reports whether cc, or carried, a value a path carries in
+// place of the receiver, is read from memory on the way back to its events.
+// A read that sees only one Phi, stored before it on every path, is that Phi
+// (see eventIndex.phiOf), and past the store of what the receiver reads, the
+// path carries the value stored. Either tells the events of the path, as a
+// receiver not read from memory does:
+//
+//	f.Ctx(context.Background()) // f can be the event e is
+//	(&box{e}).v.Msg("x")        // reported: e on the path
+func (q *eventQuery) carriedByMemory(cc *eventCtxCall, carried ssa.Value) bool {
+	if phi, ok := q.ix.phiOf(carried); ok {
+		carried = phi
+	}
+	return cc.memory || len(q.carriedBy(carried).reads) != 0
 }
 
 // byMemory reports whether cc, or the receiver, is read from memory on the
 // way back to its events. A Ctx call then counts for each event it can run
-// on, and that the receiver can be (see eventQuery.within), and a fresh one
-// only for the event it runs on alone: the "Events stored back" limitation.
+// on, and that the receiver can be (see eventQuery.within): the "Events
+// stored back" limitation.
 func (q *eventQuery) byMemory(cc *eventCtxCall) bool {
 	return cc.memory || len(q.reads) != 0
 }

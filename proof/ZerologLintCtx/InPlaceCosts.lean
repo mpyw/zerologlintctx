@@ -2,7 +2,7 @@ import ZerologLintCtx.InPlaceSound
 import ZerologLintCtx.Guards
 
 /-!
-# The programs that #414, #416, #423, #442, #446, #447 and #448 found
+# The programs that #414, #416, #423, #431, #438, #442, #446, #447 and #448 found
 
 `inPlace_sound` once asked three things of the events the receiver can be,
 and each had a program here on which the analyzer was silent, and a run that
@@ -10,7 +10,9 @@ gets to the terminator and logs an event with no context. The walk now asks
 them of each `Ctx` call and each Phi edge itself, so the theorem asks nothing
 of the events. Each program stays as a theorem that the analyzer reports it,
 beside the run that shows the report is right. #442 is one more: a rule it
-asked about would have made the analyzer silent on it. `TestCtxInPlaceAgreesWithLean`
+asked about would have made the analyzer silent on it. #431 and #438 are
+two more, a fresh call on another Phi that shares the event, which the rule
+for #416 already reports. `TestCtxInPlaceAgreesWithLean`
 holds the analyzer to `Prog.silentAt`, so the analyzer reports each of these
 too.
 
@@ -324,6 +326,80 @@ theorem inPlace_loop_reported :
         ¬ (g.logged 3).ok Sources.all :=
   ⟨by decide +kernel, rfl, by decide +kernel,
     Prog.bad_of_badGhostRun (picks := [0, 0, 0, 0, 0, 1]) (by decide +kernel)⟩
+
+/-! ## #431 and #438: a fresh `Ctx` call on another Phi that shares the event -/
+
+/-- A fresh `Ctx` call on a Phi that is an edge of the logged Phi (#431), or,
+with `takes`, on a Phi that takes the logged Phi as an edge (#438):
+
+```go
+f := logger.Info().Ctx(ctx)
+if a {
+    f = logger.Warn().Ctx(ctx)
+}
+e := logger.Error().Ctx(ctx)
+if b {
+    e = f
+}
+f.Ctx(context.Background()) // takes: e is Info or Warn, f takes e when b
+e.Msg("x")                  // reported: with b, e is the event f is
+```
+
+The walk carries `e`, whose edge `f` it takes only above the call, so the call
+is on another Phi than the one it carries. The call can run on an event `e`
+can be, and so replaces its context on a run where the two are one event. -/
+def freshOtherPhiProg (takes : Bool) : Prog where
+  ops := [opNew, opOn .logger "Info" 0, opOn .event "Ctx" 1, opOn .logger "Warn" 0, opOn .event "Ctx" 3,
+    .phi [2, 4], opOn .logger "Error" 0, opOn .event "Ctx" 6, .phi [7, 5],
+    opOn .event "Ctx" (if takes then 8 else 5) true, opOn .event "Msg" (if takes then 5 else 8)]
+  blocks := [blk [] [] [0, 1, 2] [1, 2], blk [0] [] [3, 4] [2], blk [0, 1] [5] [6, 7] [3, 4],
+    blk [2] [] [] [4], blk [2, 3] [8] [9, 10] []]
+
+/-- **A fresh `Ctx` call on an edge of the logged Phi replaces its context
+(#431).** -/
+theorem inPlace_freshOnEdgePhi_reported :
+    (freshOtherPhiProg false).wfPlace = true ∧ (freshOtherPhiProg false).termRecv 10 = some 8 ∧
+      (freshOtherPhiProg false).silentAt 10 = false ∧
+      ∃ s g, GReach (freshOtherPhiProg false) s g ∧ (freshOtherPhiProg false).pointOf 10 = some (s.blk, s.idx) ∧
+        ¬ (g.logged 8).ok Sources.all :=
+  ⟨by decide +kernel, rfl, by decide +kernel,
+    Prog.bad_of_badGhostRun (picks := [0, 0, 0, 1, 0, 0, 0, 0, 0]) (by decide +kernel)⟩
+
+/-- **A fresh `Ctx` call on a Phi that takes the logged Phi as an edge replaces
+its context (#438).** -/
+theorem inPlace_freshOnTakingPhi_reported :
+    (freshOtherPhiProg true).wfPlace = true ∧ (freshOtherPhiProg true).termRecv 10 = some 5 ∧
+      (freshOtherPhiProg true).silentAt 10 = false ∧
+      ∃ s g, GReach (freshOtherPhiProg true) s g ∧ (freshOtherPhiProg true).pointOf 10 = some (s.blk, s.idx) ∧
+        ¬ (g.logged 5).ok Sources.all :=
+  ⟨by decide +kernel, rfl, by decide +kernel,
+    Prog.bad_of_badGhostRun (picks := [0, 0, 0, 1, 0, 0, 0, 0, 0]) (by decide +kernel)⟩
+
+/-- The program of #431 with the fresh call after the terminator:
+
+```go
+e.Msg("x")                  // silent
+f.Ctx(context.Background())
+```
+-/
+def freshOtherPhiAfterProg : Prog where
+  ops := [opNew, opOn .logger "Info" 0, opOn .event "Ctx" 1, opOn .logger "Warn" 0, opOn .event "Ctx" 3,
+    .phi [2, 4], opOn .logger "Error" 0, opOn .event "Ctx" 6, .phi [7, 5], opOn .event "Msg" 8,
+    opOn .event "Ctx" 5 true]
+  blocks := [blk [] [] [0, 1, 2] [1, 2], blk [0] [] [3, 4] [2], blk [0, 1] [5] [6, 7] [3, 4],
+    blk [2] [] [] [4], blk [2, 3] [8] [9, 10] []]
+
+/-- **A fresh `Ctx` call on an edge of the logged Phi after the terminator
+does not count.** The analyzer is silent, and `inPlace_sound` says each run
+that gets to the terminator logs an event with context. -/
+theorem inPlace_freshOnEdgePhiAfter_silent :
+    freshOtherPhiAfterProg.wfPlace = true ∧ freshOtherPhiAfterProg.termRecv 9 = some 8 ∧
+      freshOtherPhiAfterProg.silentAt 9 = true ∧
+      ∀ s g, GReach freshOtherPhiAfterProg s g → freshOtherPhiAfterProg.pointOf 9 = some (s.blk, s.idx) →
+        (g.logged 8).ok Sources.all := by
+  have hwf : freshOtherPhiAfterProg.wfPlace = true := by decide +kernel
+  have hs : freshOtherPhiAfterProg.silentAt 9 = true := by decide +kernel
+  exact ⟨hwf, rfl, hs, inPlace_sound _ hwf rfl hs⟩
 
 /-! ## #442: a `Ctx` call on what `Event.Discard` returns -/
 

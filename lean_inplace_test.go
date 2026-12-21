@@ -153,8 +153,11 @@ func inPlaceProgramShapes(shapes map[string]int, res *programResult) {
 // the generator, it gave the most room above the floors. With the floor of
 // "walk met fresh" lowered for that statement, each share is at least 1.40
 // times its floor on it, and at least 1.35 on seeds 4 and 7. On all 24 seeds
-// the analyzer and the model agree. The controls in scripts/controls.sh run
-// this test with no seed given, and each catches its bug on this one.
+// the analyzer and the model agree. After the shape of #431 and #438 joined
+// it, they still agree on all 24, seed 8 still meets every floor, and the two
+// floors of that shape, 1.2%, hold on all 24, at 1.5% or more. The controls
+// in scripts/controls.sh run this test with no seed given, and each catches
+// its bug on this one, or on the fixtures it names too.
 const programInPlaceSeed = "8"
 
 // TestCtxInPlaceAgreesWithLean generates functions whose events are given a
@@ -225,6 +228,11 @@ func TestCtxInPlaceAgreesWithLean(t *testing.T) {
 		// the root of the Phi the path carries.
 		"walk met set by the same root":         0.01,
 		"walk met set by the same root, silent": 0.01,
+		// #431 and #438: a fresh Ctx call on another Phi that shares the
+		// event with the Phi the path carries, an edge of it or one that
+		// takes it as an edge.
+		"walk met fresh on an edge of the carried Phi":            0.012,
+		"walk met fresh on a Phi with the carried one as an edge": 0.012,
 	} {
 		if float64(shapes[name]) < share*float64(terms) {
 			t.Errorf("%d of %d terminators had %s, want at least %.1f%%", shapes[name], terms, name, share*100)
