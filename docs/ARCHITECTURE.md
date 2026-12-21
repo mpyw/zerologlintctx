@@ -769,10 +769,35 @@ that the path carries in place of the receiver there. Either of the two may
 be read back from memory, as `(&box{e}).v` is. Whichever event that Phi is,
 the call replaces its context (`eventQuery.onCarried`). A store of such a
 Phi after the call keeps the fresh context, as a store of the source alone
-does, since a path takes each edge of the Phi in turn. When the call or the
-receiver is read from memory, or the walk to the returns after a `defer` no
-longer carries the receiver, a call counts only when it runs on the source
-alone:
+does, since a path takes each edge of the Phi in turn.
+
+The call may also run on another Phi that shares an event with the receiver:
+an edge of the receiver's Phi (#431), or a Phi that takes the receiver as an
+edge (#438). The walk back takes that edge only above the call, so the Phi it
+carries at the call is not the call's receiver. The call still counts for
+each event the two Phis share, as for any value that can be the source. A
+fresh call after the terminator, or in a branch that returns before it, is
+not on a path the walk takes, so it does not count:
+
+```go
+f := logger.Info().Ctx(ctx)
+if a {
+    f = logger.Warn().Ctx(ctx)
+}
+e := logger.Error().Ctx(ctx)
+if b {
+    e = f
+}
+f.Ctx(context.Background()) // with b, e is the event f is
+e.Msg("x")                  // reported
+```
+
+When the call is read from memory, a call counts only when it runs on the
+source alone. So does it for a receiver read from memory, but past the store
+of what the receiver reads, where the path carries the value stored, or when
+the read sees one Phi stored before it on every path (`eventIndex.phiOf`,
+`eventQuery.carriedByMemory`). So does it once the walk to the returns after a
+`defer` no longer carries the receiver:
 
 | Chain of the receiver | Reported when |
 |-----------------------|---------------|
@@ -1738,6 +1763,7 @@ negative is a missed report.
 | A fresh `Ctx` call on an event made again (#446) | An edge of a Phi with context of its own carries the event when a fresh `Ctx` call that can run on it can run before the terminator. In a loop, that includes one on the event of an earlier iteration, which a `continue` takes back to where the event is made again. The path then needs a `Ctx` call before the event is made | `inplace` |
 | A deferred Phi out of a branch (#448) | A `Ctx` call on the root of a Phi counts for the Phi only where the Phi's block dominates the call. When the Phi is deferred in a branch, a call on its root after the branch does not count, though the Phi is its root on every run that defers it | `inplace` |
 | A nil check through a chain | A `Ctx` call in place on a value that may be nil counts under a nil check on the receiver itself (#447). A check of a value the receiver is a chain call on, such as `if e != nil { e.Str("k", "v").Ctx(ctx) }`, does not narrow it, and neither does a check of a value read again from memory | `inplace` |
+| A `Ctx` call that undoes a fresh one on a Phi that shares the event (#467) | A fresh `Ctx` call counts for each event its receiver can be, but a `Ctx` call given the context in scope counts only on the event alone or the Phi the path carries. So `f.Ctx(ctx)` after `f.Ctx(context.Background())`, on a Phi `f` that is an edge of the receiver or takes it as an edge, does not undo the fresh call, though it runs on the same event on every run | `freshctx`, `deferred` |
 | Related branch conditions (#430) | The walks do not know the branch conditions, so they take paths that no run takes. Such a path is through two branches whose conditions exclude each other, such as `if !c` and `if c`, or `i == 0` and `i == 1` in one iteration. A fresh `Ctx` call on it is taken to run before the terminator, or after the `defer` | `freshctx`, `deferred` |
 
 ### False negatives
@@ -1748,7 +1774,7 @@ negative is a missed report.
 | A Logger used as `io.Writer` | A call through `io.Writer`, such as `fmt.Fprint(l, "x")`, is not checked | `directlog` |
 | An event used through an interface | A call of a method through an interface the event is assigned to, such as `w.Msg("x")` for `var w interface{ Msg(string) } = log.Info()`, is not checked | `variables` |
 | Events made in a loop | A value can hold the event of the latest run of a call on one path, and of an earlier run on another. A `Ctx` call on it counts for the latest run on both paths | `inplace` |
-| Events stored back | A `Ctx` call on a read from memory that can see several events counts for each of them that the terminator's receiver can be. It counts even where a path stores one of those events back over another after the call, or where the read sees nil. A fresh one on such a read counts only when it can see one event | `inplace` |
+| Events stored back | A `Ctx` call on a read from memory that can see several events counts for each of them that the terminator's receiver can be. It counts even where a path stores one of those events back over another after the call, or where the read sees nil. A fresh one on such a read counts only when it can see one event. So does a fresh one for a receiver read from memory, until the walk passes the store of what it reads, unless the read sees one Phi stored before it | `inplace` |
 | The caller's event copied over | A `Ctx` call on the caller's event at a place counts at later reads of the place. It counts even when another value of the caller's is copied over it in between | `inplace` |
 | Panics | A deferred call, or a deferred closure that reads a variable it captures, is checked at the returns after its `defer` statement. It is not checked at the points where a panic could run it | `deferred` |
 | Writes through another reference (#115) | A write through a pointer passed to a function is not seen. Nor is one through another slice of the same array, or another pointer parameter. Nor is a store to a variable that a Phi of pointers may point to, made after a store through the Phi, such as `*p = l; a = base` for `p` that is `&a` or `&b`. The value stored before it is taken as the one read | `memory`, `phi` |

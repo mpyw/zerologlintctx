@@ -225,6 +225,11 @@ func TestCtxInPlaceAgreesWithLean(t *testing.T) {
 		// the root of the Phi the path carries.
 		"walk met set by the same root":         0.01,
 		"walk met set by the same root, silent": 0.01,
+		// #431 and #438: a fresh Ctx call on another Phi that shares the
+		// event with the Phi the path carries, an edge of it or one that
+		// takes it as an edge.
+		"walk met fresh on an edge of the carried Phi":            0.012,
+		"walk met fresh on a Phi with the carried one as an edge": 0.012,
 	} {
 		if float64(shapes[name]) < share*float64(terms) {
 			t.Errorf("%d of %d terminators had %s, want at least %.1f%%", shapes[name], terms, name, share*100)

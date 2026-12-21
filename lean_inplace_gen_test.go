@@ -29,8 +29,9 @@ var programInPlaceOrigins = []string{
 // programInPlaceGen writes the Go source of a function whose events are made once,
 // outside loops, held by more than one variable, some of which start nil, and
 // given a context in place by Ctx calls whose result is not used, in branches
-// and loops, under nil checks, on what Event.Discard returns, and on another
-// variable that is the same event, with returns in branches, and terminators
+// and loops, under nil checks, on what Event.Discard returns, on another
+// variable that is the same event, and given a fresh context on another
+// variable that shares an event, with returns in branches, and terminators
 // deferred where no branch or loop is around them. It draws each choice from
 // t, so that rapid shrinks a failing function to a small one: the first of
 // each choice is the simplest.
@@ -70,7 +71,7 @@ func (g *programInPlaceGen) block(depth int, inLoop bool) {
 // programInPlaceStatements are the kinds of statement, some more than once to draw
 // them more often. Those that nest come last, so that rapid shrinks to a flat
 // function.
-var programInPlaceStatements = []int{0, 0, 1, 1, 2, 3, 4, 5, 6, 6, 10, 11, 12, 13, 14, 9, 7, 7, 8}
+var programInPlaceStatements = []int{0, 0, 1, 1, 2, 3, 4, 5, 6, 6, 10, 11, 12, 13, 14, 15, 9, 7, 7, 8}
 
 func (g *programInPlaceGen) statement(depth int, inLoop bool) {
 	kinds := programInPlaceStatements
@@ -179,6 +180,30 @@ func (g *programInPlaceGen) statement(depth int, inLoop bool) {
 		g.line("}")
 		g.line("%s.Ctx(ctx)", y)
 		g.line("%s.Msg(\"m\")", x)
+	case 15:
+		// The shape of #431 and #438: a variable that takes a value in a
+		// branch, so that it is a Phi, then another that takes the first
+		// in a branch, so that it is a Phi with the first as an edge. A
+		// Ctx call given a fresh context on one, and a terminator on the
+		// other, before the call or after it.
+		x, y := g.event(), g.event()
+		g.line("if %s {", g.cond())
+		g.line("\t%s = %s", x, g.event())
+		g.line("}")
+		g.line("if %s {", g.cond())
+		g.line("\t%s = %s", y, x)
+		g.line("}")
+		fresh, term := x, y
+		if rapid.Bool().Draw(g.t, "fresh on the Phi that takes the other") {
+			fresh, term = y, x
+		}
+		if rapid.Bool().Draw(g.t, "terminator first") {
+			g.line("%s.Msg(\"m\")", term)
+			g.line("%s.Ctx(context.Background())", fresh)
+			return
+		}
+		g.line("%s.Ctx(context.Background())", fresh)
+		g.line("%s.Msg(\"m\")", term)
 	case 9:
 		// An event that gets its context in a branch, and another
 		// variable that holds it only there, and nil or another event

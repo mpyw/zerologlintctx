@@ -453,6 +453,236 @@ func goodEventCtxBackgroundOnOtherPhiReadBack(ctx context.Context, log zerolog.L
 	(&freshEventHolder{e}).e.Msg("Background on another Phi of events") // OK
 }
 
+// A fresh Ctx call on another Phi that shares an event with the receiver
+// replaces its context on the runs where the two are one event: a Phi that is
+// an edge of the receiver (#431), or one that takes the receiver as an edge
+// (#438).
+
+func badEventCtxBackgroundOnEdgePhi(ctx context.Context, log zerolog.Logger, a, b bool) {
+	f := log.Info().Ctx(ctx)
+	if a {
+		f = log.Warn().Ctx(ctx)
+	}
+	e := log.Error().Ctx(ctx)
+	if b {
+		e = f
+	}
+	f.Ctx(context.Background())
+	e.Msg("Background on an edge of the Phi") // want `zerolog call chain missing .Ctx\(ctx\)`
+}
+
+func badEventCtxBackgroundOnPhiTakingReceiver(ctx context.Context, log zerolog.Logger, a, b bool) {
+	e := log.Info().Ctx(ctx)
+	if a {
+		e = log.Warn().Ctx(ctx)
+	}
+	f := log.Error().Ctx(ctx)
+	if b {
+		f = e
+	}
+	f.Ctx(context.Background())
+	e.Msg("Background on a Phi that takes the receiver") // want `zerolog call chain missing .Ctx\(ctx\)`
+}
+
+func badEventCtxTODOOnChainOfEdgePhi(ctx context.Context, log zerolog.Logger, a, b bool) {
+	f := log.Info().Ctx(ctx)
+	if a {
+		f = log.Warn().Ctx(ctx)
+	}
+	e := log.Error().Ctx(ctx)
+	if b {
+		e = f
+	}
+	f.Str("k", "v").Ctx(context.TODO())
+	e.Msg("TODO on a chain of an edge of the Phi") // want `zerolog call chain missing .Ctx\(ctx\)`
+}
+
+func badEventCtxBackgroundOnEdgeOfEdgePhi(ctx context.Context, log zerolog.Logger, a, b, c bool) {
+	f := log.Info().Ctx(ctx)
+	if a {
+		f = log.Warn().Ctx(ctx)
+	}
+	g := log.Debug().Ctx(ctx)
+	if c {
+		g = f
+	}
+	e := log.Error().Ctx(ctx)
+	if b {
+		e = g
+	}
+	f.Ctx(context.Background())
+	e.Msg("Background on an edge of an edge of the Phi") // want `zerolog call chain missing .Ctx\(ctx\)`
+}
+
+func badEventCtxBackgroundOnEdgePhiAfterCtx(ctx context.Context, log zerolog.Logger, a, b bool) {
+	f := log.Info()
+	if a {
+		f = log.Warn()
+	}
+	e := log.Error()
+	if b {
+		e = f
+	}
+	e.Ctx(ctx)
+	f.Ctx(context.Background())
+	e.Msg("Background on an edge of the Phi after ctx") // want `zerolog call chain missing .Ctx\(ctx\)`
+}
+
+func badEventCtxBackgroundOnPhiTakingReceiverAfterCtx(ctx context.Context, log zerolog.Logger, a, b bool) {
+	e := log.Info()
+	if a {
+		e = log.Warn()
+	}
+	f := log.Error()
+	if b {
+		f = e
+	}
+	e.Ctx(ctx)
+	f.Ctx(context.Background())
+	e.Msg("Background on a Phi that takes the receiver after ctx") // want `zerolog call chain missing .Ctx\(ctx\)`
+}
+
+// The same holds for a receiver read back from memory: past the store, the
+// path carries the value stored, and a read of one Phi stored before it on
+// every path is that Phi.
+
+func badEventCtxBackgroundOnEdgePhiReadBack(ctx context.Context, log zerolog.Logger, a, b bool) {
+	f := log.Info().Ctx(ctx)
+	if a {
+		f = log.Warn().Ctx(ctx)
+	}
+	e := log.Error().Ctx(ctx)
+	if b {
+		e = f
+	}
+	f.Ctx(context.Background())
+	(&freshEventHolder{e}).e.Msg("Background on an edge of the Phi, read back") // want `zerolog call chain missing .Ctx\(ctx\)`
+}
+
+func badEventCtxBackgroundOnPhiTakingReceiverReadBack(ctx context.Context, log zerolog.Logger, a, b bool) {
+	e := log.Info().Ctx(ctx)
+	if a {
+		e = log.Warn().Ctx(ctx)
+	}
+	f := log.Error().Ctx(ctx)
+	if b {
+		f = e
+	}
+	f.Ctx(context.Background())
+	(&freshEventHolder{e}).e.Msg("Background on a Phi that takes the receiver, read back") // want `zerolog call chain missing .Ctx\(ctx\)`
+}
+
+func badEventCtxBackgroundOnEdgePhiStoredBefore(ctx context.Context, log zerolog.Logger, a, b bool) {
+	f := log.Info().Ctx(ctx)
+	if a {
+		f = log.Warn().Ctx(ctx)
+	}
+	e := log.Error().Ctx(ctx)
+	if b {
+		e = f
+	}
+	h := &freshEventHolder{e}
+	f.Ctx(context.Background())
+	h.e.Msg("Background on an edge of the Phi, stored before") // want `zerolog call chain missing .Ctx\(ctx\)`
+}
+
+func goodEventCtxBackgroundOnPhiOfOtherEvents(ctx context.Context, log zerolog.Logger, a bool) {
+	f := log.Info().Ctx(ctx)
+	if a {
+		f = log.Warn().Ctx(ctx)
+	}
+	e := log.Error().Ctx(ctx)
+	f.Ctx(context.Background())
+	e.Msg("Background on a Phi of other events") // OK - f is never e
+}
+
+func goodEventCtxBackgroundOnEdgePhiAfterTerminator(ctx context.Context, log zerolog.Logger, a, b bool) {
+	f := log.Info().Ctx(ctx)
+	if a {
+		f = log.Warn().Ctx(ctx)
+	}
+	e := log.Error().Ctx(ctx)
+	if b {
+		e = f
+	}
+	e.Msg("Background on an edge of the Phi after") // OK - the fresh call runs after
+	f.Ctx(context.Background())
+}
+
+func goodEventCtxBackgroundOnEdgePhiThatReturns(ctx context.Context, log zerolog.Logger, a, b, c bool) {
+	f := log.Info().Ctx(ctx)
+	if a {
+		f = log.Warn().Ctx(ctx)
+	}
+	e := log.Error().Ctx(ctx)
+	if b {
+		e = f
+	}
+	if c {
+		f.Ctx(context.Background())
+		return
+	}
+	e.Msg("Background on an edge of the Phi, then a return") // OK - no run gets here after the fresh call
+}
+
+func goodEventCtxBackgroundOnPhiTakingReceiverThatReturns(ctx context.Context, log zerolog.Logger, a, b, c bool) {
+	e := log.Info().Ctx(ctx)
+	if a {
+		e = log.Warn().Ctx(ctx)
+	}
+	f := log.Error().Ctx(ctx)
+	if b {
+		f = e
+	}
+	if c {
+		f.Ctx(context.Background())
+		return
+	}
+	e.Msg("Background on a Phi that takes the receiver, then a return") // OK - no run gets here after the fresh call
+}
+
+func goodEventCtxBackgroundOnEdgePhiReadBackOther(ctx context.Context, log zerolog.Logger, a bool) {
+	f := log.Info().Ctx(ctx)
+	if a {
+		f = log.Warn().Ctx(ctx)
+	}
+	e := log.Error().Ctx(ctx)
+	f.Ctx(context.Background())
+	(&freshEventHolder{e}).e.Msg("Background on a Phi of other events, read back") // OK - f is never e
+}
+
+// LIMITATION(#467) (false positive): A Ctx call given the context in scope on
+// another Phi that shares an event with the receiver counts for none of its
+// events, so it does not undo a fresh Ctx call on the same Phi before it.
+
+func limitationEventCtxAfterBackgroundOnEdgePhi(ctx context.Context, log zerolog.Logger, a, b bool) {
+	f := log.Info().Ctx(ctx)
+	if a {
+		f = log.Warn().Ctx(ctx)
+	}
+	e := log.Error().Ctx(ctx)
+	if b {
+		e = f
+	}
+	f.Ctx(context.Background())
+	f.Ctx(ctx)
+	e.Msg("ctx after Background on an edge of the Phi") // want `zerolog call chain missing .Ctx\(ctx\)`
+}
+
+func limitationEventCtxAfterBackgroundOnPhiTakingReceiver(ctx context.Context, log zerolog.Logger, a, b bool) {
+	e := log.Info().Ctx(ctx)
+	if a {
+		e = log.Warn().Ctx(ctx)
+	}
+	f := log.Error().Ctx(ctx)
+	if b {
+		f = e
+	}
+	f.Ctx(context.Background())
+	f.Ctx(ctx)
+	e.Msg("ctx after Background on a Phi that takes the receiver") // want `zerolog call chain missing .Ctx\(ctx\)`
+}
+
 // LIMITATION(#430) (false positive): The walk back from the terminator does
 // not know the branch conditions, so it takes the path through both branches,
 // which no run takes.

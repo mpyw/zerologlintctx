@@ -213,7 +213,19 @@ def ZerologLintCtx.Prog.inPlaceMet (p : Prog) (t : Nat) : List String :=
                         ["set by the same root"]
                       else []) ++ ["set"]
                   | .fresh =>
-                    if a ∈ p.sources ((p.ctxCallOf x).map (·.1) |>.getD x) then ["fresh"]
+                    let rv := (p.ctxCallOf x).map (·.1) |>.getD x
+                    if a ∈ p.sources rv then
+                      -- the call is on another Phi that shares the event with
+                      -- the carried one: an edge of it (#431), or one that takes
+                      -- it as an edge (#438)
+                      let other := match p.phiOf c, p.phiOf rv with
+                        | some φ, some ψ =>
+                          if φ == ψ then []
+                          else if (p.evReach φ).contains ψ then ["fresh on an edge of the carried Phi"]
+                          else if (p.evReach ψ).contains φ then ["fresh on a Phi with the carried one as an edge"]
+                          else []
+                        | _, _ => []
+                      other ++ ["fresh"]
                     else ["fresh on the carried Phi"]
                   | .none => if x = a then [if inChain then "origin in a chain with context" else "origin"] else []
                 else []

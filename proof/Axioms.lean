@@ -44,6 +44,7 @@ import ZerologLintCtx
 #print axioms ZerologLintCtx.DeferInv.init
 #print axioms ZerologLintCtx.DeferInv.instr
 #print axioms ZerologLintCtx.DeferInv.same
+#print axioms ZerologLintCtx.deferred_freshOnOtherPhi_reported
 #print axioms ZerologLintCtx.deferred_returns_needed
 #print axioms ZerologLintCtx.deferred_sound
 #print axioms ZerologLintCtx.deferredAtReturns_needed
@@ -92,6 +93,9 @@ import ZerologLintCtx
 #print axioms ZerologLintCtx.inPlace_ctxOnTwo_reported
 #print axioms ZerologLintCtx.inPlace_freshAfter_silent
 #print axioms ZerologLintCtx.inPlace_freshEdge_reported
+#print axioms ZerologLintCtx.inPlace_freshOnEdgePhi_reported
+#print axioms ZerologLintCtx.inPlace_freshOnEdgePhiAfter_silent
+#print axioms ZerologLintCtx.inPlace_freshOnTakingPhi_reported
 #print axioms ZerologLintCtx.inPlace_freshOnTwo_reported
 #print axioms ZerologLintCtx.inPlace_loop_reported
 #print axioms ZerologLintCtx.inPlace_nilCheck_silent
@@ -167,6 +171,7 @@ import ZerologLintCtx
 #print axioms ZerologLintCtx.Prog.afterClosed_succ
 #print axioms ZerologLintCtx.Prog.afterPt_of_steps
 #print axioms ZerologLintCtx.Prog.bad_of_badGhostRun
+#print axioms ZerologLintCtx.Prog.bad_of_badReturnRun
 #print axioms ZerologLintCtx.Prog.before_exec
 #print axioms ZerologLintCtx.Prog.before_le
 #print axioms ZerologLintCtx.Prog.blockLen_eq
