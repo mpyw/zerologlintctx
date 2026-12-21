@@ -878,3 +878,48 @@ proof; decide the reporting scope the corpus numbers
 above force; reduce the remaining fixture groups
 (memory, phi, inplace); bring live state down at the
 package level, not the edge level.
+
+### Where reva's analysis time goes (measured 2026-12-21)
+
+Before the next performance round, the share of reva's
+analysis time spent in functions that cannot reach a
+zerolog Logger or Event was measured, to order the three
+levers the re-review proposed: skip functions that never
+touch zerolog, take SSA values out of the per-block state,
+and persistent maps for the per-block cells.
+
+Method: temporary instrumentation (not committed) timed
+every `analyzeFunction` call and classified each analyzed
+function. A function touches zerolog directly when a
+parameter, free variable, result, instruction value or
+operand has a zerolog type (`zerologapi.TypeOf`), or it
+calls a zerolog function (`zerologapi.IsZerologFunc`); a
+context parameter alone does not count, since passing ctx
+through is exactly the candidate for skipping. Touching
+propagates backward over static callees. The run was the
+corpus measurement shape (`-abstract ./...` on reva,
+`GOMAXPROCS=2 GOMEMLIMIT=4GiB`, 244s wall this run);
+packages analyze in parallel and in test variants, so the
+per-function times sum to far more than the wall time and
+only the shares mean anything.
+
+| class | functions | share of `analyzeFunction` time |
+|---|---:|---:|
+| touches zerolog directly | 434 | 45.0% |
+| only through a static callee | 524 | 24.4% |
+| cannot reach zerolog | 2,287 | 30.6% |
+
+So lever 1's ceiling on reva is about a third of the
+analysis time, and the sound version is smaller than the
+ceiling: the classification above is syntactic reach, and
+a function in the last row can still reach a relevant
+cell through an unseen call, an interface dispatch or an
+escape, which an identity summary must rule out, not
+assume. The remaining two thirds is functions that do
+touch zerolog, where the per-block state clone and join
+cost lives. Order for the next round: levers 2 and 3
+first (SSA values out of the per-block state, then
+persistent cell maps), lever 1 only with a sound
+relevant-cell criterion, and each change shown to
+preserve results exactly — shadow diff byte-identical,
+corpus diagnostics identical as sorted sets.
