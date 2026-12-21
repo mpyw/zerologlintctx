@@ -201,11 +201,17 @@ def ZerologLintCtx.Prog.inPlaceMet (p : Prog) (t : Nat) : List String :=
                 if (List.range k).all fun m' => decide (m' ≤ m) || (blk.instrs[m']?).all fun y => p.visit w c y == .on then
                   match p.ctxCallOn w x c with
                   | .set =>
-                    -- the call counts only since a nil check rules nil out (#447)
                     let rv := (p.ctxCallOf x).map (·.1) |>.getD x
-                    if p.mayNil rv && !((p.phiOf c).isSome && p.phiOf c == p.phiOf rv) then
-                      ["set", "set by a nil check"]
-                    else ["set"]
+                    let byRoot := match p.phiOf c, p.phiOf rv with
+                      | some φ, some ψ => p.rootOf φ == p.rootOf ψ
+                      | _, _ => false
+                    -- the call counts only since a nil check rules nil out (#447)
+                    (if p.mayNil rv && !byRoot then ["set by a nil check"] else []) ++
+                      -- the call counts only since its Phi has the root of the
+                      -- carried one (#448)
+                      (if byRoot && p.phiOf c != p.phiOf rv && !(p.sources rv == [a] && !p.mayNil rv) then
+                        ["set by the same root"]
+                      else []) ++ ["set"]
                   | .fresh =>
                     if a ∈ p.sources ((p.ctxCallOf x).map (·.1) |>.getD x) then ["fresh"]
                     else ["fresh on the carried Phi"]

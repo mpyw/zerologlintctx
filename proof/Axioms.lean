@@ -96,6 +96,8 @@ import ZerologLintCtx
 #print axioms ZerologLintCtx.inPlace_loop_reported
 #print axioms ZerologLintCtx.inPlace_nilCheck_silent
 #print axioms ZerologLintCtx.inPlace_pastNilCheck_reported
+#print axioms ZerologLintCtx.inPlace_rootPhi_silent
+#print axioms ZerologLintCtx.inPlace_samePhi_silent
 #print axioms ZerologLintCtx.inPlace_sound
 #print axioms ZerologLintCtx.inPlace_sound_applies
 #print axioms ZerologLintCtx.inPlace_sound_at
@@ -182,6 +184,8 @@ import ZerologLintCtx
 #print axioms ZerologLintCtx.Prog.defBlk_of_has
 #print axioms ZerologLintCtx.Prog.defBlk_phiOf
 #print axioms ZerologLintCtx.Prog.defBlk_recv_le
+#print axioms ZerologLintCtx.Prog.defBlk_rootOfF
+#print axioms ZerologLintCtx.Prog.defBlk_rootPhi
 #print axioms ZerologLintCtx.Prog.den_of_org
 #print axioms ZerologLintCtx.Prog.den_origin
 #print axioms ZerologLintCtx.Prog.den_same
@@ -224,6 +228,8 @@ import ZerologLintCtx
 #print axioms ZerologLintCtx.Prog.GInv.exec_step
 #print axioms ZerologLintCtx.Prog.GInv.guard_snoc
 #print axioms ZerologLintCtx.Prog.GInv.init
+#print axioms ZerologLintCtx.Prog.GInv.org_phiOf
+#print axioms ZerologLintCtx.Prog.GInv.org_rootOf
 #print axioms ZerologLintCtx.Prog.GInv.step
 #print axioms ZerologLintCtx.Prog.GInv.undef
 #print axioms ZerologLintCtx.Prog.graph_node
@@ -292,6 +298,9 @@ import ZerologLintCtx
 #print axioms ZerologLintCtx.Prog.reachAvoiding_step
 #print axioms ZerologLintCtx.Prog.recvVal_some
 #print axioms ZerologLintCtx.Prog.returns_of_returnRun
+#print axioms ZerologLintCtx.Prog.rootOfF_phi
+#print axioms ZerologLintCtx.Prog.rootPhi_phi
+#print axioms ZerologLintCtx.Prog.rootPhi_spec
 #print axioms ZerologLintCtx.Prog.runPicks_reach
 #print axioms ZerologLintCtx.Prog.sameRecv_call
 #print axioms ZerologLintCtx.Prog.sameRecv_evNext

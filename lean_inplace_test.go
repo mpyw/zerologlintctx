@@ -149,14 +149,14 @@ func inPlaceProgramShapes(shapes map[string]int, res *programResult) {
 }
 
 // programInPlaceSeed is the seed of rapid that TestCtxInPlaceAgreesWithLean
-// counts its floors on. Of the seeds 2 to 20, after the Discard edges of #442
-// joined the generator, it gives nearly the most room above the floors: each
-// share is at least 1.34 times its floor. Seeds 7, 8, 13, 16 and 19 pass too,
-// and the others fall below a floor, 3 among them. Seed 13 gives 1.36, but
-// the control "an edge with context of its own ends a path before a fresh
-// Ctx call" passes on it. The controls in scripts/controls.sh run this test
-// with no seed given, and each catches its bug on this one.
-const programInPlaceSeed = "2"
+// counts its floors on. Of the seeds 2 to 25, after the shape of #448 joined
+// the generator, it gives the most room above the floors: each share is at
+// least 1.07 times its floor. Seeds 4, 7, 9 and 14 pass too, and the others
+// fall below a floor, most of them "walk met fresh", which the new statement
+// thins. On all 24 seeds the analyzer and the model agree. The controls in
+// scripts/controls.sh run this test with no seed given, and each catches its
+// bug on this one.
+const programInPlaceSeed = "8"
 
 // TestCtxInPlaceAgreesWithLean generates functions whose events are given a
 // context by Ctx calls in place, through aliases, branches and loops, and
@@ -219,6 +219,10 @@ func TestCtxInPlaceAgreesWithLean(t *testing.T) {
 		// receiver rules nil out.
 		"walk met set by a nil check":         0.003,
 		"walk met set by a nil check, silent": 0.0015,
+		// #448: a Ctx call that counts only since its receiver's Phi has
+		// the root of the Phi the path carries.
+		"walk met set by the same root":         0.01,
+		"walk met set by the same root, silent": 0.01,
 	} {
 		if float64(shapes[name]) < share*float64(terms) {
 			t.Errorf("%d of %d terminators had %s, want at least %.1f%%", shapes[name], terms, name, share*100)
