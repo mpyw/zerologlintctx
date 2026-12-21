@@ -221,6 +221,9 @@ structure Prog.GInv (p : Prog) (s : St) (g : Ghost) : Prop where
   /-- A value that a nil check rules nil out for in the block is not nil
   (`Prog.nonNilAt`). -/
   guard : ∀ v, p.nonNilAt v s.blk = true → ∃ u, lookup s.log v = some u ∧ u ≠ .nil
+  /-- The Phi of a value that is defined is the event of each Phi on the way
+  to its root (`Prog.rootOfF`, #448). -/
+  phiRoot : ∀ v ψ f, Defined s.log v → p.phiOf v = some ψ → g.org ψ = g.org (p.rootOfF f ψ)
 
 /-! ## Facts the invariant is proved from -/
 
@@ -377,6 +380,90 @@ theorem Prog.GInv.undef (hwf : p.wfPlace = true) {s : St} {g : Ghost} (hI : p.GI
       have := (hnd'.getElem?_inj hlt).1 (hx.trans hjx.symm)
       omega
 
+/-- A value that is not a Phi, and not a method that returns its receiver, is
+no Phi of events. -/
+theorem Prog.phiOf_none_of {x : Nat} (hs : p.sameRecv x = none)
+    (hnp : ∀ edges, p.ops[x]? ≠ some (.phi edges)) : p.phiOf x = none := by
+  cases h : p.phiOf x with
+  | none => rfl
+  | some ψ =>
+    obtain ⟨ho, edges, hψ⟩ := p.phiOf_eq h
+    rw [p.originOf_self hs] at ho
+    subst ho
+    exact absurd hψ (hnp edges)
+
+/-- Each edge of a Phi with a root is a value of that root. -/
+theorem Prog.rootPhi_spec {ψ r : Nat} (h : p.rootPhi ψ = some r) :
+    ∃ edges, p.ops[ψ]? = some (.phi edges) ∧ edges ≠ [] ∧ ∀ c ∈ edges, p.phiOf c = some r := by
+  unfold Prog.rootPhi at h
+  split at h
+  · rename_i e es hop
+    cases he : p.phiOf e with
+    | none => simp [he] at h
+    | some r' =>
+      simp only [he] at h
+      split at h
+      · rename_i hall
+        cases h
+        refine ⟨e :: es, hop, by simp, fun c hc => ?_⟩
+        rcases List.mem_cons.1 hc with rfl | hc
+        · exact he
+        · simpa using List.all_eq_true.1 hall c hc
+      · cases h
+  · cases h
+
+/-- The root of a Phi is in a block before it. -/
+theorem Prog.defBlk_rootPhi (hwf : p.wfPlace = true) {ψ r : Nat} (h : p.rootPhi ψ = some r) :
+    p.defBlk r < p.defBlk ψ := by
+  obtain ⟨edges, hop, hne, hall⟩ := p.rootPhi_spec h
+  obtain ⟨c, hc⟩ := List.exists_mem_of_ne_nil edges hne
+  exact Nat.lt_of_le_of_lt (p.defBlk_phiOf hwf (hall c hc)) (p.defBlk_edge_lt hwf hop hc)
+
+/-- A root is a Phi. -/
+theorem Prog.rootPhi_phi {ψ r : Nat} (h : p.rootPhi ψ = some r) : ∃ edges, p.ops[r]? = some (.phi edges) := by
+  obtain ⟨edges, _, hne, hall⟩ := p.rootPhi_spec h
+  obtain ⟨c, hc⟩ := List.exists_mem_of_ne_nil edges hne
+  obtain ⟨_, es, hop⟩ := p.phiOf_eq (hall c hc)
+  exact ⟨es, hop⟩
+
+/-- Each step back to the root of a Phi is a Phi. -/
+theorem Prog.rootOfF_phi {ψ : Nat} {es : List Nat} (h : p.ops[ψ]? = some (.phi es)) :
+    ∀ f, ∃ es', p.ops[p.rootOfF f ψ]? = some (.phi es') := by
+  intro f
+  induction f generalizing ψ es with
+  | zero => exact ⟨es, h⟩
+  | succ k ih =>
+    simp only [Prog.rootOfF]
+    cases hr : p.rootPhi ψ with
+    | none => exact ⟨es, h⟩
+    | some r =>
+      obtain ⟨es', hr'⟩ := p.rootPhi_phi hr
+      exact ih hr'
+
+/-- The root of a Phi is in its block or one before. -/
+theorem Prog.defBlk_rootOfF (hwf : p.wfPlace = true) : ∀ f ψ, p.defBlk (p.rootOfF f ψ) ≤ p.defBlk ψ
+  | 0, _ => Nat.le_refl _
+  | f + 1, ψ => by
+    simp only [Prog.rootOfF]
+    cases hr : p.rootPhi ψ with
+    | none => exact Nat.le_refl _
+    | some r => exact Nat.le_trans (Prog.defBlk_rootOfF hwf f r) (Nat.le_of_lt (p.defBlk_rootPhi hwf hr))
+
+/-- A value that is defined is the event of its Phi. -/
+theorem Prog.GInv.org_phiOf {s : St} {g : Ghost} (hI : p.GInv s g) {v ψ : Nat} (hv : Defined s.log v)
+    (hψ : p.phiOf v = some ψ) : g.org v = g.org ψ := by
+  cases ho : g.org v with
+  | none => exact (hI.phiNone v ψ hv ho hψ).symm
+  | some o =>
+    have := hI.agree v o ho
+    simp only [Prog.den, hψ] at this
+    exact this.symm
+
+/-- The Phi of a value that is defined is the event of its root. -/
+theorem Prog.GInv.org_rootOf {s : St} {g : Ghost} (hI : p.GInv s g) {v ψ : Nat} (hv : Defined s.log v)
+    (hψ : p.phiOf v = some ψ) : g.org ψ = g.org (p.rootOf ψ) := by
+  exact hI.phiRoot v ψ _ hv hψ
+
 end facts
 
 /-! ## Every run keeps `GInv` -/
@@ -405,6 +492,7 @@ theorem Prog.GInv.init (hwf : p.wfPlace = true) (iv orc : List Nat) : p.GInv (p.
   clean := by intro a h; simp [Ghost.init] at h
   orgNil := by intro v hv; simp [Defined, Prog.initSt, lookup] at hv
   guard := by intro v h; simp [Prog.initSt, Prog.nonNilAt_entry] at h
+  phiRoot := by intro v ψ f hv; simp [Defined, Prog.initSt, lookup] at hv
 
 /-- A value appended to the log that was not defined leaves what a nil check
 rules out. -/
@@ -437,7 +525,8 @@ theorem Prog.GInv.exec_org (hwf : p.wfPlace = true) {s : St} {g : Ghost} (hI : p
     (hsome : ∀ a, o = some a → Defined s.log a ∧ a ∈ p.sources x ∧ p.den g x = some a ∧
       (g.clean a = true → w.ok Sources.all → (g.heap a).ok Sources.all))
     (hnone : o = none → p.mayNil x = true)
-    (hphiNone : o = none → ∀ ψ, p.phiOf x = some ψ → g.org ψ = none) (hnil : o = none → w = .nil) :
+    (hphiNone : o = none → ∀ ψ, p.phiOf x = some ψ → g.org ψ = none) (hnil : o = none → w = .nil)
+    (hphiRoot : ∀ ψ f, p.phiOf x = some ψ → g.org ψ = g.org (p.rootOfF f ψ)) :
     p.GInv { s with idx := s.idx + 1, log := s.log ++ [(x, w)] } { g with org := upd g.org x o } := by
   have hxu := hI.undef hwf hb hx
   have hnp := p.instr_not_phi hwf hb (List.mem_of_getElem? hx)
@@ -466,8 +555,9 @@ theorem Prog.GInv.exec_org (hwf : p.wfPlace = true) {s : St} {g : Ghost} (hI : p
       mono := ?_
       clean := fun a h => (hI.clean a h).next
       orgNil := ?_
-      guard := hI.guard_snoc hxu w }
-  rotate_right
+      guard := hI.guard_snoc hxu w
+      phiRoot := ?_ }
+  rotate_right 2
   · intro v hv h
     by_cases hvx : v = x
     · simp only [upd, hvx, ↓reduceIte] at h
@@ -477,6 +567,18 @@ theorem Prog.GInv.exec_org (hwf : p.wfPlace = true) {s : St} {g : Ghost} (hI : p
       rcases (hdef v).1 hv with h' | h'
       · exact absurd h' hvx
       · exact hI.orgNil v h' h
+  · intro v ψ f hv hψ
+    obtain ⟨_, edges, hopψ⟩ := p.phiOf_eq hψ
+    have hψx : ψ ≠ x := by rintro rfl; exact hnp edges hopψ
+    have hrx : p.rootOfF f ψ ≠ x := by
+      obtain ⟨es', hop⟩ := p.rootOfF_phi hopψ f
+      intro h; rw [h] at hop; exact hnp es' hop
+    simp only [upd, hψx, hrx, ↓reduceIte]
+    by_cases hvx : v = x
+    · rw [hvx] at hψ; exact hphiRoot ψ f hψ
+    · rcases (hdef v).1 hv with h' | h'
+      · exact absurd h' hvx
+      · exact hI.phiRoot v ψ f h' hψ
   · intro v hv
     rcases (hdef v).1 hv with h | h
     · exact p.before_exec hwf hb hx _ (Or.inr h)
@@ -554,7 +656,8 @@ theorem Prog.GInv.ctx_heap {s : St} {g : Ghost} (hI : p.GInv s g) {x y a ei : Na
       mono := ?_
       clean := ?_
       orgNil := hI.orgNil
-      guard := hI.guard }
+      guard := hI.guard
+      phiRoot := hI.phiRoot }
   · intro a' ha'
     have : a' ≠ a := by rintro rfl; exact ha' hda
     simp only [upd, this, ↓reduceIte]
@@ -617,8 +720,9 @@ theorem Prog.GInv.exec_new (hwf : p.wfPlace = true) {s : St} {g : Ghost} (hI : p
       mono := ?_
       clean := ?_
       orgNil := ?_
-      guard := hI.guard_snoc hxu w }
-  rotate_right
+      guard := hI.guard_snoc hxu w
+      phiRoot := ?_ }
+  rotate_right 2
   · intro v hv h
     by_cases hvx : v = x
     · simp [upd, hvx] at h
@@ -627,6 +731,18 @@ theorem Prog.GInv.exec_new (hwf : p.wfPlace = true) {s : St} {g : Ghost} (hI : p
       rcases (hdef v).1 hv with h' | h'
       · exact absurd h' hvx
       · exact hI.orgNil v h' h
+  · intro v ψ f hv hψ
+    obtain ⟨_, edges, hopψ⟩ := p.phiOf_eq hψ
+    have hψx : ψ ≠ x := by rintro rfl; exact hnp edges hopψ
+    have hrx : p.rootOfF f ψ ≠ x := by
+      obtain ⟨es', hop⟩ := p.rootOfF_phi hopψ f
+      intro h; rw [h] at hop; exact hnp es' hop
+    simp only [upd, hψx, hrx, ↓reduceIte]
+    by_cases hvx : v = x
+    · rw [hvx, p.phiOf_none_of hsr hnp] at hψ; cases hψ
+    · rcases (hdef v).1 hv with h' | h'
+      · exact absurd h' hvx
+      · exact hI.phiRoot v ψ f h' hψ
   · intro v hv
     rcases (hdef v).1 hv with h | h
     · exact p.before_exec hwf hb hx _ (Or.inr h)
@@ -716,7 +832,8 @@ theorem Prog.GInv.exec_same (hwf : p.wfPlace = true) {s : St} {g : Ghost} (hI : 
       mono := hI.mono
       clean := fun a h => (hI.clean a h).next
       orgNil := hI.orgNil
-      guard := hI.guard }
+      guard := hI.guard
+      phiRoot := hI.phiRoot }
 
 end ginv
 
@@ -753,18 +870,6 @@ theorem Prog.isOrigin_call {x ei : Nat} {recv : Option Nat} {fresh : Bool}
 theorem Prog.lt_of_ops {x : Nat} {op : Op} (h : p.ops[x]? = some op) : x < p.ops.length :=
   (List.getElem?_eq_some_iff.1 h).1
 
-/-- A value that is not a Phi, and not a method that returns its receiver, is
-no Phi of events. -/
-theorem Prog.phiOf_none_of {x : Nat} (hs : p.sameRecv x = none)
-    (hnp : ∀ edges, p.ops[x]? ≠ some (.phi edges)) : p.phiOf x = none := by
-  cases h : p.phiOf x with
-  | none => rfl
-  | some ψ =>
-    obtain ⟨ho, edges, hψ⟩ := p.phiOf_eq h
-    rw [p.originOf_self hs] at ho
-    subst ho
-    exact absurd hψ (hnp edges)
-
 /-- A method that returns its receiver is the Phi of events its receiver is. -/
 theorem Prog.phiOf_same (hwf : p.wfPlace = true) {x y : Nat} (h : p.sameRecv x = some y) :
     p.phiOf x = p.phiOf y := by
@@ -788,6 +893,9 @@ theorem Prog.GInv.exec_step (hwf : p.wfPlace = true) {s : St} {g : Ghost} (hI : 
         (fun _ ψ hψ => by
           rw [p.phiOf_none_of (by simp [Prog.sameRecv, hop]) (by simp [hop])] at hψ
           cases hψ) (fun _ => rfl)
+        (fun ψ _ hψ => by
+          rw [p.phiOf_none_of (by simp [Prog.sameRecv, hop]) (by simp [hop])] at hψ
+          cases hψ)
     · obtain ⟨e, r, he, hr, hw, hor⟩ := p.exec_call hop hlog
       have hnew : (recv = none ∨ e.keepsEvent = false) →
           p.GInv { s with idx := s.idx + 1, log := log' } (p.ghostCall x log' g) := by
@@ -811,6 +919,9 @@ theorem Prog.GInv.exec_step (hwf : p.wfPlace = true) {s : St} {g : Ghost} (hI : 
             (fun _ ψ hψ => by
               rw [p.phiOf_none_of (p.sameRecv_none_of hop he hk) (by simp [hop])] at hψ
               cases hψ) (fun _ => rfl)
+            (fun ψ _ hψ => by
+              rw [p.phiOf_none_of (p.sameRecv_none_of hop he hk) (by simp [hop])] at hψ
+              cases hψ)
         · simp only [hn, ↓reduceIte]
           have hsr := p.sameRecv_none_of hop he hk
           by_cases hd : (lookup log' x).isSome
@@ -855,6 +966,7 @@ theorem Prog.GInv.exec_step (hwf : p.wfPlace = true) {s : St} {g : Ghost} (hI : 
                   exact Option.some.inj this
                 subst hrn
                 rcases heff with h | h <;> simp [Entry.results, h] at hw' <;> exact hw'.symm)
+              (fun ψ f hψ => hI.phiRoot y ψ f hdy (by rwa [← p.phiOf_same hwf hsr]))
           | some a =>
             have hsa : a ∈ p.sources x := p.sources_step hwf hxn (p.sameRecv_evNext hsr) (hI.orgSome y a hya)
             have hda := hI.orgOrigin y a hya
@@ -867,6 +979,7 @@ theorem Prog.GInv.exec_step (hwf : p.wfPlace = true) {s : St} {g : Ghost} (hI : 
               rw [hg]
               have h1 := hI.ctx_heap hb hx hop he ⟨hrecv, hs⟩ hya
               refine h1.exec_org hwf hb hx (o := some a) ?_ (by simp) (by simp) (by simp)
+                (fun ψ f hψ => hI.phiRoot y ψ f hdy (by rwa [← p.phiOf_same hwf hsr]))
               intro a' ha'
               cases ha'
               refine ⟨hda, hsa, ?_, ?_⟩
@@ -888,6 +1001,7 @@ theorem Prog.GInv.exec_step (hwf : p.wfPlace = true) {s : St} {g : Ghost} (hI : 
                 simp [Prog.ghostCall, hop, he, hk, hya, hs]
               rw [hg]
               refine hI.exec_org hwf hb hx (o := some a) ?_ (by simp) (by simp) (by simp)
+                (fun ψ f hψ => hI.phiRoot y ψ f hdy (by rwa [← p.phiOf_same hwf hsr]))
               intro a' ha'
               cases ha'
               refine ⟨hda, hsa, ?_, ?_⟩
@@ -1003,8 +1117,9 @@ theorem Prog.GInv.enter (hwf : p.wfPlace = true) {s : St} {g : Ghost} (hI : p.GI
       mono := ?_
       clean := fun a h => (hI.clean a h).enter (p.mem_succsOf hb hb')
       orgNil := ?_
-      guard := ?_ }
-  rotate_right 2
+      guard := ?_
+      phiRoot := ?_ }
+  rotate_right 3
   · intro v hv h
     by_cases hvp : v ∈ bt.phis
     · unfold Defined at hv
@@ -1043,6 +1158,54 @@ theorem Prog.GInv.enter (hwf : p.wfPlace = true) {s : St} {g : Ghost} (hI : p.GI
       | some u =>
         simp only [hu, Option.any_some, bne_iff_ne, ne_eq] at hadm
         exact ⟨u, hkeep u hu, hadm⟩
+  · intro v ψ f hv hψ
+    by_cases hvp : v ∈ bt.phis
+    · -- A Phi of the block takes an edge, which is a value of its root.
+      obtain ⟨edges, hop, _⟩ := (p.wfPlace_block hwf hbt).2.2.2.2.1 v hvp
+      rw [p.phiOf_phi hop, Option.some.injEq] at hψ
+      subst hψ
+      cases f with
+      | zero => rfl
+      | succ k =>
+        simp only [Prog.rootOfF]
+        cases hr : p.rootPhi v with
+        | none => rfl
+        | some r =>
+          simp only
+          have hrk : p.rootOfF k r ∉ bt.phis := by
+            intro hm
+            have := hdbφ _ hm
+            have := hdbφ v hvp
+            have := p.defBlk_rootOfF hwf k r
+            have := p.defBlk_rootPhi hwf hr
+            omega
+          rw [hgo (p.rootOfF k r), ite_eq_right hrk]
+          unfold Defined at hv
+          rw [hlk, ite_eq_left hvp] at hv
+          cases hc : p.phiEdge bt s.blk v with
+          | none => simp [hc] at hv
+          | some c =>
+            rw [hc] at hv
+            have hd : (lookup s.log c).isSome = true := by simpa using hv
+            rw [hgo v, ite_eq_left hvp, hc]
+            simp only [Option.bind_some, hd, ↓reduceIte]
+            obtain ⟨edges', hop', hce⟩ := p.phiEdge_spec hc
+            obtain ⟨edges'', hop'', _, hall⟩ := p.rootPhi_spec hr
+            rw [hop'] at hop''
+            cases hop''
+            rw [hI.org_phiOf hd (hall c hce)]
+            exact hI.phiRoot c r k hd (hall c hce)
+    · unfold Defined at hv
+      rw [hlk, ite_eq_right hvp] at hv
+      have h1 := p.defBlk_phiOf hwf hψ
+      have h2 := p.before_le (hI.before v hv)
+      have h3 := p.defBlk_rootOfF hwf f ψ
+      have hψp : ψ ∉ bt.phis := by
+        intro hm; have := hdbφ ψ hm; omega
+      have hrp : p.rootOfF f ψ ∉ bt.phis := by
+        intro hm; have := hdbφ _ hm; omega
+      rw [hgo ψ, ite_eq_right hψp, hgo (p.rootOfF f ψ), ite_eq_right hrp]
+      exact hI.phiRoot v ψ f hv hψ
   · intro v hv
     unfold Defined at hv
     rw [hlk] at hv

@@ -579,10 +579,76 @@ func (q *eventQuery) onCarried(cc *eventCtxCall, carried ssa.Value) bool {
 //	}
 //	e.Str("k", "v").Ctx(ctx) // on e, whichever event it is
 //	e.Msg("x")               // OK
+//
+// The receiver may also be another Phi that is the same event, when the two
+// Phis have the same root (see eventIndex.rootOf, #448):
+//
+//	q := e                   // e is a Phi of two events
+//	if cond {
+//	    q = e.Str("k", "v")
+//	}
+//	q.Ctx(ctx)               // q is e on every path
+//	e.Msg("x")               // OK
+//
+// When carried's Phi is not its own root, its block must dominate the call.
+// The receiver holds the root as it is at the call, and the Phi holds it as
+// it was where the Phi last ran, which is the same only when the root cannot
+// run again in between. A walk back from a terminator carries a Phi only
+// where it dominates. The walk from a defer statement goes on past where the
+// Phi dominates, such as out of a branch, or back around a loop where the
+// root runs again.
 func (q *eventQuery) onCarriedPhi(cc *eventCtxCall, carried ssa.Value) bool {
 	phi, ok := q.ix.phiOf(carried)
-	return ok && len(cc.recv.next) == 1 && cc.recv.read == nil && len(cc.recv.more) == 0 &&
-		eventOrigin(cc.recv.next[0], q.ix.closures) == phi
+	if !ok || len(cc.recv.next) != 1 || cc.recv.read != nil || len(cc.recv.more) != 0 {
+		return false
+	}
+	on := eventOrigin(cc.recv.next[0], q.ix.closures)
+	if on == phi {
+		return true
+	}
+	onPhi, ok := on.(*ssa.Phi)
+	if !ok {
+		return false
+	}
+	root := q.ix.rootOf(phi)
+	return root == q.ix.rootOf(onPhi) &&
+		(root == phi || phi.Parent() == cc.call.Parent() && phi.Block().Dominates(cc.call.Block()))
+}
+
+// rootOf returns the root of phi: the Phi of events that every edge of phi
+// is, back through the methods that return the event they run on (see
+// eventOrigin), when it is one Phi for every edge, and so on back from that
+// Phi. Each run gives phi the event of that Phi where phi takes the edge, so
+// it gives phi the event of its root. Otherwise phi is its own root:
+//
+//	q := e                   // e is a Phi of two events
+//	if cond {
+//	    q = e.Str("k", "v")
+//	}                        // q = Phi(e, e.Str(...)), whose root is e
+//	if cond2 {
+//	    q = q.Int("n", 1)
+//	}                        // Phi(q, q.Int(...)), whose root is e too
+//
+// A nil edge, or an edge of another event, stops it there.
+func (ix *eventIndex) rootOf(phi *ssa.Phi) *ssa.Phi {
+	seen := make(map[*ssa.Phi]bool)
+	for !seen[phi] {
+		seen[phi] = true
+		var root *ssa.Phi
+		for _, edge := range phi.Edges {
+			ix.work++
+			on, ok := eventOrigin(edge, ix.closures).(*ssa.Phi)
+			if !ok || root != nil && on != root {
+				return phi
+			}
+			root = on
+		}
+		if root == nil {
+			return phi
+		}
+		phi = root
+	}
+	return phi
 }
 
 // phiOf returns the Phi of events that v is, back through the methods that

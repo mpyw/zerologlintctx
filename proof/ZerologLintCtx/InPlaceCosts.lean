@@ -2,7 +2,7 @@ import ZerologLintCtx.InPlaceSound
 import ZerologLintCtx.Guards
 
 /-!
-# The programs that #414, #416, #423, #442, #446 and #447 found
+# The programs that #414, #416, #423, #442, #446, #447 and #448 found
 
 `inPlace_sound` once asked three things of the events the receiver can be,
 and each had a program here on which the analyzer was silent, and a run that
@@ -14,7 +14,7 @@ asked about would have made the analyzer silent on it. `TestCtxInPlaceAgreesWith
 holds the analyzer to `Prog.silentAt`, so the analyzer reports each of these
 too.
 
-#446 and #447 are the other way: programs on which the analyzer reported a
+#446, #447 and #448 are the other way: programs on which the analyzer reported a
 terminator that every run logs with context. Each stays as a theorem that the
 analyzer is silent, which `inPlace_sound` says is right.
 
@@ -360,6 +360,79 @@ theorem inPlace_ctxOnOwnDiscard_reported :
         ¬ (g.logged 1).ok Sources.all :=
   ⟨by decide +kernel, rfl, by decide +kernel,
     Prog.bad_of_badGhostRun (picks := [0, 0, 1, 0, 0, 0]) (by decide +kernel)⟩
+
+/-! ## #448: a `Ctx` call on another Phi of the same event -/
+
+/-- A `Ctx` call on a Phi whose edges are the logged Phi and a chain of it,
+or, with `other`, the logged Phi and another event:
+
+```go
+p := logger.Info()
+if c {
+    p = logger.Warn()
+}
+q := p
+if d {
+    q = p.Str("k", "v") // other: q = logger.Debug()
+}
+q.Ctx(ctx)
+p.Msg("x")              // silent; other: reported
+```
+-/
+def samePhiProg (other : Bool) : Prog where
+  ops := [opNew, opOn .logger "Info" 0, opOn .logger "Warn" 0, .phi [1, 2],
+    if other then opOn .logger "Debug" 0 else opOn .event "Str" 3, .phi [3, 4], opOn .event "Ctx" 5,
+    opOn .event "Msg" 3]
+  blocks := [blk [] [] [0, 1, 2] [1, 2], blk [0] [] [] [3], blk [0] [] [] [3], blk [1, 2] [3] [] [4, 5],
+    blk [3] [] [4] [5], blk [3, 4] [5] [6, 7] []]
+
+/-- **A `Ctx` call on a Phi with the same root counts.** The analyzer is
+silent, and `inPlace_sound` says each run that gets to the terminator logs an
+event with context. When an edge is another event, the analyzer reports it,
+and a run that takes that edge logs the event with no context. -/
+theorem inPlace_samePhi_silent :
+    (samePhiProg false).wfPlace = true ∧ (samePhiProg false).termRecv 7 = some 3 ∧
+      (samePhiProg false).silentAt 7 = true ∧
+      (∀ s g, GReach (samePhiProg false) s g → (samePhiProg false).pointOf 7 = some (s.blk, s.idx) →
+        (g.logged 3).ok Sources.all) ∧
+      (samePhiProg true).silentAt 7 = false ∧
+      ∃ s g, GReach (samePhiProg true) s g ∧ (samePhiProg true).pointOf 7 = some (s.blk, s.idx) ∧
+        ¬ (g.logged 3).ok Sources.all := by
+  have hwf : (samePhiProg false).wfPlace = true := by decide +kernel
+  have hs : (samePhiProg false).silentAt 7 = true := by decide +kernel
+  exact ⟨hwf, rfl, hs, inPlace_sound _ hwf rfl hs, by decide +kernel,
+    Prog.bad_of_badGhostRun (picks := [0, 0, 0, 0, 0, 0, 0, 0, 0]) (by decide +kernel)⟩
+
+/-- A `Ctx` call on a chain taken from a Phi before a join, where the logged
+Phi's edges are that Phi and a chain of it:
+
+```go
+e := logger.Info()
+if c {
+    e = logger.Warn()
+}
+t := e.Str("k", "v")
+if d {
+    e = e.Str("n", "1")
+}
+t.Ctx(ctx)
+e.Msg("x")              // silent
+```
+-/
+def rootPhiProg : Prog where
+  ops := [opNew, opOn .logger "Info" 0, opOn .logger "Warn" 0, .phi [1, 2], opOn .event "Str" 3,
+    opOn .event "Str" 3, .phi [3, 5], opOn .event "Ctx" 4, opOn .event "Msg" 6]
+  blocks := [blk [] [] [0, 1, 2] [1, 2], blk [0] [] [] [3], blk [0] [] [] [3], blk [1, 2] [3] [4] [4, 5],
+    blk [3] [] [5] [5], blk [3, 4] [6] [7, 8] []]
+
+/-- **A `Ctx` call on the root of the logged Phi counts.** -/
+theorem inPlace_rootPhi_silent :
+    rootPhiProg.wfPlace = true ∧ rootPhiProg.termRecv 8 = some 6 ∧ rootPhiProg.silentAt 8 = true ∧
+      ∀ s g, GReach rootPhiProg s g → rootPhiProg.pointOf 8 = some (s.blk, s.idx) →
+        (g.logged 6).ok Sources.all := by
+  have hwf : rootPhiProg.wfPlace = true := by decide +kernel
+  have hs : rootPhiProg.silentAt 8 = true := by decide +kernel
+  exact ⟨hwf, rfl, hs, inPlace_sound _ hwf rfl hs⟩
 
 /-! ## The theorem says something -/
 

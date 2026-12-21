@@ -1220,6 +1220,213 @@ func badEventCtxPhiOfLaterBlockInLoop(ctx context.Context, log zerolog.Logger, c
 	}
 }
 
+// ===== Ctx IN PLACE ON ANOTHER PHI OF THE SAME EVENT =====
+
+// A Phi each of whose edges is the same Phi of events, or a chain of it, is
+// that Phi's event on every run. A Ctx call on one counts for the other
+// (#448).
+
+func goodEventCtxOnPhiOfSameEvent(ctx context.Context, log zerolog.Logger, c, d bool) {
+	p := log.Info()
+	if c {
+		p = log.Warn()
+	}
+	q := p
+	if d {
+		q = p.Str("k", "v")
+	}
+	q.Ctx(ctx)                              // q is p or a chain of p
+	p.Msg("ctx on a Phi of the same event") // OK
+}
+
+func goodEventCtxOnChainBeforeJoinOfSameEvent(ctx context.Context, log zerolog.Logger, c, d bool) {
+	e := log.Info()
+	if c {
+		e = log.Warn()
+	}
+	t := e.Str("k", "v")
+	if d {
+		e = e.Int("n", 1)
+	}
+	t.Ctx(ctx)                                    // t is a chain of e from before the join
+	e.Msg("ctx on a chain taken before the join") // OK - e is the same event
+}
+
+func goodEventCtxOnPhiOfSameEventDeferred(ctx context.Context, log zerolog.Logger, c, d bool) {
+	p := log.Info()
+	if c {
+		p = log.Warn()
+	}
+	defer p.Msg("ctx on a Phi of the same event, deferred") // OK
+	q := p
+	if d {
+		q = p.Str("k", "v")
+	}
+	q.Ctx(ctx)
+}
+
+func goodEventCtxOnPhiOfPhiOfSameEvent(ctx context.Context, log zerolog.Logger, c, d, f bool) {
+	p := log.Info()
+	if c {
+		p = log.Warn()
+	}
+	q := p
+	if d {
+		q = q.Str("k", "v")
+	}
+	if f {
+		q = q.Int("n", 1)
+	}
+	q.Ctx(ctx)                                       // q is p, through two Phis
+	p.Msg("ctx on a Phi of a Phi of the same event") // OK
+}
+
+func goodEventCtxOnChainBeforeJoinInLoop(ctx context.Context, log zerolog.Logger, c, d bool, n int) {
+	for range n {
+		e := log.Info()
+		if c {
+			e = log.Warn()
+		}
+		t := e.Str("k", "v")
+		if d {
+			e = e.Int("n", 1)
+		}
+		t.Ctx(ctx)
+		e.Msg("ctx on a chain taken before the join, in a loop") // OK - the same iteration's event
+	}
+}
+
+func goodEventCtxOnPhiOfSameEventInLoop(ctx context.Context, log zerolog.Logger, c, d bool, n int) {
+	for range n {
+		p := log.Info()
+		if c {
+			p = log.Warn()
+		}
+		q := p
+		if d {
+			q = p.Str("k", "v")
+		}
+		q.Ctx(ctx)
+		p.Msg("ctx on a Phi of the same event, in a loop") // OK
+	}
+}
+
+func badEventCtxOnPhiOfSameEventAndAnother(ctx context.Context, log zerolog.Logger, c, d bool) {
+	p := log.Info()
+	if c {
+		p = log.Warn()
+	}
+	q := p
+	if d {
+		q = log.Debug()
+	}
+	q.Ctx(ctx)                                     // on Debug when d is true
+	p.Msg("ctx on a Phi of the event and another") // want `zerolog call chain missing .Ctx\(ctx\)`
+}
+
+func badEventCtxOnPhiOfSameEventAndNil(ctx context.Context, log zerolog.Logger, c, d bool) {
+	p := log.Info()
+	if c {
+		p = log.Warn()
+	}
+	q := p
+	if d {
+		q = nil
+	}
+	q.Ctx(ctx)                                 // nil when d is true
+	p.Msg("ctx on a Phi of the event and nil") // want `zerolog call chain missing .Ctx\(ctx\)`
+}
+
+func badEventCtxOnPhiOfSameEventAndPreviousIteration(ctx context.Context, log zerolog.Logger, c, d bool, n int) {
+	p := log.Info()
+	for range n {
+		prev := p
+		p = log.Info()
+		if c {
+			p = log.Warn()
+		}
+		q := p
+		if d {
+			q = prev
+		}
+		q.Ctx(ctx)                                                             // on the event of the iteration before when d is true
+		p.Msg("ctx on a Phi of the event and the one of the iteration before") // want `zerolog call chain missing .Ctx\(ctx\)`
+	}
+}
+
+func badEventCtxOnPhiOfSameEventReassigned(ctx context.Context, log zerolog.Logger, c, d, f bool) {
+	p := log.Info()
+	if c {
+		p = log.Warn()
+	}
+	q := p
+	if d {
+		q = p.Str("k", "v")
+	}
+	if f {
+		q = log.Debug()
+	}
+	q.Ctx(ctx)                                             // on Debug when f is true
+	p.Msg("ctx on a Phi of the event, then another event") // want `zerolog call chain missing .Ctx\(ctx\)`
+}
+
+func badEventCtxOnChainBeforeJoinWithAnother(ctx context.Context, log zerolog.Logger, c, d bool) {
+	e := log.Info()
+	if c {
+		e = log.Warn()
+	}
+	t := e.Str("k", "v")
+	if d {
+		e = log.Debug()
+	}
+	t.Ctx(ctx)                                                 // not on Debug
+	e.Msg("ctx on a chain of the event, another event logged") // want `zerolog call chain missing .Ctx\(ctx\)`
+}
+
+// When the deferred Phi is not its own root, a Ctx call on its root counts
+// only where the Phi's block dominates the call. In a loop, the call can be on
+// the root of a later iteration.
+
+func badDeferredCtxOnChainOfRootOfLaterIteration(ctx context.Context, log zerolog.Logger, d bool, n int) {
+	a, b := log.Info(), log.Warn()
+	for i := 0; ; i++ {
+		e := a
+		if i%2 == 1 {
+			e = b
+		}
+		if i == n {
+			e.Str("k", "v").Ctx(ctx) // on the event of this iteration
+			return
+		}
+		f := e
+		if d {
+			f = e.Int("n", 1)
+		}
+		if i == 0 {
+			defer f.Msg("ctx on the event of a later iteration") // want `zerolog call chain missing .Ctx\(ctx\)`
+		}
+	}
+}
+
+// LIMITATION: out of a branch, the deferred Phi's block no longer dominates
+// the call, so the call does not count, even though the Phi is its root on
+// every run that defers it.
+
+func limitationDeferredCtxOnChainBeforeJoinInBranch(ctx context.Context, log zerolog.Logger, c, d, f bool) {
+	e := log.Info()
+	if c {
+		e = log.Warn()
+	}
+	t := e.Str("k", "v")
+	if f {
+		if d {
+			e = e.Int("n", 1)
+		}
+		defer e.Msg("ctx on a chain of the deferred event, out of a branch") // want `zerolog call chain missing .Ctx\(ctx\)`
+	}
+	t.Ctx(ctx)
+}
+
 // ===== Ctx IN PLACE ON WHAT Discard RETURNS =====
 
 // Event.Discard returns nil, as the nil constant is, so a Ctx call on a Phi

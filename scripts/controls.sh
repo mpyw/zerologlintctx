@@ -466,8 +466,15 @@ control "a Ctx call in place on the Phi the path carries does not count" interna
 # The generated programs seldom call Ctx on a chain of a Phi, so the fixtures
 # catch this one, not TestCtxInPlaceAgreesWithLean.
 control "a Ctx call in place on a chain of the Phi the path carries does not count" internal/chain/event.go \
-    's/eventOrigin\(cc\.recv\.next\[0\], q\.ix\.closures\) == phi/cc.recv.next[0] == phi/' \
+    's/on := eventOrigin\(cc\.recv\.next\[0\], q\.ix\.closures\)/on := cc.recv.next[0]/' \
     go test -count=1 -run 'TestZerolog/inplace' .
+# #448: a Ctx call on another Phi with the same root as the Phi the path
+# carries runs on the same event. This is the rule before #448. The Lean
+# model's own counts with that rule does not build: inPlace_samePhi_silent
+# decides its program is silent.
+control "a Ctx call in place on another Phi of the same event does not count" internal/chain/event.go \
+    's/return root == q\.ix\.rootOf\(onPhi\) &&/return false \&\&/' \
+    "${inplace[@]}"
 control "a fresh Ctx call in place counts only on the event alone" internal/chain/event.go \
     's/\(len\(cc\.sources\.list\) == 1 \|\| carried != nil && !q\.byMemory\(cc\)\)/len(cc.sources.list) == 1/' \
     "${inplace[@]}"

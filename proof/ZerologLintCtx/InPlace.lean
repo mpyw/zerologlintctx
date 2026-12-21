@@ -103,6 +103,40 @@ def Prog.phiOf (p : Prog) (v : Nat) : Option Nat :=
   | some (.phi _) => some o
   | _ => none
 
+/-- The Phi of events that every edge of the Phi `φ` is, back through the
+methods that return their receiver, when it is one Phi for every edge
+(`eventIndex.rootOf`, #448). Each run then gives `φ` the event that Phi is
+where `φ` takes the edge. A nil edge, or an edge of another event, gives none:
+
+```go
+q := e                  // e is a Phi of two events
+if cond {
+    q = e.Str("k", "v")
+}                       // q = Phi(e, e.Str(...)): rootPhi q = e
+```
+-/
+def Prog.rootPhi (p : Prog) (φ : Nat) : Option Nat :=
+  match p.ops[φ]? with
+  | some (.phi (e :: es)) =>
+    match p.phiOf e with
+    | some r => if es.all fun x => p.phiOf x == some r then some r else none
+    | none => none
+  | _ => none
+
+/-- `f` steps of `rootPhi` back from the Phi `φ`, while there is one. -/
+def Prog.rootOfF (p : Prog) : Nat → Nat → Nat
+  | 0, φ => φ
+  | f + 1, φ =>
+    match p.rootPhi φ with
+    | some r => p.rootOfF f r
+    | none => φ
+
+/-- The root of the Phi `φ` (`eventIndex.rootOf`): `rootPhi` back from `φ`
+while there is one. Each step goes to a Phi made before, so as many steps as
+the program has values find it. Two Phis with one root are the same event on
+every run. -/
+def Prog.rootOf (p : Prog) (φ : Nat) : Nat := p.rootOfF p.ops.length φ
+
 /-- The closure of `v` under `next`, as `Prog.closedUnder` checks it. -/
 def Prog.reach (p : Prog) (next : Nat → List Nat) (v : Nat) : List Nat :=
   closeIter next (p.ops.length + 1) [v]
@@ -185,16 +219,22 @@ inductive CtxOn where
 the block `b`: a call on `rv` counts for `a` when `rv` can be `a`, and on
 every run that gets to it is `a`: it is `a` alone and not nil there, or it is
 the Phi that `c` is, or a value of its chain, back through methods that
-return their receiver (`onCarriedPhi`). A call on a value that can be
-another event, or nil, may write nothing to `a` (#416). A nil check on `rv`
-rules nil out where it dominates the call (`Prog.nonNilAt`, #447). With no
-memory, the analyzer's other case, a call or a receiver read from memory
-(`byMemory`), does not occur. With no origin in a loop, the run a call holds
-(`onRunOf`) is the only one. -/
+return their receiver (`onCarriedPhi`), or a Phi with the same root as that
+one (`Prog.rootOf`, #448). A call on a value that can be another event, or
+nil, may write nothing to `a` (#416). A nil check on `rv` rules nil out where
+it dominates the call (`Prog.nonNilAt`, #447). With no memory, the analyzer's
+other case, a call or a receiver read from memory (`byMemory`), does not
+occur. With no origin in a loop, the run a call holds (`onRunOf`) is the only
+one. The model leaves out the analyzer's check that the block of the Phi
+that `c` is dominates the call, when that Phi is not its own root: the walk
+back from a point only carries a Phi where it dominates, and the model has no
+walk from a `defer`. -/
 def Prog.counts (p : Prog) (rv a c b : Nat) : Bool :=
   let s := p.sources rv
   a ∈ s && ((s == [a] && (!p.mayNil rv || p.nonNilAt rv b)) ||
-    ((p.phiOf c).isSome && p.phiOf c == p.phiOf rv))
+    match p.phiOf c, p.phiOf rv with
+    | some φ, some ψ => p.rootOf φ == p.rootOf ψ
+    | _, _ => false)
 
 /-- `ctxCallOn` (`event.go`), for a walk that carries `c` at `x`: a `Ctx` call
 given a fresh context replaces the context of `a` when it can run on `a`

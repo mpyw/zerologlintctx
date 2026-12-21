@@ -531,6 +531,30 @@ every run that gets to it (`eventQuery.counts`, #416):
   methods that return the event (`eventQuery.onCarriedPhi`). Whichever event
   the Phi is, the call runs on it. `Event.Discard` returns nil, so a chain
   through it is not one.
+- Or its receiver is another Phi with the same root as that Phi (#448). The
+  root of a Phi is the Phi of events that every edge of it is, back through
+  the methods that return the event, or else the Phi itself
+  (`eventIndex.rootOf`). On every run, a Phi is the event of its root:
+
+  ```go
+  p := logger.Info()
+  if c {
+      p = logger.Warn()
+  }
+  q := p
+  if d {
+      q = p.Str("k", "v") // q = Phi(p, p.Str(...)), whose root is p
+  }
+  q.Ctx(ctx)
+  p.Msg("x")              // OK
+  ```
+
+  When the carried Phi is not its own root, its block must dominate the
+  call. The receiver holds the root as it is at the call, and the Phi holds it
+  as it was where the Phi last ran. A walk back from a terminator carries a
+  Phi only where it dominates, but the walk from a `defer` goes on out of a
+  branch, or around a loop where the root runs again. A Phi with a nil edge,
+  or an edge of another event, is its own root.
 
 A call on a value that can be another event, or nil, may write nothing to the
 source:
@@ -1710,6 +1734,7 @@ negative is a missed report.
 | A pointer put in a field, with a call after it (#390) | A store through a pointer read back from a field may not be followed. That is so when a call, a `go` or `defer` statement, or a store through another pointer may run first. It counts from where the pointer is put in the field to where the field is read. For a second load of the pointer from memory, such as `m.f` read again, it also counts from the first load to the second. That includes the calls that make the value stored | `memory` |
 | A loop with a counter of one run (#391) | `for i := 0; i < 1; i++` always runs once, but its check is on a Phi of the counter, which is not folded. An in-place `e.Ctx(ctx)` in it is taken to be skipped. `for range 1` is folded (see [Branches on Constants](#branches-on-constants)) | `inplace` |
 | A fresh `Ctx` call on an event made again (#446) | An edge of a Phi with context of its own carries the event when a fresh `Ctx` call that can run on it can run before the terminator. In a loop, that includes one on the event of an earlier iteration, which a `continue` takes back to where the event is made again. The path then needs a `Ctx` call before the event is made | `inplace` |
+| A deferred Phi out of a branch (#448) | A `Ctx` call on the root of a Phi counts for the Phi only where the Phi's block dominates the call. When the Phi is deferred in a branch, a call on its root after the branch does not count, though the Phi is its root on every run that defers it | `inplace` |
 | A nil check through a chain | A `Ctx` call in place on a value that may be nil counts under a nil check on the receiver itself (#447). A check of a value the receiver is a chain call on, such as `if e != nil { e.Str("k", "v").Ctx(ctx) }`, does not narrow it, and neither does a check of a value read again from memory | `inplace` |
 | Related branch conditions (#430) | The walks do not know the branch conditions, so they take paths that no run takes. Such a path is through two branches whose conditions exclude each other, such as `if !c` and `if c`, or `i == 0` and `i == 1` in one iteration. A fresh `Ctx` call on it is taken to run before the terminator, or after the `defer` | `freshctx`, `deferred` |
 

@@ -188,12 +188,12 @@ theorem Prog.visit_stop {w : WalkFor} {c x : Nat} (h : p.visit w c x = .stop) :
   · cases h
 
 /-- A `Ctx` call where the walk stops runs on the origin on every run: on it
-alone, never nil or not nil by a nil check there, or on the Phi that the path
-carries, or a value of its chain. -/
+alone, never nil or not nil by a nil check there, or on a Phi with the same
+root as the Phi that the path carries, or a value of its chain. -/
 theorem Prog.ctxCallOn_set {w : WalkFor} {x c : Nat} (h : p.ctxCallOn w x c = .set) :
     ∃ rv, p.ctxCallOf x = some (rv, false) ∧
       ((p.sources rv = [w.a] ∧ (p.mayNil rv = false ∨ p.nonNilAt rv (p.defBlk x) = true)) ∨
-        ∃ φ, p.phiOf c = some φ ∧ p.phiOf rv = some φ) := by
+        ∃ φ ψ, p.phiOf c = some φ ∧ p.phiOf rv = some ψ ∧ p.rootOf φ = p.rootOf ψ) := by
   unfold Prog.ctxCallOn at h
   split at h
   · split at h <;> cases h
@@ -203,10 +203,17 @@ theorem Prog.ctxCallOn_set {w : WalkFor} {x c : Nat} (h : p.ctxCallOn w x c = .s
       refine ⟨rv, hcc, ?_⟩
       unfold Prog.counts at hcnt
       simp only [Bool.and_eq_true, Bool.or_eq_true, beq_iff_eq, Bool.not_eq_true'] at hcnt
-      rcases hcnt.2 with ⟨h1, h2⟩ | ⟨hs, he⟩
+      rcases hcnt.2 with ⟨h1, h2⟩ | he
       · exact Or.inl ⟨h1, by simpa [Bool.or_eq_true, Bool.not_eq_true'] using h2⟩
-      · obtain ⟨φ, hφ⟩ := Option.isSome_iff_exists.1 hs
-        exact Or.inr ⟨φ, hφ, he.symm.trans hφ⟩
+      · right
+        cases hφ : p.phiOf c with
+        | none => simp [hφ] at he
+        | some φ =>
+          cases hψ : p.phiOf rv with
+          | none => simp [hφ, hψ] at he
+          | some ψ =>
+            simp only [hφ, hψ, beq_iff_eq] at he
+            exact ⟨φ, ψ, rfl, rfl, he⟩
     · cases h
   · cases h
 
@@ -323,15 +330,20 @@ theorem Prog.FwdInv.exec (hwf : p.wfPlace = true) {w : WalkFor} {tb ti : Nat} {S
             have := hI.orgSome rv o hya
             rw [hsrc, List.mem_singleton] at this
             rw [this]
-        · obtain ⟨φ, hcφ, hrφ⟩ := hphi
+        · -- The two Phis have one root, so they are the same event (#448).
+          obtain ⟨φ, ψ, hcφ, hrψ, hroot⟩ := hphi
           have hφa : g.org φ = some w.a := by simpa [Prog.den, hcφ] using hden'
+          obtain ⟨_, eφ, hopφ⟩ := p.phiOf_eq hcφ
+          have h1 := hI.org_rootOf (hI.orgDef φ _ hφa) (p.phiOf_phi hopφ)
+          have h2 := hI.org_rootOf hdr hrψ
+          have hψa : g.org ψ = some w.a := by rw [h2, ← hroot, ← h1, hφa]
           cases hya : g.org rv with
-          | none => rw [hI.phiNone rv φ hdr hya hrφ] at hφa; cases hφa
+          | none => rw [hI.phiNone rv ψ hdr hya hrψ] at hψa; cases hψa
           | some o =>
             have := hI.agree rv o hya
-            simp only [Prog.den, hrφ] at this
-            rw [this] at hφa
-            exact hφa
+            simp only [Prog.den, hrψ] at this
+            rw [this] at hψa
+            exact hψa
       left
       have hg : (p.ghostCall x log' g).heap w.a = (e.results false (g.heap w.a)).getD (g.heap w.a) := by
         simp [Prog.ghostCall, hop, he, hk, hya, hs, upd]
