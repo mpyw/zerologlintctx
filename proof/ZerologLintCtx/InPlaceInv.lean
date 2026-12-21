@@ -78,10 +78,11 @@ theorem Prog.step_instr (hwf : p.wfPlace = true) {s t : St} {blk : Block} {x : N
       simp only [hop, Option.any_some, Op.isMem, Bool.false_eq_true, ↓reduceIte, List.mem_map] at ht <;>
       obtain ⟨log', h1, h2⟩ := ht <;> exact ⟨log', h1, h2.symm⟩
 
-/-- A step from the end of a block enters a block after it, with its Phis. -/
+/-- A step from the end of a block enters a block after it that the run may
+enter, with its Phis. -/
 theorem Prog.step_end (hwf : p.wfPlace = true) {s t : St} {blk : Block} (hb : p.blocks[s.blk]? = some blk)
     (hx : blk.instrs[s.idx]? = none) (hret : s.ret = none) (ht : t ∈ p.step s) :
-    ∃ b' bt, b' ∈ blk.succs ∧ p.blocks[b']? = some bt ∧
+    ∃ b' bt, b' ∈ blk.succs ∧ p.blocks[b']? = some bt ∧ bt.admits s.log = true ∧
       t = { s with blk := b', idx := 0, prev := s.blk, log := s.log ++ p.phiEntries bt s.blk s.log } := by
   rw [Prog.step, Prog.escRuns_place hwf, List.append_nil] at ht
   simp only [Prog.stepIn, hb, hx] at ht
@@ -97,8 +98,12 @@ theorem Prog.step_end (hwf : p.wfPlace = true) {s t : St} {blk : Block} (hb : p.
     cases hbt : p.blocks[b']? with
     | none => simp [hbt] at ht'
     | some bt =>
-      simp only [hbt, Option.some.injEq] at ht'
-      exact ⟨b', bt, hb', hbt, by rw [← ht', hret]⟩
+      simp only [hbt] at ht'
+      split at ht'
+      · rename_i hadm
+        simp only [Option.some.injEq] at ht'
+        exact ⟨b', bt, hb', hbt, hadm, by rw [← ht', hret]⟩
+      · cases ht'
 
 theorem Prog.gstep_instr {s t : St} {g : Ghost} {blk : Block} {x : Nat}
     (hb : p.blocks[s.blk]? = some blk) (hx : blk.instrs[s.idx]? = some x) :
@@ -211,6 +216,11 @@ structure Prog.GInv (p : Prog) (s : St) (g : Ghost) : Prop where
   mono : ∀ v a u, g.clean a = true → g.org v = some a → lookup s.log v = some u → u.ok Sources.all →
     (g.heap a).ok Sources.all
   clean : ∀ a, g.clean a = false → p.FreshRan a s.blk s.idx
+  /-- A value that is no event is the nil event. -/
+  orgNil : ∀ v, Defined s.log v → g.org v = none → lookup s.log v = some .nil
+  /-- A value that a nil check rules nil out for in the block is not nil
+  (`Prog.nonNilAt`). -/
+  guard : ∀ v, p.nonNilAt v s.blk = true → ∃ u, lookup s.log v = some u ∧ u ≠ .nil
 
 /-! ## Facts the invariant is proved from -/
 
@@ -393,6 +403,17 @@ theorem Prog.GInv.init (hwf : p.wfPlace = true) (iv orc : List Nat) : p.GInv (p.
   phiNone := by intro v ψ hv; simp [Defined, Prog.initSt, lookup] at hv
   mono := by intro v a u _ h; simp [Ghost.init] at h
   clean := by intro a h; simp [Ghost.init] at h
+  orgNil := by intro v hv; simp [Defined, Prog.initSt, lookup] at hv
+  guard := by intro v h; simp [Prog.initSt, Prog.nonNilAt_entry] at h
+
+/-- A value appended to the log that was not defined leaves what a nil check
+rules out. -/
+theorem Prog.GInv.guard_snoc {s : St} {g : Ghost} (hI : p.GInv s g) {x : Nat} (hxu : ¬ Defined s.log x)
+    (w : Val) : ∀ v, p.nonNilAt v s.blk = true → ∃ u, lookup (s.log ++ [(x, w)]) v = some u ∧ u ≠ .nil := by
+  intro v h
+  obtain ⟨u, hu, hne⟩ := hI.guard v h
+  have hvx : v ≠ x := by rintro rfl; exact hxu (by simp [Defined, hu])
+  exact ⟨u, by rw [lookup_snoc_ne hvx]; exact hu, hne⟩
 
 /-- The point after an instruction: what was before the instruction, and it. -/
 theorem Prog.before_exec {s : St} {blk : Block} {x : Nat} (hwf : p.wfPlace = true)
@@ -416,7 +437,7 @@ theorem Prog.GInv.exec_org (hwf : p.wfPlace = true) {s : St} {g : Ghost} (hI : p
     (hsome : ∀ a, o = some a → Defined s.log a ∧ a ∈ p.sources x ∧ p.den g x = some a ∧
       (g.clean a = true → w.ok Sources.all → (g.heap a).ok Sources.all))
     (hnone : o = none → p.mayNil x = true)
-    (hphiNone : o = none → ∀ ψ, p.phiOf x = some ψ → g.org ψ = none) :
+    (hphiNone : o = none → ∀ ψ, p.phiOf x = some ψ → g.org ψ = none) (hnil : o = none → w = .nil) :
     p.GInv { s with idx := s.idx + 1, log := s.log ++ [(x, w)] } { g with org := upd g.org x o } := by
   have hxu := hI.undef hwf hb hx
   have hnp := p.instr_not_phi hwf hb (List.mem_of_getElem? hx)
@@ -443,7 +464,19 @@ theorem Prog.GInv.exec_org (hwf : p.wfPlace = true) {s : St} {g : Ghost} (hI : p
       agree := ?_
       phiNone := ?_
       mono := ?_
-      clean := fun a h => (hI.clean a h).next }
+      clean := fun a h => (hI.clean a h).next
+      orgNil := ?_
+      guard := hI.guard_snoc hxu w }
+  rotate_right
+  · intro v hv h
+    by_cases hvx : v = x
+    · simp only [upd, hvx, ↓reduceIte] at h
+      rw [hvx, lookup_snoc, if_pos rfl, hnil h]
+    · simp only [upd, hvx, ↓reduceIte] at h
+      rw [lookup_snoc_ne hvx]
+      rcases (hdef v).1 hv with h' | h'
+      · exact absurd h' hvx
+      · exact hI.orgNil v h' h
   · intro v hv
     rcases (hdef v).1 hv with h | h
     · exact p.before_exec hwf hb hx _ (Or.inr h)
@@ -519,7 +552,9 @@ theorem Prog.GInv.ctx_heap {s : St} {g : Ghost} (hI : p.GInv s g) {x y a ei : Na
       agree := hI.agree
       phiNone := hI.phiNone
       mono := ?_
-      clean := ?_ }
+      clean := ?_
+      orgNil := hI.orgNil
+      guard := hI.guard }
   · intro a' ha'
     have : a' ≠ a := by rintro rfl; exact ha' hda
     simp only [upd, this, ↓reduceIte]
@@ -580,7 +615,18 @@ theorem Prog.GInv.exec_new (hwf : p.wfPlace = true) {s : St} {g : Ghost} (hI : p
       agree := ?_
       phiNone := ?_
       mono := ?_
-      clean := ?_ }
+      clean := ?_
+      orgNil := ?_
+      guard := hI.guard_snoc hxu w }
+  rotate_right
+  · intro v hv h
+    by_cases hvx : v = x
+    · simp [upd, hvx] at h
+    · simp only [upd, hvx, ↓reduceIte] at h
+      rw [lookup_snoc_ne hvx]
+      rcases (hdef v).1 hv with h' | h'
+      · exact absurd h' hvx
+      · exact hI.orgNil v h' h
   · intro v hv
     rcases (hdef v).1 hv with h | h
     · exact p.before_exec hwf hb hx _ (Or.inr h)
@@ -668,7 +714,9 @@ theorem Prog.GInv.exec_same (hwf : p.wfPlace = true) {s : St} {g : Ghost} (hI : 
       agree := hI.agree
       phiNone := hI.phiNone
       mono := hI.mono
-      clean := fun a h => (hI.clean a h).next }
+      clean := fun a h => (hI.clean a h).next
+      orgNil := hI.orgNil
+      guard := hI.guard }
 
 end ginv
 
@@ -739,7 +787,7 @@ theorem Prog.GInv.exec_step (hwf : p.wfPlace = true) {s : St} {g : Ghost} (hI : 
       exact hI.exec_org hwf hb hx (o := none) (by simp) (fun _ => p.mayNil_self (Or.inl (by simp [Prog.isNil, hop])))
         (fun _ ψ hψ => by
           rw [p.phiOf_none_of (by simp [Prog.sameRecv, hop]) (by simp [hop])] at hψ
-          cases hψ)
+          cases hψ) (fun _ => rfl)
     · obtain ⟨e, r, he, hr, hw, hor⟩ := p.exec_call hop hlog
       have hnew : (recv = none ∨ e.keepsEvent = false) →
           p.GInv { s with idx := s.idx + 1, log := log' } (p.ghostCall x log' g) := by
@@ -762,7 +810,7 @@ theorem Prog.GInv.exec_step (hwf : p.wfPlace = true) {s : St} {g : Ghost} (hI : 
             (fun _ => p.mayNil_self (Or.inr (by simp [Prog.givesNil, hop, he, hn])))
             (fun _ ψ hψ => by
               rw [p.phiOf_none_of (p.sameRecv_none_of hop he hk) (by simp [hop])] at hψ
-              cases hψ)
+              cases hψ) (fun _ => rfl)
         · simp only [hn, ↓reduceIte]
           have hsr := p.sameRecv_none_of hop he hk
           by_cases hd : (lookup log' x).isSome
@@ -799,6 +847,14 @@ theorem Prog.GInv.exec_step (hwf : p.wfPlace = true) {s : St} {g : Ghost} (hI : 
             exact hI.exec_org hwf hb hx (o := none) (by simp)
               (fun _ => p.mayNil_step hwf hxn (p.sameRecv_nilNext hsr) (hI.orgNone y hdy hya))
               (fun _ ψ hψ => hI.phiNone y ψ hdy hya (by rwa [← p.phiOf_same hwf hsr]))
+              (fun _ => by
+                -- The receiver is the nil event, and so is what it returns.
+                have hrn : r = .nil := by
+                  have := hI.orgNil y hdy hya
+                  rw [hry] at this
+                  exact Option.some.inj this
+                subst hrn
+                rcases heff with h | h <;> simp [Entry.results, h] at hw' <;> exact hw'.symm)
           | some a =>
             have hsa : a ∈ p.sources x := p.sources_step hwf hxn (p.sameRecv_evNext hsr) (hI.orgSome y a hya)
             have hda := hI.orgOrigin y a hya
@@ -810,7 +866,7 @@ theorem Prog.GInv.exec_step (hwf : p.wfPlace = true) {s : St} {g : Ghost} (hI : 
                 simp [Prog.ghostCall, hop, he, hk, hya, hs]
               rw [hg]
               have h1 := hI.ctx_heap hb hx hop he ⟨hrecv, hs⟩ hya
-              refine h1.exec_org hwf hb hx (o := some a) ?_ (by simp) (by simp)
+              refine h1.exec_org hwf hb hx (o := some a) ?_ (by simp) (by simp) (by simp)
               intro a' ha'
               cases ha'
               refine ⟨hda, hsa, ?_, ?_⟩
@@ -831,7 +887,7 @@ theorem Prog.GInv.exec_step (hwf : p.wfPlace = true) {s : St} {g : Ghost} (hI : 
               have hg : p.ghostCall x (s.log ++ [(x, w)]) g = { g with org := upd g.org x (some a) } := by
                 simp [Prog.ghostCall, hop, he, hk, hya, hs]
               rw [hg]
-              refine hI.exec_org hwf hb hx (o := some a) ?_ (by simp) (by simp)
+              refine hI.exec_org hwf hb hx (o := some a) ?_ (by simp) (by simp) (by simp)
               intro a' ha'
               cases ha'
               refine ⟨hda, hsa, ?_, ?_⟩
@@ -877,7 +933,7 @@ theorem Prog.phiOf_phi {v : Nat} {edges : List Nat} (h : p.ops[v]? = some (.phi 
 /-- Entering a block keeps `GInv`. -/
 theorem Prog.GInv.enter (hwf : p.wfPlace = true) {s : St} {g : Ghost} (hI : p.GInv s g)
     {blk bt : Block} {b' : Nat} (hb : p.blocks[s.blk]? = some blk) (hb' : b' ∈ blk.succs)
-    (hbt : p.blocks[b']? = some bt) :
+    (hbt : p.blocks[b']? = some bt) (hadm : bt.admits s.log = true) :
     p.GInv { s with blk := b', idx := 0, prev := s.blk, log := s.log ++ p.phiEntries bt s.blk s.log }
       (p.ghostEnter bt s.blk s.log g) := by
   have hlt : s.blk < b' := (p.wfPlace_block hwf hb).1 b' hb'
@@ -945,7 +1001,48 @@ theorem Prog.GInv.enter (hwf : p.wfPlace = true) {s : St} {g : Ghost} (hI : p.GI
       agree := ?_
       phiNone := ?_
       mono := ?_
-      clean := fun a h => (hI.clean a h).enter (p.mem_succsOf hb hb') }
+      clean := fun a h => (hI.clean a h).enter (p.mem_succsOf hb hb')
+      orgNil := ?_
+      guard := ?_ }
+  rotate_right 2
+  · intro v hv h
+    by_cases hvp : v ∈ bt.phis
+    · unfold Defined at hv
+      rw [hlk, ite_eq_left hvp] at hv ⊢
+      cases hc : p.phiEdge bt s.blk v with
+      | none => simp [hc] at hv
+      | some c =>
+        rw [hc] at hv
+        have hd : (lookup s.log c).isSome = true := by simpa using hv
+        rw [hgo, ite_eq_left hvp, hc] at h
+        simp only [Option.bind_some, hd, ↓reduceIte] at h
+        exact hI.orgNil c hd h
+    · unfold Defined at hv
+      rw [hlk, ite_eq_right hvp] at hv ⊢
+      rw [hgo, ite_eq_right hvp] at h
+      exact hI.orgNil v hv h
+  · intro v h
+    -- The value checked is defined before the block, so it is none of its Phis.
+    have hkeep : ∀ u, lookup s.log v = some u → lookup (s.log ++ p.phiEntries bt s.blk s.log) v = some u := by
+      intro u hu
+      have hvp : v ∉ bt.phis := by
+        intro hm
+        have := p.before_le (hI.before v (by simp [Defined, hu]))
+        have := hdbφ v hm
+        omega
+      rw [hlk, ite_eq_right hvp]
+      exact hu
+    rcases p.nonNilAt_enter hwf (p.mem_succsOf hb hb') h with h' | ⟨bt', hbt', hnn⟩
+    · obtain ⟨u, hu, hne⟩ := hI.guard v h'
+      exact ⟨u, hkeep u hu, hne⟩
+    · rw [hbt] at hbt'
+      cases hbt'
+      simp only [Block.admits, hnn] at hadm
+      cases hu : lookup s.log v with
+      | none => simp [hu] at hadm
+      | some u =>
+        simp only [hu, Option.any_some, bne_iff_ne, ne_eq] at hadm
+        exact ⟨u, hkeep u hu, hadm⟩
   · intro v hv
     unfold Defined at hv
     rw [hlk] at hv
@@ -1054,9 +1151,9 @@ theorem Prog.GInv.step (hwf : p.wfPlace = true) {s t : St} {g : Ghost} (hI : p.G
     rw [p.gstep_instr hb hx]
     exact hI.exec_step hwf hb hx hlog
   | none =>
-    obtain ⟨b', bt, hb', hbt, rfl⟩ := p.step_end hwf hb hx hI.ret ht
+    obtain ⟨b', bt, hb', hbt, hadm, rfl⟩ := p.step_end hwf hb hx hI.ret ht
     rw [p.gstep_end hb hx hbt]
-    exact hI.enter hwf hb hb' hbt
+    exact hI.enter hwf hb hb' hbt hadm
 
 theorem GReach.ginv {p : Prog} (hwf : p.wfPlace = true) {s : St} {g : Ghost} (h : GReach p s g) : p.GInv s g := by
   induction h with

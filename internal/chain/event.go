@@ -117,9 +117,13 @@ type eventCtxCall struct {
 	fresh bool
 	// recv is the step back from the receiver.
 	recv eventStep
-	// mayNil reports that the receiver can be nil on some run (see
-	// eventIndex.mayNil), when the call writes no event.
+	// mayNil reports that the receiver can be nil on some run that gets to
+	// the call (see eventIndex.mayNil and ssaflow.NonNilAt), when the call
+	// writes no event.
 	mayNil bool
+	// nilChecked reports that the receiver can be nil, but not where the
+	// call runs, by a nil check on it (see eventQuery.onRunOf).
+	nilChecked bool
 	// memory reports that the receiver is read from memory on the way back
 	// to its events.
 	memory bool
@@ -478,11 +482,35 @@ func (q *eventQuery) ctxCallOn(instr ssa.Instruction, src eventSource, carried s
 			if !anyRun && (q.freshOn(cc, src, carried) || q.onCarried(cc, carried)) {
 				return eventCtxFresh
 			}
-		case q.counts(cc, src, carried) && (anyRun || q.runsOf(src).sameRun(q.ix.ctxRunsOf(cc, src))):
+		case q.counts(cc, src, carried) && (anyRun || q.onRunOf(cc, src, carried)):
 			return eventCtxSet
 		}
 	}
 	return eventCtxNone
+}
+
+// onRunOf reports whether cc, a Ctx call that counts for src, can run on the
+// run of src that the receiver holds. A call that counts only since a nil
+// check rules nil out must run on that run on every path: the check does not
+// rule out the event of another run (#447):
+//
+//	var last *zerolog.Event // last = Phi(nil, e) at the top of the loop
+//	for range n {
+//	    e := logger.Info()
+//	    if cond {
+//	        last = e
+//	    }
+//	    if last != nil {
+//	        last.Ctx(ctx)   // e, or e of the iteration before
+//	        e.Msg("x")      // reported
+//	    }
+//	}
+func (q *eventQuery) onRunOf(cc *eventCtxCall, src eventSource, carried ssa.Value) bool {
+	runs, ctxRuns := q.runsOf(src), q.ix.ctxRunsOf(cc, src)
+	if cc.nilChecked && !q.onCarriedPhi(cc, carried) {
+		return runs.alwaysSameRun(ctxRuns)
+	}
+	return runs.sameRun(ctxRuns)
 }
 
 // freshOn reports whether cc, a Ctx call given a fresh context, can run on
@@ -669,12 +697,13 @@ func (q *eventQuery) hasCtxCallOn(src eventSource) bool {
 
 // counts reports whether cc, a Ctx call given the context in scope, runs on
 // src on every run that gets to it, on a path that carries carried in place
-// of the receiver there: its receiver is src alone and is never nil, or it
-// is the Phi carried is, which is the event of the path (see
+// of the receiver there: its receiver is src alone and is not nil there, or
+// it is the Phi carried is, which is the event of the path (see
 // eventQuery.onCarriedPhi).
 // A call on a value that can be src, or another event, or nil, may write
-// nothing to src (#416). A call or a receiver read from memory counts when
-// it runs on no event the receiver cannot be (see eventQuery.byMemory):
+// nothing to src (#416). A nil check on the receiver itself rules nil out
+// (#447). A call or a receiver read from memory counts when it runs on no
+// event the receiver cannot be (see eventQuery.byMemory):
 //
 //	var e *zerolog.Event
 //	if cond {
@@ -682,6 +711,10 @@ func (q *eventQuery) hasCtxCallOn(src eventSource) bool {
 //	}
 //	e.Ctx(ctx)              // nil when cond is false
 //	o.Msg("x")              // reported
+//	if e != nil {
+//	    e.Ctx(ctx)          // o here
+//	    o.Msg("x")          // OK
+//	}
 func (q *eventQuery) counts(cc *eventCtxCall, src eventSource, carried ssa.Value) bool {
 	q.ix.work++
 	if !cc.sources.has(src) {
@@ -1471,9 +1504,11 @@ func (ix *eventIndex) ctxCallOf(call *ssa.Call) (*eventCtxCall, bool) {
 	recv := ix.calleeStep(c, call)
 	reads := make(map[ssaflow.PlaceKey]bool)
 	sources := ix.expand(recv, make(map[ssa.Value]bool), reads)
+	mayNil := ix.mayNil(recv)
+	nilChecked := mayNil && c.Embedded == nil && ssaflow.NonNilAt(c.Recv, call)
 	return &eventCtxCall{
 		call: call, sources: sources, fresh: fresh, recv: recv,
-		mayNil: ix.mayNil(recv), memory: len(reads) != 0,
+		mayNil: mayNil && !nilChecked, nilChecked: nilChecked, memory: len(reads) != 0,
 	}, true
 }
 

@@ -149,10 +149,15 @@ def opOf (j : Json) : Except String Op := do
   | "deferFn" => return .deferFn (← j.getObjValAs? Nat "target")
   | other => throw s!"unknown op {other}"
 
+/-- A block. `nonNil`, when there, is the value whose nil check the block is
+the arm of where it is not nil (`Block.nonNil`). -/
 def blockOf (j : Json) : Except String Block := do
+  let nonNil ← match j.getObjValAs? Nat "nonNil" with
+    | .ok v => pure (some v)
+    | .error _ => pure none
   return { preds := ← j.getObjValAs? (List Nat) "preds", phis := ← j.getObjValAs? (List Nat) "phis",
            instrs := ← j.getObjValAs? (List Nat) "instrs", succs := ← j.getObjValAs? (List Nat) "succs",
-           clo := ← j.getObjValAs? Bool "clo" }
+           clo := ← j.getObjValAs? Bool "clo", nonNil }
 
 /-- A program: its `ops` by id, its `blocks`, the closures that escape
 (`escapes`, by the block their body starts at), and `terms`, the ids of the
@@ -189,18 +194,23 @@ def ZerologLintCtx.Prog.inPlaceMet (p : Prog) (t : Nat) : List String :=
           match p.blocks[b]? with
           | none => []
           | some blk =>
-            let ends := (List.range k).filterMap fun m =>
+            let ends := (List.range k).flatMap fun m =>
               match blk.instrs[m]? with
-              | none => none
+              | none => []
               | some x =>
                 if (List.range k).all fun m' => decide (m' ≤ m) || (blk.instrs[m']?).all fun y => p.visit w c y == .on then
                   match p.ctxCallOn w x c with
-                  | .set => some "set"
+                  | .set =>
+                    -- the call counts only since a nil check rules nil out (#447)
+                    let rv := (p.ctxCallOf x).map (·.1) |>.getD x
+                    if p.mayNil rv && !((p.phiOf c).isSome && p.phiOf c == p.phiOf rv) then
+                      ["set", "set by a nil check"]
+                    else ["set"]
                   | .fresh =>
-                    if a ∈ p.sources ((p.ctxCallOf x).map (·.1) |>.getD x) then some "fresh"
-                    else some "fresh on the carried Phi"
-                  | .none => if x = a then some (if inChain then "origin in a chain with context" else "origin") else none
-                else none
+                    if a ∈ p.sources ((p.ctxCallOf x).map (·.1) |>.getD x) then ["fresh"]
+                    else ["fresh on the carried Phi"]
+                  | .none => if x = a then [if inChain then "origin in a chain with context" else "origin"] else []
+                else []
             let edges := if p.scanDown w c blk.instrs k != .on then [] else
               if blk.preds.isEmpty then ["entry"] else
               (List.range blk.preds.length).flatMap fun j =>

@@ -122,6 +122,28 @@ nil, is one of the values it is back through methods and Phis. -/
 def Prog.mayNil (p : Prog) (v : Nat) : Bool :=
   (p.reach p.nilNext v).any fun w => p.isNil w || p.givesNil w
 
+/-- The block that `x` is a Phi or an instruction of. -/
+def Prog.defBlk (p : Prog) (x : Nat) : Nat :=
+  ((List.range p.blocks.length).find? fun b =>
+    (p.blocks[b]?).any fun blk => blk.phis.contains x || blk.instrs.contains x).getD 0
+
+/-- The blocks that a path from the entry gets to without entering `d`. -/
+def Prog.reachAvoiding (p : Prog) (d : Nat) : List Nat :=
+  closeIter (fun c => (p.succsOf c).filter (· != d)) (p.blocks.length + 1) [0]
+
+/-- Every path from the entry to `b` enters `d`, which is not the entry:
+`d` dominates `b`. -/
+def Prog.dominates (p : Prog) (d b : Nat) : Bool := d != 0 && !(p.reachAvoiding d).contains b
+
+/-- `v` is not nil in the block `b` by a nil check (`ssaflow.NonNilAt`): a
+block that dominates `b` is the arm of a nil check where `v` is not nil
+(`Block.nonNil`). The check is on `v` itself: a method that returns its
+receiver gives nil on a nil receiver too, but the analyzer does not read a
+check through it. -/
+def Prog.nonNilAt (p : Prog) (v b : Nat) : Bool :=
+  (List.range p.blocks.length).any fun d =>
+    (p.blocks[d]?).any (·.nonNil == some v) && p.dominates d b
+
 /-! ## The calls of `Event.Ctx` -/
 
 /-- The receiver of `x`, and whether its context is fresh, when `x` is a call
@@ -159,16 +181,20 @@ inductive CtxOn where
   | fresh
   deriving DecidableEq, Repr
 
-/-- `counts` (`event.go`), for a walk that carries `c`: a `Ctx` call on `rv`
-counts for `a` when `rv` can be `a`, and on every run that gets to it is `a`:
-it is `a` alone and never nil, or it is the Phi that `c` is, or a value of its
-chain, back through methods that return their receiver (`onCarriedPhi`). A
-call on a value that can be another event, or nil, may write nothing to `a`
-(#416). With no memory, the analyzer's other case, a call or a receiver read
-from memory (`byMemory`), does not occur. -/
-def Prog.counts (p : Prog) (rv a c : Nat) : Bool :=
+/-- `counts` (`event.go`), for a walk that carries `c`, of a `Ctx` call in
+the block `b`: a call on `rv` counts for `a` when `rv` can be `a`, and on
+every run that gets to it is `a`: it is `a` alone and not nil there, or it is
+the Phi that `c` is, or a value of its chain, back through methods that
+return their receiver (`onCarriedPhi`). A call on a value that can be
+another event, or nil, may write nothing to `a` (#416). A nil check on `rv`
+rules nil out where it dominates the call (`Prog.nonNilAt`, #447). With no
+memory, the analyzer's other case, a call or a receiver read from memory
+(`byMemory`), does not occur. With no origin in a loop, the run a call holds
+(`onRunOf`) is the only one. -/
+def Prog.counts (p : Prog) (rv a c b : Nat) : Bool :=
   let s := p.sources rv
-  a ∈ s && ((s == [a] && !p.mayNil rv) || ((p.phiOf c).isSome && p.phiOf c == p.phiOf rv))
+  a ∈ s && ((s == [a] && (!p.mayNil rv || p.nonNilAt rv b)) ||
+    ((p.phiOf c).isSome && p.phiOf c == p.phiOf rv))
 
 /-- `ctxCallOn` (`event.go`), for a walk that carries `c` at `x`: a `Ctx` call
 given a fresh context replaces the context of `a` when it can run on `a`
@@ -178,7 +204,7 @@ def Prog.ctxCallOn (p : Prog) (w : WalkFor) (x c : Nat) : CtxOn :=
   match p.ctxCallOf x with
   | some (rv, true) =>
     if w.a ∈ p.sources rv || ((p.phiOf c).isSome && p.phiOf c == p.phiOf rv) then .fresh else .none
-  | some (rv, false) => if p.counts rv w.a c then .set else .none
+  | some (rv, false) => if p.counts rv w.a c (p.defBlk x) then .set else .none
   | none => .none
 
 /-! ## The walk back -/

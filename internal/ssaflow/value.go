@@ -12,6 +12,7 @@
 package ssaflow
 
 import (
+	"go/token"
 	"iter"
 	"slices"
 
@@ -131,6 +132,53 @@ func (p Positions) following(a ssa.Instruction) map[*ssa.BasicBlock]bool {
 		queue = append(queue, flow.Succs(block)...)
 	}
 	return following
+}
+
+// NonNilAt reports whether v is not nil on every run that gets to at: every
+// path to the block of at enters a block that only the arm of a branch on
+// v != nil, or the else arm of one on v == nil, leads to. v is defined before
+// the branch, so no path defines it again before at:
+//
+//	if e != nil {
+//	    e.Ctx(ctx)          // e is not nil
+//	}
+//	if e == nil {
+//	    return
+//	}
+//	e.Ctx(ctx)              // e is not nil
+//
+// A block entered from more than one block, or from both arms of a branch,
+// says nothing of v.
+func NonNilAt(v ssa.Value, at ssa.Instruction) bool {
+	for b := at.Block(); b != nil; b = b.Idom() {
+		if len(b.Preds) == 1 && nonNilInto(b.Preds[0], b, v) {
+			return true
+		}
+	}
+	return false
+}
+
+// nonNilInto reports whether pred enters b only when v is not nil: pred ends
+// with a branch on a comparison of v and nil, and b is the arm where they
+// differ.
+//
+//declscope:private // NonNilAt's step, which no other file needs
+func nonNilInto(pred, b *ssa.BasicBlock, v ssa.Value) bool {
+	br, ok := pred.Instrs[len(pred.Instrs)-1].(*ssa.If)
+	if !ok || pred.Succs[0] == pred.Succs[1] {
+		return false
+	}
+	cmp, ok := br.Cond.(*ssa.BinOp)
+	if !ok || (cmp.X != v || !IsNilConst(cmp.Y)) && (cmp.Y != v || !IsNilConst(cmp.X)) {
+		return false
+	}
+	switch cmp.Op {
+	case token.NEQ:
+		return b == pred.Succs[0]
+	case token.EQL:
+		return b == pred.Succs[1]
+	}
+	return false
 }
 
 // IsNilConst checks if a value is a nil constant.

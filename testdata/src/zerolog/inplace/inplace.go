@@ -1003,11 +1003,11 @@ func badEventCtxBackgroundOnPhiWithDeferredEdge(ctx context.Context, log zerolog
 	e.Ctx(context.Background()) // replaces the context of a when c is true
 }
 
-// LIMITATION(#447) (false positive): The walks are path-insensitive, so a nil
-// check does not narrow the receiver. The Ctx call is taken to run on nil,
-// though no run gets to it with nil.
+// A nil check on the receiver rules nil out where every path to the call
+// passes it (#447). A check of another value, or a call that a path gets to
+// past the check, does not.
 
-func limitationEventCtxOnPhiWithNilUnderNilCheck(ctx context.Context, log zerolog.Logger, c bool) {
+func goodEventCtxOnPhiWithNilUnderNilCheck(ctx context.Context, log zerolog.Logger, c bool) {
 	o := log.Info()
 	var e *zerolog.Event
 	if c {
@@ -1015,11 +1015,11 @@ func limitationEventCtxOnPhiWithNilUnderNilCheck(ctx context.Context, log zerolo
 	}
 	if e != nil {
 		e.Ctx(ctx)
-		o.Msg("ctx on a Phi with nil, under a nil check") // want `zerolog call chain missing .Ctx\(ctx\)`
+		o.Msg("ctx on a Phi with nil, under a nil check") // OK - e is o here
 	}
 }
 
-func limitationEventCtxOnPhiWithNilAfterNilReturn(ctx context.Context, log zerolog.Logger, c bool) {
+func goodEventCtxOnPhiWithNilAfterNilReturn(ctx context.Context, log zerolog.Logger, c bool) {
 	o := log.Info()
 	var e *zerolog.Event
 	if c {
@@ -1029,7 +1029,59 @@ func limitationEventCtxOnPhiWithNilAfterNilReturn(ctx context.Context, log zerol
 		return
 	}
 	e.Ctx(ctx)
-	o.Msg("ctx on a Phi with nil, after a return on nil") // want `zerolog call chain missing .Ctx\(ctx\)`
+	o.Msg("ctx on a Phi with nil, after a return on nil") // OK - e is o here
+}
+
+func badEventCtxOnPhiWithNilUnderNilCheckOfAnother(ctx context.Context, log zerolog.Logger, c bool) {
+	o := log.Info()
+	var e *zerolog.Event
+	if c {
+		e = o
+	}
+	if o != nil {
+		e.Ctx(ctx)                                          // nil when c is false
+		o.Msg("ctx on a Phi with nil, under another check") // want `zerolog call chain missing .Ctx\(ctx\)`
+	}
+}
+
+func badEventCtxOnPhiWithNilPastNilCheck(ctx context.Context, log zerolog.Logger, c bool) {
+	o := log.Info()
+	var e *zerolog.Event
+	if c {
+		e = o
+	}
+	if e != nil {
+		e.Str("k", "v")
+	}
+	e.Ctx(ctx)                                     // nil when c is false
+	o.Msg("ctx on a Phi with nil, past the check") // want `zerolog call chain missing .Ctx\(ctx\)`
+}
+
+func badEventCtxOnPhiWithNilUnderNilArm(ctx context.Context, log zerolog.Logger, c bool) {
+	o := log.Info()
+	var e *zerolog.Event
+	if c {
+		e = o
+	}
+	if e == nil {
+		e.Ctx(ctx)                                     // always nil
+		o.Msg("ctx on a Phi with nil, on the nil arm") // want `zerolog call chain missing .Ctx\(ctx\)`
+	}
+}
+
+// LIMITATION (false positive): A nil check rules nil out for the value it
+// checks alone. A Ctx call on a chain of that value is taken to run on nil.
+
+func limitationEventCtxOnChainUnderNilCheck(ctx context.Context, log zerolog.Logger, c bool) {
+	o := log.Info()
+	var e *zerolog.Event
+	if c {
+		e = o
+	}
+	if e != nil {
+		e.Str("k", "v").Ctx(ctx)
+		o.Msg("ctx on a chain of a Phi with nil, under a nil check") // want `zerolog call chain missing .Ctx\(ctx\)`
+	}
 }
 
 // An edge of a Phi with context in its own chain needs no Ctx call, unless a

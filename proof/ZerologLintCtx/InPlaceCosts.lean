@@ -2,7 +2,7 @@ import ZerologLintCtx.InPlaceSound
 import ZerologLintCtx.Guards
 
 /-!
-# The programs that #414, #416, #423 and #446 found
+# The programs that #414, #416, #423, #446 and #447 found
 
 `inPlace_sound` once asked three things of the events the receiver can be,
 and each had a program here on which the analyzer was silent, and a run that
@@ -13,9 +13,9 @@ beside the run that shows the report is right. `TestCtxInPlaceAgreesWithLean`
 holds the analyzer to `Prog.silentAt`, so the analyzer reports each of these
 too.
 
-#446 is the other way: a program on which the analyzer reported a terminator
-that every run logs with context. It stays as a theorem that the analyzer is
-silent, which `inPlace_sound` says is right.
+#446 and #447 are the other way: programs on which the analyzer reported a
+terminator that every run logs with context. Each stays as a theorem that the
+analyzer is silent, which `inPlace_sound` says is right.
 
 The Go form of each is in the issue it names, and in
 `testdata/src/zerolog/inplace`.
@@ -219,6 +219,77 @@ theorem inPlace_freshAfter_silent :
   have hwf : freshAfterProg.wfPlace = true := by decide +kernel
   have hs : freshAfterProg.silentAt 6 = true := by decide +kernel
   exact ⟨hwf, rfl, hs, inPlace_sound _ hwf rfl hs, by decide +kernel⟩
+
+/-! ## #447: a nil check -/
+
+/-- A `Ctx` call on a Phi of the event and nil, under a nil check on it
+(#447):
+
+```go
+var e *zerolog.Event
+if c {
+    e = o
+}
+if e != nil {
+    e.Ctx(ctx)          // e is o here
+    o.Msg("x")          // silent
+}
+```
+
+The block of the call is the arm of the check (`Block.nonNil`), so a run
+enters it only with `e` not nil. `nilCheckProg false` is the same program with
+no check: the block is entered either way. -/
+def nilCheckProg (check : Bool) : Prog where
+  ops := [.nilConst, opNew, opOn .logger "Info" 1, .phi [2, 0], opOn .event "Ctx" 3, opOn .event "Msg" 2]
+  blocks := [blk [] [] [0, 1, 2] [1, 2], blk [0] [] [] [3], blk [0] [] [] [3], blk [1, 2] [3] [] [4, 5],
+    { blk [3] [] [4, 5] [] with nonNil := if check then some 3 else none }, blk [3] [] [] []]
+
+/-- **A nil check on the receiver rules nil out where it dominates the call.**
+The analyzer is silent, and `inPlace_sound` says each run that gets to the
+terminator logs an event with context. With no check, the analyzer reports
+it, and a run that takes the nil edge logs the event with no context. -/
+theorem inPlace_nilCheck_silent :
+    (nilCheckProg true).wfPlace = true ∧ (nilCheckProg true).termRecv 5 = some 2 ∧
+      (nilCheckProg true).silentAt 5 = true ∧
+      (∀ s g, GReach (nilCheckProg true) s g → (nilCheckProg true).pointOf 5 = some (s.blk, s.idx) →
+        (g.logged 2).ok Sources.all) ∧
+      (nilCheckProg false).silentAt 5 = false ∧
+      ∃ s g, GReach (nilCheckProg false) s g ∧ (nilCheckProg false).pointOf 5 = some (s.blk, s.idx) ∧
+        ¬ (g.logged 2).ok Sources.all := by
+  have hwf : (nilCheckProg true).wfPlace = true := by decide +kernel
+  have hs : (nilCheckProg true).silentAt 5 = true := by decide +kernel
+  exact ⟨hwf, rfl, hs, inPlace_sound _ hwf rfl hs, by decide +kernel,
+    Prog.bad_of_badGhostRun (picks := [0, 0, 0, 1, 0, 0, 0]) (by decide +kernel)⟩
+
+/-- A `Ctx` call on a Phi of the event and nil, past a nil check on it:
+
+```go
+var e *zerolog.Event
+if c {
+    e = o
+}
+if e != nil {
+    e.Str("k", "v")
+}
+e.Ctx(ctx)              // nil when c is false
+o.Msg("x")              // reported
+```
+
+The arm of the check is a block on one path to the call, not on every one. -/
+def pastNilCheckProg : Prog where
+  ops := [.nilConst, opNew, opOn .logger "Info" 1, .phi [2, 0], opOn .event "Ctx" 3, opOn .event "Msg" 2]
+  blocks := [blk [] [] [0, 1, 2] [1, 2], blk [0] [] [] [3], blk [0] [] [] [3], blk [1, 2] [3] [] [4, 5],
+    { blk [3] [] [] [5] with nonNil := some 3 }, blk [3, 4] [] [4, 5] []]
+
+/-- **A nil check that a path to the call skips does not count.** A run that
+takes the nil edge skips the arm, and logs the event with no context. -/
+theorem inPlace_pastNilCheck_reported :
+    pastNilCheckProg.wfPlace = true ∧ pastNilCheckProg.termRecv 5 = some 2 ∧
+      pastNilCheckProg.silentAt 5 = false ∧
+      ∃ s g, GReach pastNilCheckProg s g ∧ pastNilCheckProg.pointOf 5 = some (s.blk, s.idx) ∧
+        ¬ (g.logged 2).ok Sources.all :=
+  ⟨by decide +kernel, rfl, by decide +kernel,
+    Prog.bad_of_badGhostRun (picks := [0, 0, 0, 1, 0, 0, 0]) (by decide +kernel)⟩
 
 /-! ## #423: a loop -/
 
