@@ -682,7 +682,7 @@ theorem Prog.graph_phiOnly (p : Prog) : p.graph.PhiOnly := fun i cs => by
   exact nodeOf_ne_alt p i cs
 
 /-- What the trace answers for the value `x`, which is the receiver of a
-terminator: `receiverHasCtx` reads `traceEvent` (`tracing.go:804-807`). -/
+terminator: `receiverHasCtx` reads `traceEvent` (`tracing.go:878-881`). -/
 def Prog.verdictAtG (gd : Guards) (p : Prog) (x : Nat) : Verdict :=
   trace (p.graphG gd) (p.graphG gd).length [] (nodeId x TraceState.event false)
 

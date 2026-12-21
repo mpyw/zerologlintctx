@@ -83,6 +83,60 @@ func TestManyCallsOnOneLogger(t *testing.T) {
 	}
 }
 
+// TestManyFuncLiteralsCallingEachOther checks a ring of 30 func literals
+// that call each other, and 12 that each call all the others. A summary that
+// read one still in progress was found again on every pass over the one that
+// reads it, which took time exponential in their number: over a minute for a
+// ring of 26, and over 9 minutes for 10 that call each other. Each group is
+// now walked as one, which takes well under a second for both.
+func TestManyFuncLiteralsCallingEachOther(t *testing.T) {
+	const ring, full = 30, 12
+	dir := t.TempDir()
+	if err := os.CopyFS(filepath.Join(dir, "src"), os.DirFS(filepath.Join(analysistest.TestData(), "src"))); err != nil {
+		t.Fatal(err)
+	}
+	var src strings.Builder
+	src.WriteString("package manyliterals\n\nimport (\n\t\"context\"\n\n\t\"github.com/rs/zerolog\"\n)\n")
+	for _, k := range []int{ring, full} {
+		names := make([]string, k)
+		for i := range k {
+			names[i] = fmt.Sprintf("f%d", i)
+		}
+		fmt.Fprintf(&src, "\nfunc run%d(ctx context.Context, logger zerolog.Logger, n int) {\n", k)
+		fmt.Fprintf(&src, "\tvar %s func(e *zerolog.Event, n int) *zerolog.Event\n", strings.Join(names, ", "))
+		for i := range k {
+			fmt.Fprintf(&src, "\t%s = func(e *zerolog.Event, n int) *zerolog.Event {\n\t\tswitch n %% %d {\n", names[i], k+1)
+			for j := range k {
+				if j != i && (k == full || j == (i+1)%k) {
+					fmt.Fprintf(&src, "\t\tcase %d:\n\t\t\treturn %s(e, n-1)\n", j+1, names[j])
+				}
+			}
+			src.WriteString("\t\t}\n\t\treturn e\n\t}\n")
+		}
+		src.WriteString("\t_ = f0(logger.Info(), n)\n")
+		src.WriteString("\tf0(logger.Info().Ctx(ctx), n).Msg(\"x\")\n")
+		src.WriteString("\tf0(logger.Info(), n).Msg(\"x\") // want `zerolog call chain missing .Ctx\\(ctx\\)`\n}\n")
+	}
+	pkgDir := filepath.Join(dir, "src", "manyliterals")
+	if err := os.MkdirAll(pkgDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(pkgDir, "a.go"), []byte(src.String()), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		analysistest.Run(t, dir, zerologlintctx.Analyzer, "manyliterals")
+	}()
+	select {
+	case <-done:
+	case <-time.After(60 * time.Second):
+		t.Fatalf("checking a ring of %d func literals and %d that call each other took over 60s", ring, full)
+	}
+}
+
 // TestManyClosuresOverUpdatedLogger checks functions with many closures,
 // called on the spot and deferred, that log with a captured logger updated
 // as many times. Each closure traced the updates of the function again, with

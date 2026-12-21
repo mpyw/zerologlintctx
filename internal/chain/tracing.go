@@ -543,13 +543,24 @@ func (src traceSummarySource) key() traceSummarySourceKey {
 // traceSummary is what a func literal returns, as its sources, in the
 // order found.
 type traceSummary struct {
+	// key is what it is kept for.
+	key traceSummaryKey
 	// sources are the sources found so far.
 	sources []traceSummarySource
 	// found holds the key of each source.
 	found map[traceSummarySourceKey]bool
 	// depth is the depth of the func literal on the stack of those being
-	// summarized, or -1 once it is done.
+	// summarized, or -1 when it is not on it.
 	depth int
+	// final reports that the sources are all there are. A summary off the
+	// stack that is not final is in a group of func literals that call each
+	// other, whose first one is still on the stack (see summarizeLiteral).
+	final bool
+	// gen is the pass of the group it was last walked in.
+	gen int
+	// low is, for one that is not final, the depth of a summary of its
+	// group that is on the stack.
+	low int
 }
 
 // add adds src, unless it is there already.
@@ -571,13 +582,23 @@ type traceSummaryKey struct {
 // traceSummaries keeps the summary of each func literal result, and the
 // stack of those being summarized.
 type traceSummaries struct {
-	// done holds the summary of each key, done or in progress.
+	// done holds the summary of each key: final, on the stack, or in a
+	// group still in progress.
 	done map[traceSummaryKey]*traceSummary
-	// depth is the number of summaries in progress.
+	// depth is the number of summaries on the stack.
 	depth int
-	// low is the lowest depth of a summary in progress that the one on top
+	// low is the lowest depth of a summary on the stack that the one on top
 	// read so far, or math.MaxInt for none.
 	low int
+	// gen counts the passes over groups, so that a summary of a group is
+	// walked once in each.
+	gen int
+	// grew reports that a summary that is not final gained a source in the
+	// pass over the group on top.
+	grew bool
+	// open holds the summaries off the stack that are not final, in the
+	// order they were last walked.
+	open []*traceSummary
 }
 
 // summarizeLiteral returns the sources of the result idx of fn, traced in
@@ -586,57 +607,104 @@ type traceSummaries struct {
 // and what fn gets from a call of a func literal, itself included, are left
 // for each call to give (see summarizeValue).
 //
-// A func literal that calls itself, or calls another that calls it back,
-// reads what is found so far for the one in progress, and is summarized
-// again until its sources stop growing. Each pass finds at least what the
-// last did, and there are as many sources as values in the package, so it
-// ends. A summary that read another one still in progress is not kept: it is
-// found again with the rest, once that one is done.
+// Func literals that call each other, or one that calls itself, make a group
+// (a strongly connected component), found as Tarjan's algorithm finds one:
+// a summary reads what is found so far for another one still on the stack,
+// and the first of the group on the stack is the last to be done. That one
+// walks the group again, each summary in it once a pass, until no summary in
+// it gains a source. Each pass finds at least what the last did, and there
+// are as many sources as values in the package, so it ends, after as many
+// passes as there are sources at most. A summary of the group is kept between
+// passes, and is final with the first one. One not walked in the last pass is
+// dropped, to be found again on its own.
 func (tr *tracer) summarizeLiteral(fn *ssa.Function, idx int, st traceState) []traceSummarySource {
 	sums := &tr.summaries
 	key := traceSummaryKey{fn: fn, idx: idx, st: st}
-	if s, ok := sums.done[key]; ok {
-		if s.depth >= 0 {
-			sums.low = min(sums.low, s.depth)
-		}
+	s, ok := sums.done[key]
+	switch {
+	case !ok:
+		s = &traceSummary{key: key, found: make(map[traceSummarySourceKey]bool)}
+		sums.done[key] = s
+	case s.final:
+		return s.sources
+	case s.depth >= 0:
+		sums.low = min(sums.low, s.depth)
+		return s.sources
+	case s.gen == sums.gen:
+		sums.low = min(sums.low, s.low)
 		return s.sources
 	}
-	s := &traceSummary{found: make(map[traceSummarySourceKey]bool), depth: sums.depth}
-	sums.done[key] = s
+	depth := sums.depth
+	s.depth = depth
 	sums.depth++
-	outer := sums.low
+	outer, outerGrew, open := sums.low, sums.grew, len(sums.open)
 	sums.low = math.MaxInt
-	for n := -1; n != len(s.sources); {
-		n = len(s.sources)
-		w := &traceSummaryWalk{fn: fn, sum: s, seen: make(map[memoKey]bool), entered: make(map[*ssa.Parameter]bool)}
-		for instr := range ssaflow.InstrsIn(fn) {
-			ret, ok := instr.(*ssa.Return)
-			switch {
-			case !ok:
-			case idx < len(ret.Results):
-				// A result of another type, such as an interface, is
-				// traced through to the value it holds
-				tr.summarizeValue(ret.Results[idx], st, w)
-			default:
-				s.add(traceSummarySource{st: st})
-			}
+	for {
+		sums.grew = false
+		passGen, n := sums.gen, len(s.sources)
+		s.gen = passGen
+		tr.summarizePass(fn, idx, st, s)
+		sums.grew = sums.grew || len(s.sources) > n
+		if sums.low != depth || !sums.grew {
+			break
 		}
+		sums.gen++
 	}
 	sums.depth--
 	low := sums.low
-	if low >= s.depth {
-		low, s.depth = math.MaxInt, -1
-	} else {
-		delete(sums.done, key)
+	s.depth = -1
+	if low >= depth {
+		// The first of its group: the group is done, but for a summary the
+		// last pass did not walk, which read less than the group has now
+		for _, m := range sums.open[open:] {
+			switch {
+			case m.gen >= s.gen:
+				m.final = true
+			case sums.done[m.key] == m:
+				delete(sums.done, m.key)
+			}
+		}
+		sums.open = sums.open[:open]
+		s.final = true
+		sums.low, sums.grew = outer, outerGrew
+		return s.sources
 	}
-	sums.low = min(outer, low)
+	// In a group whose first one is lower on the stack
+	for _, m := range sums.open[open:] {
+		m.low = low
+	}
+	s.low = low
+	sums.open = append(sums.open, s)
+	sums.low, sums.grew = min(outer, low), outerGrew || sums.grew
 	return s.sources
 }
 
-// traceSummaryWalk is one pass over a func literal, fn, for its summary: the
-// values seen, and the parameters of other func literals being resolved.
+// summarizePass walks fn once for s, the summary of its result idx in st.
+// Each return is walked on its own, as a parameter it returns is what is at
+// that return (see summarizeSteps).
+func (tr *tracer) summarizePass(fn *ssa.Function, idx int, st traceState, s *traceSummary) {
+	entered := make(map[*ssa.Parameter]bool)
+	for instr := range ssaflow.InstrsIn(fn) {
+		ret, ok := instr.(*ssa.Return)
+		switch {
+		case !ok:
+		case idx < len(ret.Results):
+			// A result of another type, such as an interface, is traced
+			// through to the value it holds
+			w := &traceSummaryWalk{fn: fn, ret: ret, sum: s, seen: make(map[memoKey]bool), entered: entered}
+			tr.summarizeValue(ret.Results[idx], st, w)
+		default:
+			s.add(traceSummarySource{st: st})
+		}
+	}
+}
+
+// traceSummaryWalk is a walk back from ret, a return of a func literal, fn,
+// for its summary: the values seen, and the parameters of other func
+// literals being resolved.
 type traceSummaryWalk struct {
 	fn      *ssa.Function
+	ret     *ssa.Return
 	sum     *traceSummary
 	seen    map[memoKey]bool
 	entered map[*ssa.Parameter]bool
@@ -664,7 +732,10 @@ func (tr *tracer) literalResolver(w *traceSummaryWalk, st traceState) ssaflow.Re
 // w.fn, with a parameter of w.fn left for each call to give:
 //
 //   - A parameter that is not an address the trace goes through (see
-//     Resolver.ResolvesThrough) is the argument a call passes for it.
+//     Resolver.ResolvesThrough) is the argument a call passes for it. One
+//     that is, a pointer, is the pointer a call passes, so it takes the
+//     sources of what the stores of w.fn that reach w.ret left there, with
+//     what a call passed there left for each call.
 //   - A call of an event method that the trace follows to its receiver
 //     takes the receiver's sources, as traceUncached does. One that sets the
 //     context is traced as it is, as traceUncached does.
@@ -705,11 +776,18 @@ func (tr *tracer) summarizeValue(v ssa.Value, st traceState, w *traceSummaryWalk
 func (tr *tracer) summarizeSteps(v ssa.Value, st traceState, w *traceSummaryWalk) bool {
 	switch val := v.(type) {
 	case *ssa.Parameter:
-		if tr.resolver(st).ResolvesThrough(val) {
-			return false
+		if !tr.resolver(st).ResolvesThrough(val) {
+			w.sum.add(traceSummarySource{v: val, arg: true, st: st})
+			return true
 		}
-		w.sum.add(traceSummarySource{v: val, arg: true, st: st})
-		return true
+		// A pointer returned is the one the call passes, and what is there
+		// is what the stores of w.fn that reach the return left, or what
+		// the call passed there
+		sources, ok := tr.literalResolver(w, st).Resolve(val, w.ret)
+		if ok {
+			tr.summarizeResolved(sources, st, w)
+		}
+		return ok
 	case *ssa.Phi:
 		for _, edge := range ssaflow.LiveEdgeValues(val) {
 			if !ssaflow.IsNilConst(edge) && !tr.givesNil(edge, st) {

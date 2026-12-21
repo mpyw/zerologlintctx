@@ -43,9 +43,12 @@ The tracer now sums up each func literal once for every call
 (`summarizeLiteral`): the sources of what it returns, with each parameter,
 and each read of one from memory, left for the call to fill in. A call's
 result is `all` of those sources, with its own arguments (`traceLiteralSource`),
-and no `or` is left on that path. A func literal that calls itself, or
-another func literal that calls it back, is summed up again until its
-sources stop growing. That is a walk of the source code, not a trace, so it
+and no `or` is left on that path. A pointer parameter returned is what the
+func literal's stores that reach the return left there, or what this call
+passed there. Func literals that call each other, or one that calls itself,
+make a group, a strongly connected component, which is walked as one: each
+summary in it once a pass, until no summary in it gains a source. So the
+cost grows with the size of the group, not exponentially. That is a walk of the source code, not a trace, so it
 has no verdict in progress and no memo, and its answer does not depend on
 which terminator asked first: `TestTraceOrderDoesNotMatter` holds the
 analyzer to the same answer for each terminator, alone and with the others.
@@ -305,8 +308,9 @@ of the tracer. `alt_cycle_entry_matters` shows what it costs when it fails.
   read back from memory, a call of another func literal, and recursion are
   held to the `iife` fixtures and `TestTraceOrderDoesNotMatter`, and the
   controls "a func literal's summary takes a call of a func literal for a
-  value", "a recursive func literal is summarized once" and "a summary that
-  read one in progress is kept". A closure passed to a call is modeled only for a call that is
+  value", "a group of func literals is walked once", "a summary in a group
+  is not walked again on the next pass" and "a pointer parameter returned is
+  traced through every call". A closure passed to a call is modeled only for a call that is
   given closures and nothing else.
 * `Ctx` calls in place, past what the section below covers: an origin in a
   loop, the entry check, memory, closures and func literals next to a `Ctx`

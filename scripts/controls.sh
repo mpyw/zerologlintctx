@@ -308,11 +308,19 @@ control "a func literal call is its returned parameter, or else the argument" in
 control "a func literal's summary takes a call of a func literal for a value" internal/chain/tracing.go \
     's/if !declared \{\n\t\t\treturn tr\.summarizeLiteralCall\(val, 0, st, w\)/if !declared {\n\t\t\treturn false/' \
     go test -count=1 -run 'TestZerolog/^iife$' .
-control "a recursive func literal is summarized once" internal/chain/tracing.go \
-    's/for n := -1; n != len\(s\.sources\);/for n := -1; n == -1;/' \
+control "a group of func literals is walked once" internal/chain/tracing.go \
+    's/if sums\.low != depth \|\| !sums\.grew \{/if true {/' \
     go test -count=1 -run 'TestZerolog/^iife$' .
-control "a summary that read one in progress is kept" internal/chain/tracing.go \
-    's/\} else \{\n\t\tdelete\(sums\.done, key\)\n\t\}/}/' \
+control "a summary in a group is not walked again on the next pass" internal/chain/tracing.go \
+    's/case s\.gen == sums\.gen:/case s.depth < 0:/' \
+    go test -count=1 -run 'TestZerolog/^iife$' .
+# Before the fix in #462, a summary in a group was found again on each pass
+# over the one that read it, which took time exponential in the group's size.
+control "a summary in a group is dropped before the group is done" internal/chain/tracing.go \
+    's/sums\.open = append\(sums\.open, s\)/delete(sums.done, s.key)/' \
+    go test -count=1 -run TestManyFuncLiteralsCallingEachOther .
+control "a pointer parameter returned is traced through every call" internal/chain/tracing.go \
+    's/sources, ok := tr\.literalResolver\(w, st\)\.Resolve\(val, w\.ret\)\n\t\tif ok \{\n\t\t\ttr\.summarizeResolved\(sources, st, w\)\n\t\t\}\n\t\treturn ok/return false/' \
     go test -count=1 -run 'TestZerolog/^iife$' .
 
 # The exporter does not give the body of a func literal, so a terminator on
