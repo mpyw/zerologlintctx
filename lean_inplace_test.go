@@ -150,12 +150,11 @@ func inPlaceProgramShapes(shapes map[string]int, res *programResult) {
 
 // programInPlaceSeed is the seed of rapid that TestCtxInPlaceAgreesWithLean
 // counts its floors on. Of the seeds 2 to 25, after the shape of #448 joined
-// the generator, it gives the most room above the floors: each share is at
-// least 1.07 times its floor. Seeds 4, 7, 9 and 14 pass too, and the others
-// fall below a floor, most of them "walk met fresh", which the new statement
-// thins. On all 24 seeds the analyzer and the model agree. The controls in
-// scripts/controls.sh run this test with no seed given, and each catches its
-// bug on this one.
+// the generator, it gave the most room above the floors. With the floor of
+// "walk met fresh" lowered for that statement, each share is at least 1.40
+// times its floor on it, and at least 1.35 on seeds 4 and 7. On all 24 seeds
+// the analyzer and the model agree. The controls in scripts/controls.sh run
+// this test with no seed given, and each catches its bug on this one.
 const programInPlaceSeed = "8"
 
 // TestCtxInPlaceAgreesWithLean generates functions whose events are given a
@@ -198,13 +197,16 @@ func TestCtxInPlaceAgreesWithLean(t *testing.T) {
 	// entry of the function does not carry the event, so the walk ends good
 	// there (atEntry), but a path back from a terminator takes the edge of
 	// the event at each Phi it passes, so it gets to where the event is made
-	// first: no floor names it.
+	// first: no floor names it. The statement of #448 in the generator is
+	// one draw in 19, which leaves fewer for the others: "walk met fresh"
+	// was 1.07 times a floor of 5% on the best of 24 seeds, so its floor is
+	// 3.5%, still about 100 terminators.
 	for name, share := range map[string]float64{
 		"terminator silent":                           0.25,
 		"terminator reported":                         0.25,
 		"walk met set":                                0.12,
 		"walk met set, silent":                        0.08,
-		"walk met fresh":                              0.05,
+		"walk met fresh":                              0.035,
 		"walk met origin":                             0.14,
 		"walk met origin in a chain with context":     0.02,
 		"walk met fresh call in a chain with context": 0.07,

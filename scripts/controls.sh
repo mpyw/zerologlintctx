@@ -475,6 +475,14 @@ control "a Ctx call in place on a chain of the Phi the path carries does not cou
 control "a Ctx call in place on another Phi of the same event does not count" internal/chain/event.go \
     's/return root == q\.ix\.rootOf\(onPhi\) &&/return onPhi == nil \&\&/' \
     "${inplace[@]}"
+# #448: a Ctx call on the root counts for a Phi that is not its own root only
+# where the Phi's block dominates the call. Without that, a call on the root
+# run again in a loop counts for the event a deferred Phi still holds
+# (badDeferredCtxOnRootRunAgainInLoop). The Lean model has no defer in a loop,
+# so the fixtures catch this one.
+control "a Ctx call in place on the root counts for a Phi that does not dominate it" internal/chain/event.go \
+    's/\(root == phi \|\| phi\.Parent\(\) == cc\.call\.Parent\(\) && phi\.Block\(\)\.Dominates\(cc\.call\.Block\(\)\)\)/true/' \
+    go test -count=1 -run 'TestZerolog/inplace' .
 control "a fresh Ctx call in place counts only on the event alone" internal/chain/event.go \
     's/\(len\(cc\.sources\.list\) == 1 \|\| carried != nil && !q\.byMemory\(cc\)\)/len(cc.sources.list) == 1/' \
     "${inplace[@]}"

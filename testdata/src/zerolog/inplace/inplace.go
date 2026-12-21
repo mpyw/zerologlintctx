@@ -1408,6 +1408,33 @@ func badDeferredCtxOnChainOfRootOfLaterIteration(ctx context.Context, log zerolo
 	}
 }
 
+// Here the loop runs the root again with another event before it ends. The
+// Ctx call on the root in the second iteration runs on b, and the deferred Phi
+// still holds a, whose context Background replaced. Only the dominance check
+// keeps that call from counting for the Phi.
+
+func badDeferredCtxOnRootRunAgainInLoop(ctx context.Context, log zerolog.Logger, d bool, n int) {
+	a, b := log.Info(), log.Warn()
+	for i := 0; ; i++ {
+		e := a
+		if i > 0 {
+			e = b
+		}
+		e.Str("k", "v").Ctx(ctx) // on b after the first iteration
+		if i == n {
+			return
+		}
+		if i == 0 {
+			f := e
+			if d {
+				f = e.Int("n", 1)
+			}
+			defer f.Msg("ctx on the root run again in a loop") // want `zerolog call chain missing .Ctx\(ctx\)`
+			e.Ctx(context.Background())
+		}
+	}
+}
+
 // LIMITATION: out of a branch, the deferred Phi's block no longer dominates
 // the call, so the call does not count, even though the Phi is its root on
 // every run that defers it.
