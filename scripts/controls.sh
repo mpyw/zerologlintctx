@@ -413,12 +413,14 @@ control "a Ctx call in place counts on a value that may be nil" internal/chain/e
 control "a nil check on the receiver does not rule nil out" internal/chain/event.go \
     's/nilChecked := mayNil && c\.Embedded == nil && ssaflow\.NonNilAt\(c\.Recv, call\)/nilChecked := false/' \
     "${inplace[@]}"
+# The generator puts no Ctx call on the nil arm, and seldom one that a check
+# of another value would let count, so the fixtures catch these two.
 control "a nil check of another value rules nil out" internal/ssaflow/value.go \
     's/\(cmp\.X != v \|\| !IsNilConst\(cmp\.Y\)\) && \(cmp\.Y != v \|\| !IsNilConst\(cmp\.X\)\)/!IsNilConst(cmp.Y) \&\& !IsNilConst(cmp.X)/' \
-    "${inplace[@]}"
+    go test -count=1 -run 'TestZerolog/inplace' .
 control "a nil check rules nil out on its nil arm too" internal/ssaflow/value.go \
     's/\tcase token\.EQL:\n\t\treturn b == pred\.Succs\[1\]/\tcase token.EQL:\n\t\treturn true/' \
-    "${inplace[@]}"
+    go test -count=1 -run 'TestZerolog/inplace' .
 control --lean "the model reads no nil check" proof/Main.lean \
     's/clo := ← j\.getObjValAs\? Bool "clo", nonNil \}/clo := ← j.getObjValAs? Bool "clo", nonNil := none }/' \
     "${inplace[@]}"

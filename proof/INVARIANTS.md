@@ -375,7 +375,7 @@ which the fixtures reach.
 | A `Ctx` call counts only on one event (`counts`) | "a Ctx call in place counts for every event it can run on" |
 | ... that is never nil (`counts`, #416) | "a Ctx call in place counts on a value that may be nil" |
 | ... or not nil by a nil check on it (`ssaflow.NonNilAt`, #447) | "a nil check on the receiver does not rule nil out", "the model reads no nil check" |
-| ... on the value it checks, and its arm where it is not nil (`ssaflow.NonNilAt`) | "a nil check of another value rules nil out", "a nil check rules nil out on its nil arm too" |
+| ... on the value it checks, and its arm where it is not nil (`ssaflow.NonNilAt`) | "a nil check of another value rules nil out", "a nil check rules nil out on its nil arm too", against the `inplace` fixtures: the generator puts no `Ctx` call on the nil arm |
 | ... on the same iteration's event (`onRunOf`), which the model has no loop origin for | "a Ctx call that a nil check lets count may hold another run", against the `inplace` fixtures |
 | ... or on the Phi the path carries (`onCarriedPhi`) | "a Ctx call in place on the Phi the path carries does not count" |
 | ... or on a value of its chain (`onCarriedPhi`) | "a Ctx call in place on a chain of the Phi the path carries does not count", against the `inplace` fixtures: the differential test seldom draws the shape |
