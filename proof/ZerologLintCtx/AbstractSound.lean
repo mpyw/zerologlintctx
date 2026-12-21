@@ -879,7 +879,8 @@ theorem callTransfer_mono {p : Prog} {s s' : AState} {x : Nat}
           ((∃ o, s.vals r (.obj o)) ∨ s.vals r .unknown ∨
             ((s.vals r .nil ∨ ∃ c, s.vals r (.addr c)) ∧
               e.result ≠ .event)) ∧ t = .obj (.site x) ∨
-          (s.vals r .nil ∧ e.result = .event ∧ t = .nil) ∨
+          ((s.vals r .nil ∨ s.vals r .unknown) ∧ e.result = .event ∧
+            t = .nil) ∨
           ((∃ c, s.vals r (.addr c)) ∧ t = .unknown))).le
         ((({ s' with cells := fun c t => s'.cells c t ∨
             (c.obj = .site x ∧ t = .nil) } : AState).joinProv
@@ -892,7 +893,8 @@ theorem callTransfer_mono {p : Prog} {s s' : AState} {x : Nat}
           ((∃ o, s'.vals r (.obj o)) ∨ s'.vals r .unknown ∨
             ((s'.vals r .nil ∨ ∃ c, s'.vals r (.addr c)) ∧
               e.result ≠ .event)) ∧ t = .obj (.site x) ∨
-          (s'.vals r .nil ∧ e.result = .event ∧ t = .nil) ∨
+          ((s'.vals r .nil ∨ s'.vals r .unknown) ∧ e.result = .event ∧
+            t = .nil) ∨
           ((∃ c, s'.vals r (.addr c)) ∧ t = .unknown))) := by
       refine AState.setVal_mono (AState.joinProv_mono ?_ ?_) ?_
       · exact ⟨h.1, fun c t ht => ht.elim
@@ -917,7 +919,10 @@ theorem callTransfer_mono {p : Prog} {s s' : AState} {x : Nat}
             rcases hnil with hnil | ⟨c, hc⟩
             · exact Or.inl (h.1 r _ hnil)
             · exact Or.inr ⟨c, h.1 r _ hc⟩
-        · exact Or.inr (Or.inl ⟨h.1 r _ hnil, hresult, rfl⟩)
+        · refine Or.inr (Or.inl ⟨?_, hresult, rfl⟩)
+          rcases hnil with hnil | hunknown
+          · exact Or.inl (h.1 r _ hnil)
+          · exact Or.inr (h.1 r _ hunknown)
         · exact Or.inr (Or.inr ⟨⟨c, h.1 r _ hc⟩, rfl⟩)
     cases heffect : e.effect with
     | writes =>
@@ -5451,7 +5456,10 @@ theorem transfer_vals_subset {p : Prog} {s a : AState} {x y : Nat}
                     rcases hnil with hnil | ⟨c, hc'⟩
                     · exact Or.inl (hv r _ hnil)
                     · exact Or.inr ⟨c, hv r _ hc'⟩
-                · exact Or.inr (Or.inl ⟨hv r _ hnil, hres, rfl⟩)
+                · refine Or.inr (Or.inl ⟨?_, hres, rfl⟩)
+                  rcases hnil with hnil | hunknown
+                  · exact Or.inl (hv r _ hnil)
+                  · exact Or.inr (hv r _ hunknown)
                 · exact Or.inr (Or.inr ⟨⟨c, hv r _ hc'⟩, rfl⟩)
               · simp only [hy, if_false] at h ⊢
                 exact hv y t h
@@ -5517,7 +5525,10 @@ theorem transfer_vals_subset {p : Prog} {s a : AState} {x y : Nat}
                   rcases hnil with hnil | ⟨c, hc'⟩
                   · exact Or.inl (hv r _ hnil)
                   · exact Or.inr ⟨c, hv r _ hc'⟩
-              · exact Or.inr (Or.inl ⟨hv r _ hnil, hres, rfl⟩)
+              · refine Or.inr (Or.inl ⟨?_, hres, rfl⟩)
+                rcases hnil with hnil | hunknown
+                · exact Or.inl (hv r _ hnil)
+                · exact Or.inr (hv r _ hunknown)
               · exact Or.inr (Or.inr ⟨⟨c, hv r _ hc'⟩, rfl⟩)
             · simp only [hy, if_false] at h ⊢
               exact hv y t h
@@ -15796,7 +15807,6 @@ the old holders' silent tokens are discharged by the caller,
 who knows what the step wrote. -/
 theorem Inv.transport_R {p : Prog} {s s' : CState} (h : Inv p s)
     {R' : Nat → AObj → Prop} {ghost' : Ghost} {a' : AState}
-    (hle : ∀ o q, h.a.prov o q → a'.prov o q)
     (haliasComplete : ∀ o a a', R' o a → R' o a' →
       a = a' ∨ mayAlias p a a' = true)
     (hunknownUnique : ∀ o o' origin ty, R' o (.unknown origin ty) →
@@ -15857,7 +15867,6 @@ theorem Inv.transport_R {p : Prog} {s s' : CState} (h : Inv p s)
           HolderPlace p R' s' w) ∨
       (∃ origin ty, except = .unknown origin ty) ∨
       a'.prov except .unknown)
-    (hiv : s'.iv = s.iv)
     (halphaPoint : a' = abstractStates p (s'.blk, s'.idx) ∨
       ((instrsOf p s'.blk)[s'.idx]? = none ∧ p.succsOf s'.blk = [] ∧
         s'.frames = [] ∧ s'.defers ≠ [] ∧
@@ -16051,39 +16060,7 @@ theorem Inv.transport_R {p : Prog} {s s' : CState} (h : Inv p s)
       (∀ w, s'.cells (inst, path) = some w →
         ∃ t, ValToken p R' s'.iv w t ∧ a'.cells ⟨o, path'⟩ t) ∧
       (s'.cells (inst, path) = none →
-        a'.cells ⟨o, path'⟩ .nil ∨ a'.cells ⟨o, path'⟩ .unknown))
-    (hexceptionGhost : ∀ w T' except o,
-      Holder p R' s' a' w T' → SilentExcept a' T' except →
-      ¬ TokenSilent a' (.obj except) →
-      w = .obj o → ValToken p R' s'.iv w (.obj except) →
-      StrongAObj p except →
-      (∃ x, except = .site x ∧ h.ghost.latest x = some o ∧
-        ∀ e, (∃ b ∈ bodyBlocks p e, x ∈ instrsOf p b) →
-          h.ghost.instEpoch o = h.ghost.allocEpoch x ∧
-          h.ghost.allocEpoch x ≤ h.ghost.epoch e ∧
-          HolderPlace p h.R s w) →
-      LoggedFineObj s' o ∨
-      (∃ x, except = .site x ∧ ghost'.latest x = some o ∧
-        ∀ e, (∃ b ∈ bodyBlocks p e, x ∈ instrsOf p b) →
-          ghost'.instEpoch o = ghost'.allocEpoch x ∧
-          ghost'.allocEpoch x ≤ ghost'.epoch e ∧
-          HolderPlace p R' s' w))
-    (hexceptionGhost2 : ∀ w T' except o,
-      Holder2 p R' s' a' w T' → SilentExcept a' T' except →
-      ¬ TokenSilent a' (.obj except) →
-      w = .obj o → ValToken p R' s'.iv w (.obj except) →
-      StrongAObj p except →
-      (∃ x, except = .site x ∧ h.ghost.latest x = some o ∧
-        ∀ e, (∃ b ∈ bodyBlocks p e, x ∈ instrsOf p b) →
-          h.ghost.instEpoch o = h.ghost.allocEpoch x ∧
-          h.ghost.allocEpoch x ≤ h.ghost.epoch e ∧
-          HolderPlace p h.R s w) →
-      LoggedFineObj s' o ∨
-      (∃ x, except = .site x ∧ ghost'.latest x = some o ∧
-        ∀ e, (∃ b ∈ bodyBlocks p e, x ∈ instrsOf p b) →
-          ghost'.instEpoch o = ghost'.allocEpoch x ∧
-          ghost'.allocEpoch x ≤ ghost'.epoch e ∧
-          HolderPlace p R' s' w)) :
+        a'.cells ⟨o, path'⟩ .nil ∨ a'.cells ⟨o, path'⟩ .unknown)) :
     ∃ h' : Inv p s', h'.R = R' ∧ h'.ghost = ghost' ∧ h'.a = a' := by
   have hprov : ∀ w T, Holder p h.R s h.a w T → ∀ except,
       SilentExcept a' T except → ∀ o, T (.obj o) →
@@ -16228,15 +16205,14 @@ theorem Inv.transport_sequential_R {p : Prog} (hwf : p.wf = true)
     (hdefer_origin : ∀ d ∈ s'.defers, d ∈ s.defers ∨
       ∃ m, m ≠ x ∧ p.ops[m]? = some (Op.mkClosure d.1) ∧
         s.defs m ∧ s.env m = .closure d.1 d.2.1 d.2.2)
-    (hdefs_old : ∀ v, s.defs v → s'.defs v)
+    (hdefs_snap : ∀ m e, p.ops[m]? = some (.mkClosure e) →
+      s.defs m → s'.defs m)
     (hdefs_new : ∀ v, s'.defs v → s.defs v ∨ v = x ∨
       ∃ param arg, p.ops[x]? = some (.litCall param arg) ∧
         v = param)
     (henv_ne : ∀ v, v ≠ x →
       (∀ param arg, p.ops[x]? = some (.litCall param arg) →
         v ≠ param) → s'.env v = s.env v)
-    (hle : ∀ o q, h.a.prov o q →
-      (abstractStates p (s.blk, s.idx + 1)).prov o q)
     (hholderFine_old : ∀ w T T' except o bobj,
       Holder p R' s' (abstractStates p (s.blk, s.idx + 1)) w T' →
       Holder p h.R s h.a w T → (∀ t, T t → T' t) →
@@ -16423,43 +16399,7 @@ theorem Inv.transport_sequential_R {p : Prog} (hwf : p.wf = true)
       R' inst (.site x))
     (hchainLatest : ∀ r x, chainOrigin p p.ops.length r = some x →
       strongObject p x = true → s'.defs r →
-      ∀ o, s'.env r = .obj o → ghost'.latest x = some o)
-    (hexceptionGhost : ∀ w T' except o,
-      Holder p R' s' (abstractStates p (s.blk, s.idx + 1)) w T' →
-      SilentExcept (abstractStates p (s.blk, s.idx + 1)) T' except →
-      ¬ TokenSilent (abstractStates p (s.blk, s.idx + 1))
-        (.obj except) →
-      w = .obj o →
-      ValToken p R' s'.iv w (.obj except) → StrongAObj p except →
-      (∃ x, except = .site x ∧ h.ghost.latest x = some o ∧
-        ∀ e, (∃ b ∈ bodyBlocks p e, x ∈ instrsOf p b) →
-          h.ghost.instEpoch o = h.ghost.allocEpoch x ∧
-          h.ghost.allocEpoch x ≤ h.ghost.epoch e ∧
-          HolderPlace p h.R s w) →
-      LoggedFineObj s' o ∨
-      (∃ x, except = .site x ∧ ghost'.latest x = some o ∧
-        ∀ e, (∃ b ∈ bodyBlocks p e, x ∈ instrsOf p b) →
-          ghost'.instEpoch o = ghost'.allocEpoch x ∧
-          ghost'.allocEpoch x ≤ ghost'.epoch e ∧
-          HolderPlace p R' s' w))
-    (hexceptionGhost2 : ∀ w T' except o,
-      Holder2 p R' s' (abstractStates p (s.blk, s.idx + 1)) w T' →
-      SilentExcept (abstractStates p (s.blk, s.idx + 1)) T' except →
-      ¬ TokenSilent (abstractStates p (s.blk, s.idx + 1))
-        (.obj except) →
-      w = .obj o →
-      ValToken p R' s'.iv w (.obj except) → StrongAObj p except →
-      (∃ x, except = .site x ∧ h.ghost.latest x = some o ∧
-        ∀ e, (∃ b ∈ bodyBlocks p e, x ∈ instrsOf p b) →
-          h.ghost.instEpoch o = h.ghost.allocEpoch x ∧
-          h.ghost.allocEpoch x ≤ h.ghost.epoch e ∧
-          HolderPlace p h.R s w) →
-      LoggedFineObj s' o ∨
-      (∃ x, except = .site x ∧ ghost'.latest x = some o ∧
-        ∀ e, (∃ b ∈ bodyBlocks p e, x ∈ instrsOf p b) →
-          ghost'.instEpoch o = ghost'.allocEpoch x ∧
-          ghost'.allocEpoch x ≤ ghost'.epoch e ∧
-          HolderPlace p R' s' w)) :
+      ∀ o, s'.env r = .obj o → ghost'.latest x = some o) :
     ∃ h' : Inv p s', h'.R = R' ∧ h'.ghost = ghost' ∧
       h'.a = abstractStates p (s.blk, s.idx + 1) := by
   have ha_eq : h.a = abstractStates p (s.blk, s.idx) := by
@@ -16561,7 +16501,7 @@ theorem Inv.transport_sequential_R {p : Prog} (hwf : p.wf = true)
         exact ⟨inst, Or.inr (Or.inr (Or.inl
           ⟨d, hd_old, hdefs, henv⟩))⟩
       · obtain ⟨env, defs, henv', hshape'⟩ :=
-          hsnap m d.1 hm (hdefs_old m hdefs_m)
+          hsnap m d.1 hm (hdefs_snap m d.1 hm hdefs_m)
         have hmparam : ∀ param arg,
             p.ops[x]? = some (.litCall param arg) → m ≠ param := by
           intro param arg hlit hmparam
@@ -16864,13 +16804,13 @@ theorem Inv.transport_sequential_R {p : Prog} (hwf : p.wf = true)
           (Holder2.snap hdefs_old hm henv_old hdefs' hr)
   refine h.transport_R (s' := s') (ghost' := ghost')
     (a' := abstractStates p (s.blk, s.idx + 1))
-    hle haliasComplete hunknownUnique hunknownOrigin hsiteOrigin
+    haliasComplete hunknownUnique hunknownOrigin hsiteOrigin
     hstrongStoreUnique hholderFine_old hexception_old
-    hholderFine2_old hexception2_old hiv'
+    hholderFine2_old hexception2_old
     ?_ ?_ ?_ ?_ hrootRel ?_ ?_ ?_ hsnap ?_ ?_
     hframePersist' ?_ ?_ ?_ ?_ hallocExec hlatestRel hchainLatest
     hprovAll ?_ ?_ hrootHolderDefs' horigin halphaVals' halphaDefs'
-    halphaAddress halphaRoot halphaCells ?_ ?_ ?_ ?_ horigin2 halphaCellsToken hexceptionGhost hexceptionGhost2
+    halphaAddress halphaRoot halphaCells ?_ ?_ ?_ ?_ horigin2 halphaCellsToken
   · left
     rw [hblk', hidx']
   · left
@@ -17362,8 +17302,8 @@ theorem Inv.step_root {p : Prog} (hwf : p.wf = true)
       cases hstrong
 
   refine h.transport_sequential_R hwf hshape ?_ ?_ ?_ ?_ ?_ ?_
-    hx rfl rfl rfl rfl ?_ ?_ ?_ ?_ ?_ ?_ ?_ ?_ ?_ ?_ ?_ ?_ ?_ ?_
-    ?_ ?_ ?_ ?_ ?_ ?_ ?_ ?_ ?_ ?_ ?_ ?_ ?_ ?_
+    hx rfl rfl rfl rfl ?_ ?_ ?_ ?_ ?_ ?_ ?_ ?_ ?_ ?_ ?_ ?_
+    ?_ ?_ ?_ ?_ ?_ ?_ ?_ ?_ ?_ ?_ ?_ ?_ ?_
 
   · intro w t hsource ht
     have hmention : ∀ o, Mentions o w → o ≠ inst := by
@@ -17452,15 +17392,14 @@ theorem Inv.step_root {p : Prog} (hwf : p.wf = true)
     exact hdefer_mention d hd v (henv ▸ Mentions.addr [])
   · intro d hd
     exact Or.inl hd
-  · intro v hv
-    exact Or.inl hv
+  · intro m e hm hdefs
+    exact Or.inl hdefs
   · intro v hv
     rcases hv with hv | rfl
     · exact Or.inl hv
     · exact Or.inr (Or.inl rfl)
   · intro v hvx _
     simp only [hvx, if_false]
-  · exact hle
   · intro w T T' except o bobj hholder' hholder hsub htokexists hsil hw htok
       hval
     have ho : o ≠ inst := hholder_ne w T hholder o hw
@@ -18328,121 +18267,6 @@ theorem Inv.step_root {p : Prog} (hwf : p.wf = true)
         · simp only [hly, if_false]
           exact hlatest
     · exact absurd rfl hrx
-  · intro w T' except o hholder hsil hnotsil hw hval hstrong hexc
-    obtain ⟨y, rfl, hlatest, hepoch⟩ := hexc
-    by_cases hyx : y = x
-    · subst hyx
-      exact absurd (hstrongObject_false o hstrong
-        (h.latestRel y o hlatest)) (by simp)
-    · refine Or.inr ⟨y, rfl, ?_, fun e he => ?_⟩
-      · simp only [hyx, if_false]
-        by_cases hly : h.ghost.latest y = some inst
-        · rw [hlatest] at hly
-          cases hly
-          cases hholder with
-          | env hdefs hok =>
-            rename_i v
-            by_cases hvx : v = x
-            · subst hvx
-              simp only [if_pos rfl] at hw
-              cases hw
-            · simp only [hvx, if_false] at hw
-              exact absurd (henv_mention v (hw ▸ Mentions.obj)) (by simp)
-          | cell hRcc hpath hcell =>
-            rename_i cc inst₀ path₀
-            exact absurd (hcell_mention _ _ hcell (hw ▸ Mentions.obj))
-              (by simp)
-          | frame hf hdefs hok =>
-            rename_i f v
-            exact absurd (hframe_mention f hf v (hw ▸ Mentions.obj))
-              (by simp)
-          | defer hd hdefs hr =>
-            rename_i d v known
-            obtain ⟨m, hm, -, hshape'⟩ := h.deferShape d hd
-            obtain ⟨-, known', inst', hr', henv, -⟩ := hshape' v hdefs
-            rw [henv] at hw
-            cases hw
-          | snap hdefs hm henv hdefs' hr =>
-            rename_i m e' v env defs known
-            have hmx : m ≠ x := by
-              intro hcon
-              subst hcon
-              rw [hop] at hm
-              cases hm
-            simp only [hmx, if_false] at henv
-            obtain ⟨env', defs', henv', hshape'⟩ :=
-              h.snapShape m e' hm (by
-                rcases hdefs with hdefs | rfl
-                · exact hdefs
-                · exact absurd rfl hmx)
-            rw [henv] at henv'
-            cases henv'
-            obtain ⟨-, -, known', inst', hr', henvv, -⟩ :=
-              hshape' v hdefs'
-            rw [henvv] at hw
-            cases hw
-        · simp only [hly, if_false]
-          exact hlatest
-      · obtain ⟨hinst, halloc, hplace⟩ := hepoch e he
-        refine ⟨hinst, halloc, hholder.place⟩
-
-  · intro w T' except o hholder hsil hnotsil hw hval hstrong hexc
-    obtain ⟨y, rfl, hlatest, hepoch⟩ := hexc
-    by_cases hyx : y = x
-    · subst hyx
-      exact absurd (hstrongObject_false o hstrong
-        (h.latestRel y o hlatest)) (by simp)
-    · refine Or.inr ⟨y, rfl, ?_, fun e he => ?_⟩
-      · simp only [hyx, if_false]
-        by_cases hly : h.ghost.latest y = some inst
-        · rw [hlatest] at hly
-          cases hly
-          cases hholder with
-          | env hdefs hok =>
-            rename_i v
-            by_cases hvx : v = x
-            · subst hvx
-              simp only [if_pos rfl] at hw
-              cases hw
-            · simp only [hvx, if_false] at hw
-              exact absurd (henv_mention v (hw ▸ Mentions.obj)) (by simp)
-          | cell hRcc hpath hcell =>
-            rename_i cc inst₀ path₀
-            exact absurd (hcell_mention _ _ hcell (hw ▸ Mentions.obj))
-              (by simp)
-          | frame hf hdefs hok =>
-            rename_i f v
-            exact absurd (hframe_mention f hf v (hw ▸ Mentions.obj))
-              (by simp)
-          | defer hd hdefs hr =>
-            rename_i d v known
-            obtain ⟨m, hm, -, hshape'⟩ := h.deferShape d hd
-            obtain ⟨-, known', inst', hr', henv, -⟩ := hshape' v hdefs
-            rw [henv] at hw
-            cases hw
-          | snap hdefs hm henv hdefs' hr =>
-            rename_i m e' v env defs known
-            have hmx : m ≠ x := by
-              intro hcon
-              subst hcon
-              rw [hop] at hm
-              cases hm
-            simp only [hmx, if_false] at henv
-            obtain ⟨env', defs', henv', hshape'⟩ :=
-              h.snapShape m e' hm (by
-                rcases hdefs with hdefs | rfl
-                · exact hdefs
-                · exact absurd rfl hmx)
-            rw [henv] at henv'
-            cases henv'
-            obtain ⟨-, -, known', inst', hr', henvv, -⟩ :=
-              hshape' v hdefs'
-            rw [henvv] at hw
-            cases hw
-        · simp only [hly, if_false]
-          exact hlatest
-      · obtain ⟨hinst, halloc, hplace⟩ := hepoch e he
-        refine ⟨hinst, halloc, hholder.place⟩
 
 /-- Every concrete path has the abstract path that names it exactly. -/
 theorem PathCorr.exists_exact {iv : Nat → Nat} (path : List CSel) :
@@ -18653,23 +18477,22 @@ theorem Inv.step_unknown {p : Prog} (hwf : p.wf = true)
         heap := heap', cells := cells' })
     hwf hshape ?_ h.aliasComplete
     h.unknownUnique h.unknownOrigin h.siteOrigin
-    h.strongStoreUnique hx rfl rfl rfl rfl ?_ ?_ ?_ ?_ ?_ ?_ ?_ ?_
-    ?_ ?_ ?_ ?_ ?_ ?_ ?_ ?_ ?_ ?_ ?_ ?_ ?_ ?_ ?_ ?_ ?_ ?_ ?_ ?_
+    h.strongStoreUnique hx rfl rfl rfl rfl ?_ ?_ ?_ ?_ ?_ ?_
+    ?_ ?_ ?_ ?_ ?_ ?_ ?_ ?_ ?_ ?_ ?_ ?_ ?_ ?_ ?_ ?_ ?_ ?_ ?_
 
   · intro w t _ ht
     exact ht
   · exact h.deferShape
   · intro d hd
     exact Or.inl hd
-  · intro y hy
-    exact Or.inl hy
+  · intro m e hm hdefs
+    exact Or.inl hdefs
   · intro y hy
     rcases hy with hy | rfl
     · exact Or.inl hy
     · exact Or.inr (Or.inl rfl)
   · intro y hyx _
     simp only [hyx, if_false]
-  · exact hle
   · intro w T T' except o bobj hholder' hholder hsub htokexists hsil
       hw htok hval
     by_cases hheap_eq : heap' o = s.heap o
@@ -19140,16 +18963,6 @@ theorem Inv.step_unknown {p : Prog} (hwf : p.wf = true)
       simp only [hrx, if_false] at henv
       exact henv
     · exact absurd rfl hrx
-  · intro w T' except o hholder _ _ _ _ _ hexc
-    obtain ⟨y, rfl, hlatest, hepoch⟩ := hexc
-    refine Or.inr ⟨y, rfl, hlatest, fun e he => ?_⟩
-    obtain ⟨hinst, halloc, -⟩ := hepoch e he
-    exact ⟨hinst, halloc, hholder.place⟩
-  · intro w T' except o hholder _ _ _ _ _ hexc
-    obtain ⟨y, rfl, hlatest, hepoch⟩ := hexc
-    refine Or.inr ⟨y, rfl, hlatest, fun e he => ?_⟩
-    obtain ⟨hinst, halloc, -⟩ := hepoch e he
-    exact ⟨hinst, halloc, hholder.place⟩
 
 /-- Entering a closure body transports: the snapshot's roots are
 the environment, the caller is the new frame, and the entry state
@@ -19391,13 +19204,13 @@ theorem Inv.step_entry {p : Prog} (hwf : p.wf = true)
         blk := e, idx := 0, prev := s.blk,
         frames := (f :: s.frames), defers := defersNew,
         env := env, defs := defs })
-    hle_prov h.aliasComplete h.unknownUnique h.unknownOrigin
-    h.siteOrigin h.strongStoreUnique ?_ ?_ ?_ ?_ rfl
+    h.aliasComplete h.unknownUnique h.unknownOrigin
+    h.siteOrigin h.strongStoreUnique ?_ ?_ ?_ ?_
     (Or.inl rfl) (Or.inl (AState.le_refl _))
     (closed_abstractStates p _) ⟨hblk_e, Nat.zero_le _⟩
     ?_ ?_ ?_ ?_ hsnapShape' hdeferShape' ?_ hframePersist'
     ?_ ?_ ?_ ?_ ?_ ?_ ?_ hprovAll ?_ ?_ hrootHolderDefs'
-    ?_ ?_ hdefs_entry_root ?_ ?_ ?_ ?_ ?_ ?_ ?_ ?_ ?_ ?_ ?_
+    ?_ ?_ hdefs_entry_root ?_ ?_ ?_ ?_ ?_ ?_ ?_ ?_ ?_
 
   · intro w T T' except o bobj hholder' hholder hsub htokexists
       hsil hw htok hval
@@ -19825,35 +19638,6 @@ theorem Inv.step_entry {p : Prog} (hwf : p.wf = true)
     · rcases hnone hw with ha | ha
       · exact Or.inl (hcomponent.2.1 _ _ ha)
       · exact Or.inr (hcomponent.2.1 _ _ ha)
-  · intro w T' except o hholder hsil hnotsil hw hval hstrong hexc
-    obtain ⟨x, rfl, hlatest, hepoch⟩ := hexc
-    refine Or.inr ⟨x, rfl, hlatest, fun e' he' => ?_⟩
-    obtain ⟨hinst, halloc, -⟩ := hepoch e' he'
-    refine ⟨hinst, ?_, hholder.place⟩
-    by_cases hee : e' = e
-    · show h.ghost.allocEpoch x ≤
-        (if e' = e then h.ghost.epoch e + 1 else h.ghost.epoch e')
-      rw [if_pos hee, ← hee]
-      omega
-    · show h.ghost.allocEpoch x ≤
-        (if e' = e then h.ghost.epoch e + 1 else h.ghost.epoch e')
-      rw [if_neg hee]
-      exact halloc
-
-  · intro w T' except o hholder hsil hnotsil hw hval hstrong hexc
-    obtain ⟨x, rfl, hlatest, hepoch⟩ := hexc
-    refine Or.inr ⟨x, rfl, hlatest, fun e' he' => ?_⟩
-    obtain ⟨hinst, halloc, -⟩ := hepoch e' he'
-    refine ⟨hinst, ?_, hholder.place⟩
-    by_cases hee : e' = e
-    · show h.ghost.allocEpoch x ≤
-        (if e' = e then h.ghost.epoch e + 1 else h.ghost.epoch e')
-      rw [if_pos hee, ← hee]
-      omega
-    · show h.ghost.allocEpoch x ≤
-        (if e' = e then h.ghost.epoch e + 1 else h.ghost.epoch e')
-      rw [if_neg hee]
-      exact halloc
 
 
 /-- The fragment the PR #455 re-review asks to close first:
