@@ -25,6 +25,29 @@ type Resolved struct {
 	// to, which resolve could not follow, such as a Pointer that is not in a
 	// variable. A nil Pointer is not a nil value.
 	Pointer bool
+	// Param, when not nil, is a read of a parameter of Resolver.Summarized,
+	// which is left for each call of it to resolve (see
+	// Resolver.ResolveParam). V is nil then.
+	Param *ResolvedParam
+}
+
+// ResolvedParam is what a function reads at a parameter of a func literal: the
+// parameter, a field or element of a struct or array passed by value, or what
+// is at a pointer passed, or at a field or element of it.
+type ResolvedParam struct {
+	pp storeParamPath
+}
+
+// Key returns a key that is the same for two reads of the same selections of
+// the same parameter.
+func (rd ResolvedParam) Key() ResolvedParamKey {
+	return ResolvedParamKey{at: Place{root: rd.pp.param, path: rd.pp.path}.Key(), pointer: rd.pp.pointer}
+}
+
+// ResolvedParamKey is a ResolvedParam that can be compared.
+type ResolvedParamKey struct {
+	at      PlaceKey
+	pointer bool
 }
 
 // Resolver finds the sources of what a read can see. It resolves a
@@ -49,14 +72,24 @@ type Resolver struct {
 	// such a write is left out, as the tracer of internal/chain leaves it
 	// out, whose known limitations those are.
 	UnseenUnknown bool
-	// Bound, when not nil, is the call of the func literal BoundFunc whose
-	// result is resolved: a parameter of BoundFunc is what Bound passes,
-	// not what each call of it does.
+	// Summarized, when not nil, is a func literal whose result is resolved
+	// for every call of it at once. A read of one of its parameters is a
+	// source of its own (see Resolved.Param), which each call resolves to
+	// what it passes (see ResolveParam):
 	//
 	//	id := func(e *zerolog.Event) *zerolog.Event { h := holder{e}; return h.e }
-	//	a := id(logger.Info().Ctx(ctx)) // with Bound this call, h.e is this argument
-	Bound     ssa.CallInstruction
-	BoundFunc *ssa.Function
+	//	a := id(logger.Info().Ctx(ctx)) // h.e reads e, which is this argument
+	Summarized *ssa.Function
+}
+
+// ResolveParam finds what call, a call of the func literal whose
+// parameter rd reads, passes there: what is at the same selections from the
+// argument when the call runs (see yieldParam).
+func (r Resolver) ResolveParam(rd ResolvedParam, call ssa.CallInstruction) iter.Seq[Resolved] {
+	return func(yield func(Resolved) bool) {
+		idx := slices.Index(rd.pp.param.Parent().Params, rd.pp.param)
+		r.yieldArgument(call.Common().Args[idx], call, rd.pp, yield)
+	}
 }
 
 // Resolve finds what can be at addr when read runs (see storesReaching). ok
@@ -237,16 +270,16 @@ func (r Resolver) yieldFreeVar(fv *ssa.FreeVar, path []sel, yield func(Resolved)
 //	}(&l)
 //
 // A call that passes the parameter on, as a recursive call does, reaches the
-// same parameter again, which enter leaves out. With Bound, the call of
-// BoundFunc is Bound alone.
+// same parameter again, which enter leaves out. A parameter of Summarized is
+// left to each call, as a source of its own.
 func (r Resolver) yieldParam(pp storeParamPath, yield func(Resolved) bool) bool {
+	fn := pp.param.Parent()
+	if fn == r.Summarized {
+		return yield(Resolved{Param: &ResolvedParam{pp: pp}})
+	}
 	more := true
 	r.Enter(pp.param, func() {
-		fn := pp.param.Parent()
 		calls, ok := r.Closures.CallsOf(fn)
-		if r.Bound != nil && fn == r.BoundFunc {
-			calls, ok = []ssa.CallInstruction{r.Bound}, true
-		}
 		if !ok || len(calls) == 0 {
 			more = yield(Resolved{})
 			return

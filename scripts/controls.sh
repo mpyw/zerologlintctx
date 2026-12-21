@@ -297,11 +297,31 @@ control "a fresh context counts as a context" internal/chain/tracing.go \
     's/return len\(cc\.Args\) > 0 && isFreshContext/return false \&\& isFreshContext/' \
     go test -tags leanmodel -count=1 -failfast -run TestProgramAgreesWithLean .
 control "a func literal call is its returned parameter only" internal/chain/tracing.go \
-    's/return tr\.traceBoundArgument\(param, fn, call, st\)\n\}\n$/return tr.traceValue(param, st)\n}\n/' \
+    's/return tr\.traceValue\(traceLiteralArg\(src\.v, call\), src\.st\)/return tr.traceValue(src.v, src.st)/' \
     go test -tags leanmodel -count=1 -failfast -run 'TestProgramAgreesWithLean|TestOrCycleAgreesWithLean' .
+# Before #441, a func literal call was its returned value, traced through
+# every call, or else this call's argument: a merge with some, which a loop
+# closes a cycle through.
 control "a func literal call is its returned parameter, or else the argument" internal/chain/tracing.go \
-    's/if param, ok := origin\.\(\*ssa\.Parameter\); ok && /if param, ok := origin.(*ssa.Parameter); false \&\& ok \&\& /' \
-    go test -tags leanmodel -count=1 -failfast -run TestOrCycleAgreesWithLean .
+    's/return tr\.traceValue\(traceLiteralArg\(src\.v, call\), src\.st\)/return tr.traceValue(src.v, src.st).or(func() verdict { return tr.traceValue(traceLiteralArg(src.v, call), src.st) })/' \
+    go test -count=1 -run TestTraceOrderDoesNotMatter .
+control "a func literal's summary takes a call of a func literal for a value" internal/chain/tracing.go \
+    's/if !declared \{\n\t\t\treturn tr\.summarizeLiteralCall\(val, 0, st, w\)/if !declared {\n\t\t\treturn false/' \
+    go test -count=1 -run 'TestZerolog/^iife$' .
+control "a group of func literals is walked once" internal/chain/tracing.go \
+    's/if sums\.low != depth \|\| !sums\.grew \{/if true {/' \
+    go test -count=1 -run 'TestZerolog/^iife$' .
+control "a summary in a group is not walked again on the next pass" internal/chain/tracing.go \
+    's/case s\.gen == sums\.gen:/case s.depth < 0:/' \
+    go test -count=1 -run 'TestZerolog/^iife$' .
+# Before the fix in #462, a summary in a group was found again on each pass
+# over the one that read it, which took time exponential in the group's size.
+control "a summary in a group is dropped before the group is done" internal/chain/tracing.go \
+    's/sums\.open = append\(sums\.open, s\)/delete(sums.done, s.key)/' \
+    go test -count=1 -run TestManyFuncLiteralsCallingEachOther .
+control "a pointer parameter returned is traced through every call" internal/chain/tracing.go \
+    's/sources, ok := tr\.literalResolver\(w, st\)\.Resolve\(val, w\.ret\)\n\t\tif ok \{\n\t\t\ttr\.summarizeResolved\(sources, st, w\)\n\t\t\}\n\t\treturn ok/return false/' \
+    go test -count=1 -run 'TestZerolog/^iife$' .
 
 # The exporter does not give the body of a func literal, so a terminator on
 # its parameter is held to the fixtures.

@@ -27,24 +27,40 @@ theorem uses an axiom beyond Lean's standard ones. The Go checks run with
 | Taking a trace in progress for `no` is wrong | `inProgress_no_wrong` | |
 | Taking a trace in progress for `yes` is wrong | `inProgress_yes_wrong` | |
 | The hypothesis is needed: with a `some` on the cycle, the answer depends on the entry point | `alt_cycle_entry_matters` | |
-| The graph of the tracer has no `some` merge, so the claims above hold for it: the answer for a terminator is a function of the sources its receiver reaches | `Prog.graph_phiOnly`, `Prog.verdictAt_eq_yes_iff` | `TestOrCycleAgreesWithLean`, `TestProgramAgreesWithLean` ("through func literals", with several terminators) |
+| The graph of the tracer has no `some` merge, so the claims above hold for it: the answer for a terminator is a function of the sources its receiver reaches | `Prog.graph_phiOnly`, `Prog.verdictAt_eq_yes_iff` | `TestOrCycleAgreesWithLean`, `TestProgramAgreesWithLean` ("through func literals", with several terminators), `TestTraceOrderDoesNotMatter` |
 
 A cycle through `or` was found in the tracer (#408): a func literal that
 returns its parameter, called in a loop on its own result. `traceReturns`
 joined the value the func literal returns, traced through every call of it,
 with the argument that this call passes, and the answer for a terminator
 depended on the node of the loop the trace entered at, and on which
-terminator the checker traced before. `traceResult` now takes a parameter
-returned, or a chain of event methods on one, for the argument that this call
-passes alone (`traceBoundChain`), so the model's graph has no `alt`.
+terminator the checker traced before. #437 took a parameter returned, or a
+chain of event methods on one, for the argument that this call passes alone,
+so the model's graph has no `alt`. The same cycle went on through the `or`
+for a parameter returned through a struct (#441).
 
-`tracing.go` still merges with `some` at five call sites, through
-`verdict.or`: a pointer parameter (`traceCommon`), a field or element address
-(`traceCommon`), a value in a result loaded from memory in a func literal
-(`traceBoundSources`, twice), and a result of a func literal that is not a
-parameter it returns (`traceResult`). The model has none of them. Whether a
-loop can close a cycle through one is open, and `Sound.Prov.sound` holds if
-one does: it would cost a false positive, not a missed report.
+The tracer now sums up each func literal once for every call
+(`summarizeLiteral`): the sources of what it returns, with each parameter,
+and each read of one from memory, left for the call to fill in. A call's
+result is `all` of those sources, with its own arguments (`traceLiteralSource`),
+and no `or` is left on that path. A pointer parameter returned is what the
+func literal's stores that reach the return left there, or what this call
+passed there. Func literals that call each other, or one that calls itself,
+make a group, a strongly connected component, which is walked as one: each
+summary in it once a pass, until no summary in it gains a source. So the
+cost grows with the size of the group, not exponentially. That is a walk of the source code, not a trace, so it
+has no verdict in progress and no memo, and its answer does not depend on
+which terminator asked first: `TestTraceOrderDoesNotMatter` holds the
+analyzer to the same answer for each terminator, alone and with the others.
+The model's `litCall` is the case of a func literal that returns its
+parameter, whose summary is that one hole. The model has no summary for a
+func literal that does more (see Not modeled below).
+
+`tracing.go` still merges with `some` at two call sites, through
+`verdict.or`: a pointer parameter and a field or element address, both in
+`traceCommon`. The model has neither. Whether a loop can close a cycle
+through one is open, and `Sound.Prov.sound` holds if one does: it would
+cost a false positive, not a missed report.
 
 ## A silent terminator has context on every path (`Sound.lean`, `Value.lean`, `Prog.lean`, `Tracer.lean`, `Adequate.lean`, `Memory.lean`, `Silent.lean`)
 
@@ -244,26 +260,26 @@ catch it.
 | --- | --- | --- | --- |
 | A trace in progress is `neutral` (`memo.go:64`) | `no` reports every loop whose sources have context. `yes` accepts a cycle that no source feeds | `inProgress_no_wrong`, `inProgress_yes_wrong` | "a value in progress is a no" |
 | A verdict is kept only while its frame is on the stack (`memo.go:69`) | A Phi found `yes` while another was in progress is `yes` again once that one is done, though it is `no` | `keepForever_wrong` | "a verdict kept for a frame is used once the frame is gone" |
-| A nil event on a Phi is `neutral` (`tracing.go:227`) | `FalseAlarm` for `var e *Event; if c { e = ….Ctx(ctx) }` | `nilNeutral_needed` | "a nil event on a Phi is a no" |
-| A call that returns nil, `Event.Discard`, is a nil event on a Phi (`tracing.go:227`, #406) | A false alarm for `if c { e = ….Discard() } else { e = ….Ctx(ctx) }`, which `TestDiscardAgreesWithLean` finds | (the guard above) | "a call that returns nil is no nil event on a Phi", "the model takes a call that returns nil for no nil event" |
-| A nil event that a method is called on, or that is logged, is `yes` (`tracing.go:172`, `tracing.go:192`, #406) | `FalseAlarm` for `….Ctx(ctx).Discard().Msg("x")`, which logs nothing | `nilDirect_needed` | "a nil event that a method is called on is a no", "a call that returns nil, read directly, is a no" |
-| Every edge of a Phi must have context (`tracing.go:266`) | `Unsound` for an event with context on one branch only | `phiAll_needed` | "a Phi merges with some" |
-| A fresh context is no context (`tracing.go:198`) | `Unsound` for `.Ctx(context.Background())` | `freshNoCtx_needed` | "a fresh context counts as a context" |
-| `Logger.Output` keeps only the stored sources (`tracing.go:72`) | `Unsound` for a Logger with `Context.Ctx`, past `Output` | `narrow_needed` | "a chain call keeps every source" |
-| A source counts only when the state accepts it (`tracing.go:45`) | `Unsound`, the same program | `accepts_needed` | "a source counts in any state" |
-| A call of a func literal is what that call passes (`traceBoundChain`) | `FalseAlarm` for `id(ctxEvent)` when `id(plain)` is called too | `litArg_needed` | "a func literal call is its returned parameter only" |
-| A func literal parameter has context when every call passes it (`tracing.go:439`) | `Unsound` for a terminator on the parameter, when `id(plain)` and `id(ctxEvent)` are called | `argsAll_needed` | "a func literal parameter has context when one call passes it" |
+| A nil event on a Phi is `neutral` (`tracing.go:233`) | `FalseAlarm` for `var e *Event; if c { e = ….Ctx(ctx) }` | `nilNeutral_needed` | "a nil event on a Phi is a no" |
+| A call that returns nil, `Event.Discard`, is a nil event on a Phi (`tracing.go:233`, #406) | A false alarm for `if c { e = ….Discard() } else { e = ….Ctx(ctx) }`, which `TestDiscardAgreesWithLean` finds | (the guard above) | "a call that returns nil is no nil event on a Phi", "the model takes a call that returns nil for no nil event" |
+| A nil event that a method is called on, or that is logged, is `yes` (`tracing.go:178`, `tracing.go:198`, #406) | `FalseAlarm` for `….Ctx(ctx).Discard().Msg("x")`, which logs nothing | `nilDirect_needed` | "a nil event that a method is called on is a no", "a call that returns nil, read directly, is a no" |
+| Every edge of a Phi must have context (`tracing.go:272`) | `Unsound` for an event with context on one branch only | `phiAll_needed` | "a Phi merges with some" |
+| A fresh context is no context (`tracing.go:204`) | `Unsound` for `.Ctx(context.Background())` | `freshNoCtx_needed` | "a fresh context counts as a context" |
+| `Logger.Output` keeps only the stored sources (`tracing.go:73`) | `Unsound` for a Logger with `Context.Ctx`, past `Output` | `narrow_needed` | "a chain call keeps every source" |
+| A source counts only when the state accepts it (`tracing.go:46`) | `Unsound`, the same program | `accepts_needed` | "a source counts in any state" |
+| A call of a func literal is what that call passes (`traceLiteralSource`) | `FalseAlarm` for `id(ctxEvent)` when `id(plain)` is called too | `litArg_needed` | "a func literal call is its returned parameter only" |
+| A func literal parameter has context when every call passes it (`tracing.go:445`) | `Unsound` for a terminator on the parameter, when `id(plain)` and `id(ctxEvent)` are called | `argsAll_needed` | "a func literal parameter has context when one call passes it" |
 | A store that writes the place on every run ends the walk (`store.go:2337`) | `FalseAlarm` for `h.a = plain; h.a = ctx; h.a.Msg()` | `mustStop_needed` | "a store that writes the place on every run does not end the walk" |
 | A store that may write the place does not end it (`store.go:2334`) | `Unsound` for `arr[0] = plain; arr[n] = ctx; arr[0].Msg()`, with `n` 1 | `mayContinues_needed` | "a store that may write the place ends the walk" |
 | A store to another field or element is not one of the values (`place.go:200`) | `FalseAlarm` for `h.a = ctx; h.b = plain; h.a.Msg()` | `disjoint_needed` | "a store to another field or element is one of the values the read sees" |
 | The walk ends where the variable is made (`store.go:2322`) | `FalseAlarm` for a struct made in a loop, read before the store that follows it | `allocStops_needed` | "the declaration of a variable does not end the walk" |
 | What a variable holds before a store is a nil event, `neutral` (`store.go:2322`) | `FalseAlarm` for `var h holder; if c { h.a = ctxEvent }; h.a.Msg()` | `zeroNeutral_needed` | "the zero value of a variable is not a nil event" |
 | A path to the entry of the function reads what the caller left, which is a `no` (`store.go:2276`) | `Unsound` for `if c { q.a = ctxEvent }; q.a.Msg()` with `q` a parameter | `entryUnknown_needed` | "a path to the entry of the function carries nothing" |
-| Every value that a read sees must have context (`tracing.go:373`) | `Unsound` for a field that holds a ctx event on one branch and a plain one on the other | `storesAll_needed` | "the stores that reach a read merge with some" |
-| A nil event that is stored is `neutral` (`tracing.go:391`) | `FalseAlarm` for `if c { h.a = nil } else { h.a = ctxEvent }` | `nilStore_needed` | "a nil event that is stored is a no" |
+| Every value that a read sees must have context (`tracing.go:379`) | `Unsound` for a field that holds a ctx event on one branch and a plain one on the other | `storesAll_needed` | "the stores that reach a read merge with some" |
+| A nil event that is stored is `neutral` (`tracing.go:397`) | `FalseAlarm` for `if c { h.a = nil } else { h.a = ctxEvent }` | `nilStore_needed` | "a nil event that is stored is a no" |
 | An element at a parameter is the same element wherever it is met (`store.go:2577`) | `FalseAlarm` for `arr[1] = plain; arr[n] = ctx; arr[n].Msg()` | `onceSame_needed` | "an index that is a parameter is not one value" |
 | An element at a counter of a loop is not one value (`store.go:2577`) | `Unsound` for `arr[0] = plain; arr[i] = ctx; arr[j].Msg()`, with `i` 1 and `j` 0 | `manyNotOnce_needed` | "an index that a loop computes again is one value" |
-| A variable that a closure captures holds what reaches its calls (`resolve.go:214`) | `FalseAlarm` for `e = ctxEvent; g := func() { e.Msg("x") }; g()` | `capturedKnown_needed` | "a variable that a closure captures is unknown to it" |
+| A variable that a closure captures holds what reaches its calls (`resolve.go:247`) | `FalseAlarm` for `e = ctxEvent; g := func() { e.Msg("x") }; g()` | `capturedKnown_needed` | "a variable that a closure captures is unknown to it" |
 | A closure that is only called reads what reaches each call, not where it is made (`store.go:1897`) | `Unsound` for `e = ctxEvent; g := func() { e.Msg("x") }; e = plain; g()` | `atCalls_needed` | "a closure that is only called reads what reaches where it is made" |
 | A closure that is called twice reads what reaches both calls (`store.go:1898`) | `Unsound` for `e = plain; g(); e = ctxEvent; g()` | `allCalls_needed` | "a closure that is called twice reads what reaches the last call only" |
 | A closure that is only deferred reads what reaches the returns after the `defer` (`store.go:1893`) | `FalseAlarm` for `e = plain; defer g(); e = ctxEvent` | `deferAtReturns_needed` | "a closure that is only deferred reads what reaches the defer" |
@@ -287,7 +303,14 @@ of the tracer. `alt_cycle_entry_matters` shows what it costs when it fails.
   variable declared in a loop, that have parameters or results,
   that write what they capture (`closureStore_needed`), or that are nested,
   and func literals that return more than their parameter. The exporter
-  refuses them. A closure passed to a call is modeled only for a call that is
+  refuses them. So the summary of a func literal (`summarizeLiteral`) is in
+  the model only for one that returns its parameter: a chain on it, a Phi, a
+  read back from memory, a call of another func literal, and recursion are
+  held to the `iife` fixtures and `TestTraceOrderDoesNotMatter`, and the
+  controls "a func literal's summary takes a call of a func literal for a
+  value", "a group of func literals is walked once", "a summary in a group
+  is not walked again on the next pass" and "a pointer parameter returned is
+  traced through every call". A closure passed to a call is modeled only for a call that is
   given closures and nothing else.
 * `Ctx` calls in place, past what the section below covers: an origin in a
   loop, the entry check, memory, closures and func literals next to a `Ctx`

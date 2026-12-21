@@ -837,6 +837,366 @@ func goodFuncLiteralReturnsParamInNestedLoop(ctx context.Context, c0, c1 bool) {
 	e.Msg("after the branch") // OK - an event with ctx, or the nil event, which logs nothing
 }
 
+// A func literal that calls itself, calls another func literal, or returns
+// a Phi of its parameter returns what this call passes, whatever its other
+// calls pass (#441).
+func goodFuncLiteralRecursive(ctx context.Context, logger zerolog.Logger) {
+	var f func(e *zerolog.Event, n int) *zerolog.Event
+	f = func(e *zerolog.Event, n int) *zerolog.Event {
+		if n == 0 {
+			return e
+		}
+		return f(e, n-1)
+	}
+	// Another call, without ctx
+	_ = f(logger.Warn(), 3)
+	f(logger.Info().Ctx(ctx), 3).Msg("recursive") // OK - every depth returns this argument
+}
+
+func badFuncLiteralRecursiveBaseCaseWithoutCtx(ctx context.Context, logger zerolog.Logger) {
+	var f func(e *zerolog.Event, n int) *zerolog.Event
+	f = func(e *zerolog.Event, n int) *zerolog.Event {
+		if n == 0 {
+			return logger.Warn()
+		}
+		return f(e, n-1)
+	}
+	f(logger.Info().Ctx(ctx), 3).Msg("base case without ctx") // want `zerolog call chain missing .Ctx\(ctx\)`
+}
+
+func badFuncLiteralRecursivePassesAnother(ctx context.Context, logger zerolog.Logger) {
+	var f func(e *zerolog.Event, n int) *zerolog.Event
+	f = func(e *zerolog.Event, n int) *zerolog.Event {
+		if n == 0 {
+			return e
+		}
+		return f(logger.Warn(), n-1)
+	}
+	f(logger.Info().Ctx(ctx), 3).Msg("recursive call without ctx") // want `zerolog call chain missing .Ctx\(ctx\)`
+}
+
+func badFuncLiteralRecursiveCallWithoutCtx(ctx context.Context, logger zerolog.Logger) {
+	var f func(e *zerolog.Event, n int) *zerolog.Event
+	f = func(e *zerolog.Event, n int) *zerolog.Event {
+		if n == 0 {
+			return e
+		}
+		return f(e, n-1)
+	}
+	_ = f(logger.Info().Ctx(ctx), 3)
+	f(logger.Warn(), 3).Msg("this call without ctx") // want `zerolog call chain missing .Ctx\(ctx\)`
+}
+
+// The event without ctx is two calls deep: x is e on the next call, and
+// logger.Warn() on the one after.
+func badFuncLiteralRecursiveSwapsTwoDeep(ctx context.Context, logger zerolog.Logger, n int) {
+	var f func(e, x *zerolog.Event, n int) *zerolog.Event
+	f = func(e, x *zerolog.Event, n int) *zerolog.Event {
+		if n == 0 {
+			return e
+		}
+		return f(x, logger.Warn(), n-1)
+	}
+	c := logger.Info().Ctx(ctx)
+	f(c, c, n).Msg("two calls deep") // want `zerolog call chain missing .Ctx\(ctx\)`
+}
+
+func goodFuncLiteralRecursiveSwaps(ctx context.Context, logger zerolog.Logger, n int) {
+	var f func(e, x *zerolog.Event, n int) *zerolog.Event
+	f = func(e, x *zerolog.Event, n int) *zerolog.Event {
+		if n == 0 {
+			return e
+		}
+		return f(x, e, n-1)
+	}
+	_ = f(logger.Warn(), logger.Warn(), n)
+	c := logger.Info().Ctx(ctx)
+	f(c, c, n).Msg("swaps its params") // OK - both arguments have ctx
+}
+
+func goodFuncLiteralsCallEachOther(ctx context.Context, logger zerolog.Logger, n int) {
+	var f, g func(e *zerolog.Event, n int) *zerolog.Event
+	f = func(e *zerolog.Event, n int) *zerolog.Event {
+		if n == 0 {
+			return e
+		}
+		return g(e.Str("k", "v"), n-1)
+	}
+	g = func(e *zerolog.Event, n int) *zerolog.Event {
+		return f(e, n-1)
+	}
+	_ = g(logger.Warn(), n)
+	f(logger.Info().Ctx(ctx), n).Msg("call each other") // OK - each returns what it is given
+}
+
+func badFuncLiteralsCallEachOther(ctx context.Context, logger zerolog.Logger, n int) {
+	var f, g func(e *zerolog.Event, n int) *zerolog.Event
+	f = func(e *zerolog.Event, n int) *zerolog.Event {
+		if n == 0 {
+			return e
+		}
+		return g(e, n-1)
+	}
+	g = func(e *zerolog.Event, n int) *zerolog.Event {
+		if n == 1 {
+			return f(logger.Warn(), n-1)
+		}
+		return f(e, n-1)
+	}
+	f(logger.Info().Ctx(ctx), n).Msg("call each other") // want `zerolog call chain missing .Ctx\(ctx\)`
+}
+
+// The event without ctx comes back from f through g two calls deep: f(c, c)
+// calls g(c, Warn), which calls f(c, Warn), then g(Warn, Warn), then
+// f(Warn, Warn), which returns it.
+func badFuncLiteralsCallEachOtherTwoDeep(ctx context.Context, logger zerolog.Logger, n int) {
+	var f, g func(e, x *zerolog.Event, n int) *zerolog.Event
+	f = func(e, x *zerolog.Event, n int) *zerolog.Event {
+		if n == 0 {
+			return e
+		}
+		return g(x, logger.Warn(), n-1)
+	}
+	g = func(a, b *zerolog.Event, n int) *zerolog.Event {
+		return f(a, b, n-1)
+	}
+	c := logger.Info().Ctx(ctx)
+	f(c, c, n).Msg("call each other, two deep") // want `zerolog call chain missing .Ctx\(ctx\)`
+}
+
+func goodFuncLiteralRecursiveFieldOfPointerParam(ctx context.Context, logger zerolog.Logger, n int) {
+	var f func(h *iifeEventHolder, n int) *zerolog.Event
+	f = func(h *iifeEventHolder, n int) *zerolog.Event {
+		if n == 0 {
+			return h.e
+		}
+		return f(h, n-1)
+	}
+	without := iifeEventHolder{logger.Warn()}
+	_ = f(&without, n)
+	withCtx := iifeEventHolder{logger.Info().Ctx(ctx)}
+	f(&withCtx, n).Msg("recursive, field of a pointer param") // OK - every depth reads this holder
+}
+
+func badFuncLiteralRecursiveFieldOfAnotherHolder(ctx context.Context, logger zerolog.Logger, n int) {
+	var f func(h *iifeEventHolder, n int) *zerolog.Event
+	f = func(h *iifeEventHolder, n int) *zerolog.Event {
+		if n == 0 {
+			return h.e
+		}
+		without := iifeEventHolder{logger.Warn()}
+		return f(&without, n-1)
+	}
+	withCtx := iifeEventHolder{logger.Info().Ctx(ctx)}
+	f(&withCtx, n).Msg("recursive, another holder") // want `zerolog call chain missing .Ctx\(ctx\)`
+}
+
+func goodFuncLiteralReturnsAnotherLiteralResult(ctx context.Context, logger zerolog.Logger) {
+	inner := func(e *zerolog.Event) *zerolog.Event { return e }
+	outer := func(e *zerolog.Event) *zerolog.Event { return inner(e) }
+	_ = outer(logger.Warn()) // other calls, without ctx
+	_ = inner(logger.Warn())
+	outer(logger.Info().Ctx(ctx)).Msg("another func literal's result") // OK - inner returns what outer passes
+}
+
+func badFuncLiteralReturnsAnotherLiteralResultWithoutCtx(ctx context.Context, logger zerolog.Logger) {
+	inner := func(e *zerolog.Event) *zerolog.Event { return logger.Warn() }
+	outer := func(e *zerolog.Event) *zerolog.Event { return inner(e) }
+	outer(logger.Info().Ctx(ctx)).Msg("inner returns another event") // want `zerolog call chain missing .Ctx\(ctx\)`
+}
+
+func badFuncLiteralPassesAnotherToLiteral(ctx context.Context, logger zerolog.Logger) {
+	inner := func(e *zerolog.Event) *zerolog.Event { return e }
+	outer := func(e *zerolog.Event) *zerolog.Event { return inner(logger.Warn()) }
+	outer(logger.Info().Ctx(ctx)).Msg("outer passes another event") // want `zerolog call chain missing .Ctx\(ctx\)`
+}
+
+func goodFuncLiteralReturnsPhiOfParam(ctx context.Context, logger zerolog.Logger, c bool) {
+	f := func(e *zerolog.Event) *zerolog.Event {
+		x := e
+		if c {
+			x = e.Str("k", "v")
+		}
+		return x
+	}
+	// Another call, without ctx
+	_ = f(logger.Warn())
+	f(logger.Info().Ctx(ctx)).Msg("a Phi of its param") // OK - both edges are this argument
+}
+
+func badFuncLiteralReturnsPhiWithAnotherEvent(ctx context.Context, logger zerolog.Logger, c bool) {
+	f := func(e *zerolog.Event) *zerolog.Event {
+		x := e
+		if c {
+			x = logger.Warn()
+		}
+		return x
+	}
+	f(logger.Info().Ctx(ctx)).Msg("a Phi with another event") // want `zerolog call chain missing .Ctx\(ctx\)`
+}
+
+func badFuncLiteralReturnsPhiOfParamWithoutCtx(ctx context.Context, logger zerolog.Logger, c bool) {
+	f := func(e *zerolog.Event) *zerolog.Event {
+		x := e
+		if c {
+			x = e.Str("k", "v")
+		}
+		return x
+	}
+	_ = f(logger.Info().Ctx(ctx))
+	f(logger.Warn()).Msg("a Phi of its param, this call without ctx") // want `zerolog call chain missing .Ctx\(ctx\)`
+}
+
+// A func literal that reads an event it captures returns that event, not
+// the argument.
+func badFuncLiteralReturnsCapturedThroughClosure(ctx context.Context, logger zerolog.Logger) {
+	w := logger.Warn()
+	f := func(e *zerolog.Event) *zerolog.Event {
+		g := func() *zerolog.Event { return w }
+		return g()
+	}
+	f(logger.Info().Ctx(ctx)).Msg("captured event") // want `zerolog call chain missing .Ctx\(ctx\)`
+}
+
+// The #408 loop, with a func literal that returns its parameter through a
+// struct. The terminator after the call in the loop was silent alone, and
+// reported when the one before the call was traced first (#441).
+func goodFuncLiteralReturnsParamInStructInLoop(ctx context.Context, logger zerolog.Logger, n int) {
+	id := func(e *zerolog.Event) *zerolog.Event {
+		h := iifeEventHolder{e}
+		return h.e
+	}
+	_ = id(logger.Info()) // another call, without ctx
+	l := logger.With().Ctx(ctx).Logger()
+	e := l.Info()
+	for range n {
+		e.Msg("before the call in the loop") // OK - every event here has ctx
+		e = id(e)
+	}
+	e.Msg("after the loop") // OK - every event here has ctx
+}
+
+func badFuncLiteralReturnsAnotherInStructInLoop(ctx context.Context, logger zerolog.Logger, n int) {
+	id := func(e *zerolog.Event) *zerolog.Event {
+		h := iifeEventHolder{logger.Warn()}
+		return h.e
+	}
+	l := logger.With().Ctx(ctx).Logger()
+	e := l.Info()
+	for range n {
+		e.Msg("before the call in the loop") // want `zerolog call chain missing .Ctx\(ctx\)`
+		e = id(e)
+	}
+	e.Msg("after the loop") // want `zerolog call chain missing .Ctx\(ctx\)`
+}
+
+func goodFuncLiteralsInLoop(ctx context.Context, logger zerolog.Logger, n int, c bool) {
+	inner := func(e *zerolog.Event) *zerolog.Event { return e }
+	outer := func(e *zerolog.Event) *zerolog.Event { return inner(e) }
+	phi := func(e *zerolog.Event) *zerolog.Event {
+		x := e
+		if c {
+			x = e.Str("k", "v")
+		}
+		return x
+	}
+	_ = outer(logger.Warn()) // other calls, without ctx
+	_ = phi(logger.Warn())
+	l := logger.With().Ctx(ctx).Logger()
+	e := l.Info()
+	for range n {
+		e.Msg("top of the loop") // OK - every event here has ctx
+		e = outer(e)
+		e.Msg("between the calls") // OK - every event here has ctx
+		e = phi(e)
+	}
+	e.Msg("after the loop") // OK - every event here has ctx
+}
+
+// A func literal that returns its pointer parameter returns the pointer this
+// call passes, with what the func literal stores there, whatever its other
+// calls pass.
+func goodFuncLiteralReturnsPointerParam(ctx context.Context, logger, other zerolog.Logger) {
+	tag := func(l *zerolog.Logger) *zerolog.Logger {
+		l.UpdateContext(func(c zerolog.Context) zerolog.Context { return c.Str("k", "v") })
+		return l
+	}
+	withCtx := logger.With().Ctx(ctx).Logger()
+	_ = tag(&other)
+	tag(&withCtx).Info().Msg("pointer param returned") // OK - withCtx has ctx
+}
+
+func badFuncLiteralReturnsPointerParam(ctx context.Context, logger, other zerolog.Logger) {
+	tag := func(l *zerolog.Logger) *zerolog.Logger {
+		l.UpdateContext(func(c zerolog.Context) zerolog.Context { return c.Str("k", "v") })
+		return l
+	}
+	withCtx := logger.With().Ctx(ctx).Logger()
+	_ = tag(&withCtx)
+	tag(&other).Info().Msg("pointer param returned") // want `zerolog call chain missing .Ctx\(ctx\)`
+}
+
+func goodFuncLiteralSetsPointerParam(ctx context.Context, logger zerolog.Logger) {
+	set := func(l *zerolog.Logger) *zerolog.Logger {
+		*l = l.With().Ctx(ctx).Logger()
+		return l
+	}
+	set(&logger).Info().Msg("pointer param set") // OK - set stores a logger with ctx there
+}
+
+func badFuncLiteralOverwritesPointerParam(ctx context.Context, logger, other zerolog.Logger) {
+	clobber := func(l *zerolog.Logger) *zerolog.Logger {
+		*l = other
+		return l
+	}
+	withCtx := logger.With().Ctx(ctx).Logger()
+	clobber(&withCtx).Info().Msg("pointer param overwritten") // want `zerolog call chain missing .Ctx\(ctx\)`
+}
+
+func goodFuncLiteralReturnsPointerParamNested(ctx context.Context, logger, other zerolog.Logger) {
+	inner := func(p *zerolog.Logger) *zerolog.Logger { return p }
+	outer := func(p *zerolog.Logger) *zerolog.Logger { return inner(p) }
+	withCtx := logger.With().Ctx(ctx).Logger()
+	_ = inner(&other)
+	outer(&withCtx).Info().Msg("pointer param through two func literals") // OK - withCtx has ctx
+}
+
+// Three func literals that call each other in a ring are summed up as one
+// group.
+func goodFuncLiteralsInRing(ctx context.Context, logger zerolog.Logger, n int) {
+	var f, g, h func(e *zerolog.Event, n int) *zerolog.Event
+	f = func(e *zerolog.Event, n int) *zerolog.Event {
+		if n == 0 {
+			return e
+		}
+		return g(e, n-1)
+	}
+	g = func(e *zerolog.Event, n int) *zerolog.Event { return h(e, n-1) }
+	h = func(e *zerolog.Event, n int) *zerolog.Event { return f(e.Str("k", "v"), n-1) }
+	_ = h(logger.Warn(), n)
+	g(logger.Info().Ctx(ctx), n).Msg("ring") // OK - each returns what it is given
+}
+
+func badFuncLiteralsInRing(ctx context.Context, logger zerolog.Logger, n int) {
+	var f, g, h func(e *zerolog.Event, n int) *zerolog.Event
+	f = func(e *zerolog.Event, n int) *zerolog.Event {
+		if n == 0 {
+			return e
+		}
+		return g(e, n-1)
+	}
+	g = func(e *zerolog.Event, n int) *zerolog.Event { return h(e, n-1) }
+	h = func(e *zerolog.Event, n int) *zerolog.Event {
+		if n == 1 {
+			return logger.Warn()
+		}
+		return f(e, n-1)
+	}
+	// A func literal outside the ring calls into it
+	k := func(e *zerolog.Event) *zerolog.Event { return f(e, n) }
+	k(logger.Info().Ctx(ctx)).Msg("ring, one without ctx") // want `zerolog call chain missing .Ctx\(ctx\)`
+}
+
 func badIIFEEventParam(ctx context.Context, logger zerolog.Logger) {
 	func(e *zerolog.Event) {
 		e.Msg("iife param") // want `zerolog call chain missing .Ctx\(ctx\)`
