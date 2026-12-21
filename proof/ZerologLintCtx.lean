@@ -22,3 +22,4 @@ import ZerologLintCtx.Chain
 import ZerologLintCtx.Abstract
 import ZerologLintCtx.AbstractExec
 import ZerologLintCtx.AbstractSound
+import ZerologLintCtx.AbstractCall

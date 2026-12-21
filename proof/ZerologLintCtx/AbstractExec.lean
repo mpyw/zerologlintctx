@@ -509,7 +509,8 @@ def callTransferExec (c : ExecCtx) (s : EState) (x : Nat) (e : Entry)
             | .nil => e.result != .event
             | .addr _ => e.result != .event)
          then [.obj (.site x)] else []) ++
-        (if rv.contains .nil && e.result == .event then [.nil] else []) ++
+        (if (rv.contains .nil || rv.contains .unknown) &&
+            e.result == .event then [.nil] else []) ++
         (if rv.any (fun t => match t with | .addr _ => true | _ => false)
          then [.unknown] else [])
       (joinProvExec c (joinSiteCellsExec c s x)
