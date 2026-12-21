@@ -752,10 +752,22 @@ def strongObject (p : Prog) (x : Nat) : Bool :=
      | some b => !(p.following b).contains b
      | none => false)
 
+/-- Whether a call makes a new object at its own site: a copy, a
+handoff, a `Ctx` call that returns a copy, and the functions that build
+a value. A chain method of `Event` returns its receiver and makes
+nothing, and `Event.Discard` returns nil. -/
+def makesObject (e : Entry) : Bool :=
+  match e.effect with
+  | .copiesSlot | .dropsSlot | .setsSlot false | .emptySlot
+  | .fromGlobal | .returnsStored => true
+  | _ => false
+
 /-- The instruction that made the event a receiver is, back through
 the methods that return their receiver and the `Ctx` calls in place:
-the origin of a chain. A receiver read from memory, a Phi and a func
-literal's result have no origin here, and their updates join. -/
+the origin of a chain. A receiver read from memory, a Phi, a func
+literal's result and a call that makes no object — an unrelated
+result, a nil result, a terminator — have no origin here, and their
+updates join. -/
 def chainOrigin (p : Prog) : Nat → Nat → Option Nat
   | 0, _ => none
   | f + 1, y =>
@@ -765,9 +777,13 @@ def chainOrigin (p : Prog) : Nat → Nat → Option Nat
       | some e =>
         if e.effect = .returnsSelf ∨ e.effect = .setsSlot true then
           chainOrigin p f r
-        else some y
-      | none => some y
-    | some (.call _ none _) => some y
+        else if makesObject e then some y
+        else none
+      | none => none
+    | some (.call ei none _) =>
+      match catalog[ei]? with
+      | some e => if makesObject e then some y else none
+      | none => none
     | _ => none
 
 /-- The object `o` may have its provenance replaced by an in-place
@@ -855,16 +871,6 @@ def derivedProvs (e : Entry) (ctx : CtxVal) (ps : ProvSet) : ProvSet :=
   | .returnsStored => fun q =>
       (q = .stored ∧ ctx .other) ∨ (q = .fresh ∧ ctx .fresh)
   | _ => ProvSet.empty
-
-/-- Whether a call makes a new object at its own site: a copy, a
-handoff, a `Ctx` call that returns a copy, and the functions that build
-a value. A chain method of `Event` returns its receiver and makes
-nothing, and `Event.Discard` returns nil. -/
-def makesObject (e : Entry) : Bool :=
-  match e.effect with
-  | .copiesSlot | .dropsSlot | .setsSlot false | .emptySlot
-  | .fromGlobal | .returnsStored => true
-  | _ => false
 
 /-! ## Transfers
 

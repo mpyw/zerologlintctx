@@ -80,6 +80,7 @@ import ZerologLintCtx
 #print axioms ZerologLintCtx.Abstract.Inv.reachTok_of_CReachVal
 #print axioms ZerologLintCtx.Abstract.Inv.root_addr
 #print axioms ZerologLintCtx.Abstract.Inv.step_call_aux
+#print axioms ZerologLintCtx.Abstract.Inv.step_call_heap_same
 #print axioms ZerologLintCtx.Abstract.Inv.step_call_same_R
 #print axioms ZerologLintCtx.Abstract.Inv.step_deferFn
 #print axioms ZerologLintCtx.Abstract.Inv.step_enter
@@ -160,7 +161,12 @@ import ZerologLintCtx
 #print axioms ZerologLintCtx.Abstract.cellCover_root_self
 #print axioms ZerologLintCtx.Abstract.cellCover_self
 #print axioms ZerologLintCtx.Abstract.cells_le_next_of_transfer
+#print axioms ZerologLintCtx.Abstract.chainOrigin_add
 #print axioms ZerologLintCtx.Abstract.chainOrigin_call
+#print axioms ZerologLintCtx.Abstract.chainOrigin_call_back
+#print axioms ZerologLintCtx.Abstract.chainOrigin_call_making
+#print axioms ZerologLintCtx.Abstract.chainOrigin_call_none
+#print axioms ZerologLintCtx.Abstract.chainOrigin_succ
 #print axioms ZerologLintCtx.Abstract.closeIter_closed
 #print axioms ZerologLintCtx.Abstract.closed_abstractStates
 #print axioms ZerologLintCtx.Abstract.closed_preFix
@@ -327,6 +333,7 @@ import ZerologLintCtx
 #print axioms ZerologLintCtx.Abstract.transfer_vals_token_origin
 #print axioms ZerologLintCtx.Abstract.vals_kind_abstractStates
 #print axioms ZerologLintCtx.Abstract.vals_mkClosure_abstractStates
+#print axioms ZerologLintCtx.Abstract.vals_next_call
 #print axioms ZerologLintCtx.Abstract.vals_root_abstractStates
 #print axioms ZerologLintCtx.Abstract.vals_unknown_abstractStates
 #print axioms ZerologLintCtx.Abstract.wf_instr_op

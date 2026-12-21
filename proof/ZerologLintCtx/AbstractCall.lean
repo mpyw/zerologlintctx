@@ -143,7 +143,9 @@ theorem callTransfer_prov_old {p : Prog} {s : AState} {x : Nat}
     {e : Entry} {recv : Option Nat} {ctx : CtxVal}
     (hcond : recv ≠ none ∨ e.recv = .none) {o : AObj}
     {q : Provenance} (hq : s.prov o q)
-    (hstrong : ∀ r, recv = some r →
+    (hstrong : e.effect = .setsSlot true ∨
+        e.effect = .returnsNil →
+      ∀ r, recv = some r →
       ¬ (strongProvObject p r o ∧
         (∀ t, s.vals r t ↔ t = .obj o))) :
     (callTransfer p s x e recv ctx).prov o q := by
@@ -173,14 +175,14 @@ theorem callTransfer_prov_old {p : Prog} {s : AState} {x : Nat}
       · simp only [heff, AState.setVal]
         by_cases hst : strongProvObject p r o ∧
             (∀ t, s.vals r t ↔ t = .obj o)
-        · exact absurd hst (hstrong r rfl)
+        · exact absurd hst (hstrong (Or.inl heff) r rfl)
         · simp only [hst, if_false]
           exact Or.inl hq
     | returnsNil =>
       simp only [heff, AState.setVal]
       by_cases hst : strongProvObject p r o ∧
           (∀ t, s.vals r t ↔ t = .obj o)
-      · exact absurd hst (hstrong r rfl)
+      · exact absurd hst (hstrong (Or.inr heff) r rfl)
       · simp only [hst, if_false]
         exact Or.inl hq
     | updatesInPlace =>
@@ -575,7 +577,9 @@ theorem Inv.prov_next_call_old {p : Prog} {s : CState} (h : Inv p s)
       p.ops[x]? = some (.call ei' (some r) fresh') →
       ∃ t, (abstractStates p (s.blk, s.idx)).vals r t)
     {o : AObj} {q : Provenance} (hq : h.a.prov o q)
-    (hstrong : ∀ r, recv = some r →
+    (hstrong : e.effect = .setsSlot true ∨
+        e.effect = .returnsNil →
+      ∀ r, recv = some r →
       ¬ (strongProvObject p r o ∧
         (∀ t, h.a.vals r t ↔ t = .obj o))) :
     (abstractStates p (s.blk, s.idx + 1)).prov o q := by
@@ -586,8 +590,8 @@ theorem Inv.prov_next_call_old {p : Prog} {s : CState} (h : Inv p s)
   apply callTransfer_prov_old hcond
   · rw [← h.a_eq_of_instr hx]
     exact hq
-  · intro r hr hst
-    apply hstrong r hr
+  · intro heff r hr hst
+    apply hstrong heff r hr
     refine ⟨hst.1, fun t => ?_⟩
     rw [h.a_eq_of_instr hx]
     exact hst.2 t
@@ -709,6 +713,7 @@ theorem Inv.step_call_same_R {p : Prog} (hwf : p.wf = true)
         (abstractStates p (s.blk, s.idx + 1)) w T →
       w = (if x = x then res.getD (s.env x) else s.env x) →
       T = (abstractStates p (s.blk, s.idx + 1)).vals x →
+      ((x ≠ x ∧ s.defs x) ∨ (x = x ∧ res.isSome)) →
       (∃ T₀, Holder p h.R s h.a w T₀ ∧ (∀ t, T₀ t → T t) ∧
         ∃ tok, T₀ tok ∧ ValToken p h.R s.iv w tok) ∨
       HolderDirect p h.R (callNext s x res heap')
@@ -719,6 +724,7 @@ theorem Inv.step_call_same_R {p : Prog} (hwf : p.wf = true)
         (abstractStates p (s.blk, s.idx + 1)) w T →
       w = (if x = x then res.getD (s.env x) else s.env x) →
       T = (abstractStates p (s.blk, s.idx + 1)).vals x →
+      ((x ≠ x ∧ s.defs x) ∨ (x = x ∧ res.isSome)) →
       (∃ T₀, Holder2 p h.R s h.a w T₀ ∧ (∀ t, T₀ t → T t) ∧
         ∃ tok, T₀ tok ∧ ValToken p h.R s.iv w tok) ∨
       HolderDirect p h.R (callNext s x res heap')
@@ -726,6 +732,7 @@ theorem Inv.step_call_same_R {p : Prog} (hwf : p.wf = true)
         (h.ghost.seqExec (s.blk, s.idx)) w T)
     (halphaAddress_env : ∀ T, AddressOnly T →
       T = (abstractStates p (s.blk, s.idx + 1)).vals x →
+      ((x ≠ x ∧ s.defs x) ∨ (x = x ∧ res.isSome)) →
       ∀ inst path,
         (if x = x then res.getD (s.env x) else s.env x) =
           .addr inst path →
@@ -743,6 +750,7 @@ theorem Inv.step_call_same_R {p : Prog} (hwf : p.wf = true)
     (halphaCells_env : ∀ inst path o path', h.R inst o →
       PathCorr s.iv path path' →
       ∀ T path₀, T = (abstractStates p (s.blk, s.idx + 1)).vals x →
+        ((x ≠ x ∧ s.defs x) ∨ (x = x ∧ res.isSome)) →
         (if x = x then res.getD (s.env x) else s.env x) =
           .addr inst path₀ →
       (∃ o' path'', T (.addr ⟨o', path''⟩) ∧ h.R inst o' ∧
@@ -834,7 +842,7 @@ theorem Inv.step_call_same_R {p : Prog} (hwf : p.wf = true)
       ⟨m, e', env, defs, v, known, rfl, -, hm, -, -, -, -, -⟩ |
       ⟨c, inst, path, hT, hR, hpath, hcell, hload⟩
     · rcases hv with rfl | ⟨param, arg, hlit, -⟩
-      · exact horigin_env w T hholder hw hT
+      · exact horigin_env w T hholder hw hT hdefs
       · rw [hop] at hlit
         cases hlit
     · rw [hop] at hm
@@ -851,7 +859,7 @@ theorem Inv.step_call_same_R {p : Prog} (hwf : p.wf = true)
       ⟨m, e', env, defs, v, known, rfl, -, hm, -, -, -, -, -⟩ |
       ⟨c, inst, path, hT, hR, hpath, hcell⟩
     · rcases hv with rfl | ⟨param, arg, hlit, -⟩
-      · exact horigin2_env w T hholder hw hT
+      · exact horigin2_env w T hholder hw hT hdefs
       · rw [hop] at hlit
         cases hlit
     · rw [hop] at hm
@@ -864,13 +872,14 @@ theorem Inv.step_call_same_R {p : Prog} (hwf : p.wf = true)
     have horigin : (∃ T₀, Holder p h.R s h.a w T₀ ∧
         ∀ t, T₀ t → T t) ∨
         (w = (if x = x then res.getD (s.env x) else s.env x) ∧
-          T = (abstractStates p (s.blk, s.idx + 1)).vals x) := by
+          T = (abstractStates p (s.blk, s.idx + 1)).vals x ∧
+          ((x ≠ x ∧ s.defs x) ∨ (x = x ∧ res.isSome))) := by
       cases hholder with
       | env hdefs hok =>
         rename_i v
         by_cases hvx : v = x
         · subst hvx
-          exact Or.inr ⟨rfl, rfl⟩
+          exact Or.inr ⟨rfl, rfl, hdefs⟩
         · rcases hdefs with ⟨-, hdefs⟩ | ⟨hcon, -⟩
           · refine Or.inl ⟨h.a.vals v, ?_,
               fun t ht => hvals_next v hvx t ht⟩
@@ -903,7 +912,7 @@ theorem Inv.step_call_same_R {p : Prog} (hwf : p.wf = true)
           exact Or.inl ⟨_, Holder.snap hdefs hm henv_old hdefs' hr,
             fun t ht => ht⟩
         · exact absurd hcon hmx
-    rcases horigin with ⟨T₀, hholder₀, hsub⟩ | ⟨hw', hT⟩
+    rcases horigin with ⟨T₀, hholder₀, hsub⟩ | ⟨hw', hT, hdefs'⟩
     · have haddr₀ : AddressOnly T₀ :=
         fun t ht => haddrOnly t (hsub t ht)
       obtain ⟨o, path', htok, hval, hread⟩ :=
@@ -918,7 +927,7 @@ theorem Inv.step_call_same_R {p : Prog} (hwf : p.wf = true)
         · exact Or.inr (hcells_next _ _ ha)
     · subst hw'
       rw [hw]
-      exact halphaAddress_env T haddrOnly hT inst path hw
+      exact halphaAddress_env T haddrOnly hT hdefs' inst path hw
   · intro r known inst hr hdefs henv hRr path path' hpath
     have hrx : r ≠ x := by
       intro hcon
@@ -942,13 +951,14 @@ theorem Inv.step_call_same_R {p : Prog} (hwf : p.wf = true)
     have horigin : (∃ T₀, Holder2 p h.R s h.a w T₀ ∧
         ∀ t, T₀ t → T t) ∨
         (w = (if x = x then res.getD (s.env x) else s.env x) ∧
-          T = (abstractStates p (s.blk, s.idx + 1)).vals x) := by
+          T = (abstractStates p (s.blk, s.idx + 1)).vals x ∧
+          ((x ≠ x ∧ s.defs x) ∨ (x = x ∧ res.isSome))) := by
       cases hholder with
       | env hdefs hok =>
         rename_i v
         by_cases hvx : v = x
         · subst hvx
-          exact Or.inr ⟨rfl, rfl⟩
+          exact Or.inr ⟨rfl, rfl, hdefs⟩
         · rcases hdefs with ⟨-, hdefs⟩ | ⟨hcon, -⟩
           · refine Or.inl ⟨h.a.vals v, ?_,
               fun t ht => hvals_next v hvx t ht⟩
@@ -979,7 +989,7 @@ theorem Inv.step_call_same_R {p : Prog} (hwf : p.wf = true)
           exact Or.inl ⟨_, Holder2.snap hdefs hm henv_old hdefs' hr,
             fun t ht => ht⟩
         · exact absurd hcon hmx
-    rcases horigin with ⟨T₀, hholder₀, hsub⟩ | ⟨hw', hT⟩
+    rcases horigin with ⟨T₀, hholder₀, hsub⟩ | ⟨hw', hT, hdefs'⟩
     · rcases h.alpha.2.2.2.2.2 inst path o path' hR hpath w T₀ path₀
           hholder₀ hw with
         ⟨o', path'', htok, hR₀, hsome, hnone⟩ |
@@ -1004,7 +1014,7 @@ theorem Inv.step_call_same_R {p : Prog} (hwf : p.wf = true)
           · exact Or.inr (Or.inl (hcells_next _ _ ha))
           · exact Or.inr (Or.inr ha)
     · subst hw'
-      exact halphaCells_env inst path o path' hR hpath T path₀ hT hw
+      exact halphaCells_env inst path o path' hR hpath T path₀ hT hdefs' hw
   · intro inst path o path' hR hpath
     obtain ⟨hsome, hnone⟩ := h.alphaCellsToken inst path o path'
       hR hpath
@@ -1014,6 +1024,351 @@ theorem Inv.step_call_same_R {p : Prog} (hwf : p.wf = true)
     · rcases hnone hw with ha | ha
       · exact Or.inl (hcells_next _ _ ha)
       · exact Or.inr (hcells_next _ _ ha)
+
+
+/-- A call that leaves the heap as it was and strongly updates no
+object: provenance only grows, so holder fine and the exception
+witness carry over.  The caller supplies the reading of the
+result value, where a holder of it comes from, its address
+reading, and the latest allocation of a chain receiver it
+leaves. -/
+theorem Inv.step_call_heap_same {p : Prog} (hwf : p.wf = true)
+    (hshape : Shape p) {s : CState} (h : Inv p s)
+    {x ei : Nat} {recv : Option Nat} {fresh : Bool} {e : Entry}
+    {res : Option CVal}
+    (hx : (instrsOf p s.blk)[s.idx]? = some x)
+    (hop : p.ops[x]? = some (.call ei recv fresh))
+    (hcat : catalog[ei]? = some e)
+    (hrecv : match recv with
+      | none => e.recv = .none
+      | some r => e.recv ≠ .none ∧ s.defs r)
+    (hstrong_neg : e.effect = .setsSlot true ∨
+        e.effect = .returnsNil →
+      ∀ o r, recv = some r →
+      ¬ (strongProvObject p r o ∧
+        (∀ t, h.a.vals r t ↔ t = .obj o)))
+    (halphaVals_new : ∀ v, v = x ∨
+        (∃ param arg, p.ops[x]? = some (.litCall param arg) ∧
+          v = param) →
+      ((v ≠ x ∧ s.defs v) ∨ (v = x ∧ res.isSome)) →
+      ∃ t, ValToken p h.R s.iv
+          (if v = x then res.getD (s.env v) else s.env v) t ∧
+        (abstractStates p (s.blk, s.idx + 1)).vals v t)
+    (horigin_env : ∀ w T,
+      Holder p h.R (callNext s x res s.heap)
+        (abstractStates p (s.blk, s.idx + 1)) w T →
+      w = (if x = x then res.getD (s.env x) else s.env x) →
+      T = (abstractStates p (s.blk, s.idx + 1)).vals x →
+      ((x ≠ x ∧ s.defs x) ∨ (x = x ∧ res.isSome)) →
+      (∃ T₀, Holder p h.R s h.a w T₀ ∧ (∀ t, T₀ t → T t) ∧
+        ∃ tok, T₀ tok ∧ ValToken p h.R s.iv w tok) ∨
+      HolderDirect p h.R (callNext s x res s.heap)
+        (abstractStates p (s.blk, s.idx + 1))
+        (h.ghost.seqExec (s.blk, s.idx)) w T)
+    (horigin2_env : ∀ w T,
+      Holder2 p h.R (callNext s x res s.heap)
+        (abstractStates p (s.blk, s.idx + 1)) w T →
+      w = (if x = x then res.getD (s.env x) else s.env x) →
+      T = (abstractStates p (s.blk, s.idx + 1)).vals x →
+      ((x ≠ x ∧ s.defs x) ∨ (x = x ∧ res.isSome)) →
+      (∃ T₀, Holder2 p h.R s h.a w T₀ ∧ (∀ t, T₀ t → T t) ∧
+        ∃ tok, T₀ tok ∧ ValToken p h.R s.iv w tok) ∨
+      HolderDirect p h.R (callNext s x res s.heap)
+        (abstractStates p (s.blk, s.idx + 1))
+        (h.ghost.seqExec (s.blk, s.idx)) w T)
+    (halphaAddress_env : ∀ T, AddressOnly T →
+      T = (abstractStates p (s.blk, s.idx + 1)).vals x →
+      ((x ≠ x ∧ s.defs x) ∨ (x = x ∧ res.isSome)) →
+      ∀ inst path,
+        (if x = x then res.getD (s.env x) else s.env x) =
+          .addr inst path →
+        ∃ o path', T (.addr ⟨o, path'⟩) ∧
+          ValToken p h.R s.iv (.addr inst path) (.addr ⟨o, path'⟩) ∧
+          (∀ v, s.cells (inst, path) = some v →
+            ∃ t, ValToken p h.R s.iv v t ∧
+              (abstractStates p (s.blk, s.idx + 1)).cells
+                ⟨o, path'⟩ t) ∧
+          (s.cells (inst, path) = none →
+            (abstractStates p (s.blk, s.idx + 1)).cells
+                ⟨o, path'⟩ .nil ∨
+              (abstractStates p (s.blk, s.idx + 1)).cells
+                ⟨o, path'⟩ .unknown))
+    (halphaCells_env : ∀ inst path o path', h.R inst o →
+      PathCorr s.iv path path' →
+      ∀ T path₀, T = (abstractStates p (s.blk, s.idx + 1)).vals x →
+        ((x ≠ x ∧ s.defs x) ∨ (x = x ∧ res.isSome)) →
+        (if x = x then res.getD (s.env x) else s.env x) =
+          .addr inst path₀ →
+      (∃ o' path'', T (.addr ⟨o', path''⟩) ∧ h.R inst o' ∧
+        (∀ v, s.cells (inst, path) = some v →
+          ∃ t, ValToken p h.R s.iv v t ∧
+            (abstractStates p (s.blk, s.idx + 1)).cells
+              ⟨o, path'⟩ t) ∧
+        (s.cells (inst, path) = none →
+          (abstractStates p (s.blk, s.idx + 1)).cells
+              ⟨o, path'⟩ .nil ∨
+            (abstractStates p (s.blk, s.idx + 1)).cells
+              ⟨o, path'⟩ .unknown)) ∨
+      (T .unknown ∧
+        (∀ v, s.cells (inst, path) = some v →
+          ∃ t, ValToken p h.R s.iv v t ∧
+            ((abstractStates p (s.blk, s.idx + 1)).cells
+                ⟨o, path'⟩ t ∨ t = .unknown)) ∧
+        (s.cells (inst, path) = none →
+          (abstractStates p (s.blk, s.idx + 1)).cells
+              ⟨o, path'⟩ .nil ∨
+            (abstractStates p (s.blk, s.idx + 1)).cells
+              ⟨o, path'⟩ .unknown ∨ True)))
+    (hchainLatest : ∀ r y, chainOrigin p p.ops.length r = some y →
+      strongObject p y = true →
+      ((r ≠ x ∧ s.defs r) ∨ (r = x ∧ res.isSome)) →
+      ∀ o, (if r = x then res.getD (s.env r) else s.env r) =
+        .obj o → h.ghost.latest y = some o) :
+    ∃ h' : Inv p (callNext s x res s.heap),
+      h'.R = h.R ∧ h'.ghost = h.ghost.seqExec (s.blk, s.idx) ∧
+      h'.a = abstractStates p (s.blk, s.idx + 1) := by
+  have hcond : recv ≠ none ∨ e.recv = .none := by
+    cases recv with
+    | none => exact Or.inr hrecv
+    | some r => exact Or.inl (by simp)
+  have htok : ∀ ei' r fresh',
+      p.ops[x]? = some (.call ei' (some r) fresh') →
+      ∃ t, (abstractStates p (s.blk, s.idx)).vals r t := by
+    intro ei' r fresh' hcall
+    rw [hop] at hcall
+    cases hcall
+    obtain ⟨-, hdefs_r⟩ := hrecv
+    obtain ⟨t, -, ht⟩ := h.alpha.1 r hdefs_r
+    rw [← h.a_eq_of_instr hx]
+    exact ⟨t, ht⟩
+  have hle : ∀ o q, h.a.prov o q →
+      (abstractStates p (s.blk, s.idx + 1)).prov o q :=
+    fun o q hq => h.prov_next_call_old hx hop hcat hcond htok hq
+      (fun heff => hstrong_neg heff o)
+  have hprov : ∀ w T, Holder p h.R s h.a w T → ∀ except,
+      SilentExcept (abstractStates p (s.blk, s.idx + 1)) T except →
+      ∀ o, T (.obj o) → ∃ q, h.a.prov o q :=
+    fun w T hholder except hsil o ht =>
+      h.provTokens w T hholder _ (Or.inr (Or.inl ⟨except, hsil⟩))
+        o ht
+  have hprov2 : ∀ w T, Holder2 p h.R s h.a w T → ∀ except,
+      SilentExcept (abstractStates p (s.blk, s.idx + 1)) T except →
+      ∀ o, T (.obj o) → ∃ q, h.a.prov o q :=
+    fun w T _ _ _ o _ => h.provAll o
+  refine h.step_call_same_R hwf hshape hx hop hcat hrecv ?_ ?_ ?_ ?_
+    halphaVals_new horigin_env horigin2_env halphaAddress_env
+    halphaCells_env hchainLatest
+  · intro w T T' except o bobj hholder' hholder hsub htokexists hsil
+      hw htok' hval
+    exact h.holderFine_of_le hle hprov hholder hsub htokexists hsil
+      hw htok' hval
+  · intro w T T' except o hholder' hholder hsub htokexists hsil
+      hnotsil hw hval hstrong
+    rcases h.exceptionLatest_of_le hle hprov hholder hsub htokexists
+        hsil hnotsil hw hval hstrong with
+      hfine | ⟨y, hy, hlatest, hepoch⟩ | hunknown | hprovunk
+    · exact Or.inl hfine
+    · refine Or.inr (Or.inl ⟨y, hy, hlatest, fun e' he' => ?_⟩)
+      obtain ⟨hinst, hle', -⟩ := hepoch e' he'
+      exact ⟨hinst, hle', hholder'.place⟩
+    · exact Or.inr (Or.inr (Or.inl hunknown))
+    · exact Or.inr (Or.inr (Or.inr hprovunk))
+  · intro w T T' except o bobj hholder' hholder hsub htokexists hsil
+      hw htok' hval
+    exact h.holderFine2_of_le hle hprov2 hholder hsub htokexists hsil
+      hw htok' hval
+  · intro w T T' except o hholder' hholder hsub htokexists hsil
+      hnotsil hw hval hstrong
+    rcases h.exceptionLatest2_of_le hle hprov2 hholder hsub
+        htokexists hsil hnotsil hw hval hstrong with
+      hfine | ⟨y, hy, hlatest, hepoch⟩ | hunknown | hprovunk
+    · exact Or.inl hfine
+    · refine Or.inr (Or.inl ⟨y, hy, hlatest, fun e' he' => ?_⟩)
+      obtain ⟨hinst, hle', -⟩ := hepoch e' he'
+      exact ⟨hinst, hle', hholder'.place⟩
+    · exact Or.inr (Or.inr (Or.inl hunknown))
+    · exact Or.inr (Or.inr (Or.inr hprovunk))
+
+
+/-! ## The chain origin of a call's result -/
+
+/-- One more fuel does not change a chain origin that is found:
+the receiver a chain steps back to is found with the fuel the
+step spent. -/
+theorem chainOrigin_succ {p : Prog} : ∀ f y z,
+    chainOrigin p f y = some z → chainOrigin p (f + 1) y = some z := by
+  intro f
+  induction f with
+  | zero => intro y z h; cases h
+  | succ f ih =>
+    intro y z h
+    have hstep : chainOrigin p (f + 1 + 1) y =
+        match p.ops[y]? with
+        | some (.call ei (some r) _) =>
+          match catalog[ei]? with
+          | some e =>
+            if e.effect = .returnsSelf ∨
+                e.effect = .setsSlot true then
+              chainOrigin p (f + 1) r
+            else if makesObject e then some y
+            else none
+          | none => none
+        | some (.call ei none _) =>
+          match catalog[ei]? with
+          | some e => if makesObject e then some y else none
+          | none => none
+        | _ => none := rfl
+    rw [hstep]
+    unfold chainOrigin at h
+    cases hop : p.ops[y]? with
+    | none => simp only [hop] at h; cases h
+    | some op =>
+      cases op with
+      | call ei recv fresh =>
+        cases recv with
+        | none =>
+          cases hcat : catalog[ei]? with
+          | none => simp only [hop, hcat] at h ⊢; cases h
+          | some e =>
+            simp only [hop, hcat] at h ⊢
+            by_cases hmk : makesObject e = true
+            · simp only [hmk, if_true] at h ⊢
+              exact h
+            · simp only [hmk, Bool.false_eq_true, if_false] at h
+              cases h
+        | some r =>
+          cases hcat : catalog[ei]? with
+          | none => simp only [hop, hcat] at h ⊢; cases h
+          | some e =>
+            simp only [hop, hcat] at h ⊢
+            by_cases hback : e.effect = .returnsSelf ∨
+                e.effect = .setsSlot true
+            · simp only [hback, if_true] at h ⊢
+              exact ih r z h
+            · simp only [hback, if_false] at h ⊢
+              by_cases hmk : makesObject e = true
+              · simp only [hmk, if_true] at h ⊢
+                exact h
+              · simp only [hmk, Bool.false_eq_true, if_false] at h
+                cases h
+      | _ => simp only [hop] at h; cases h
+
+/-- More fuel does not change a chain origin that is found. -/
+theorem chainOrigin_add {p : Prog} : ∀ k f y z,
+    chainOrigin p f y = some z → chainOrigin p (f + k) y = some z := by
+  intro k
+  induction k with
+  | zero => intro f y z h; simpa using h
+  | succ k ih =>
+    intro f y z h
+    have h' := chainOrigin_succ (f + k) y z (ih f y z h)
+    have hfk : f + (k + 1) = f + k + 1 := by
+      rw [Nat.add_assoc]
+    rwa [hfk]
+
+/-- A call that makes no object and does not return its receiver
+leaves a result with no chain origin. -/
+theorem chainOrigin_call_none {p : Prog} {x ei : Nat}
+    {recv : Option Nat} {fresh : Bool} {e : Entry}
+    (hop : p.ops[x]? = some (.call ei recv fresh))
+    (hcat : catalog[ei]? = some e)
+    (hmk : makesObject e = false)
+    (hback : e.effect ≠ .returnsSelf ∧
+      e.effect ≠ .setsSlot true) :
+    chainOrigin p p.ops.length x = none := by
+  cases hlen : p.ops.length with
+  | zero =>
+    have hlt : x < p.ops.length := by
+      rcases Nat.lt_or_ge x p.ops.length with hlt | hge
+      · exact hlt
+      · rw [List.getElem?_eq_none hge] at hop
+        cases hop
+    rw [hlen] at hlt
+    exact absurd hlt (Nat.not_lt_zero x)
+  | succ f =>
+    unfold chainOrigin
+    simp only [hop]
+    cases recv with
+    | none =>
+      simp only [hcat, hmk, Bool.false_eq_true, if_false]
+    | some r =>
+      have hnot : ¬ (e.effect = .returnsSelf ∨
+          e.effect = .setsSlot true) :=
+        fun h => h.elim hback.1 hback.2
+      simp only [hcat, hnot, if_false, hmk, Bool.false_eq_true]
+
+/-- A call that makes an object leaves a result whose chain
+origin is its own site. -/
+theorem chainOrigin_call_making {p : Prog} {x ei : Nat}
+    {recv : Option Nat} {fresh : Bool} {e : Entry}
+    (hop : p.ops[x]? = some (.call ei recv fresh))
+    (hcat : catalog[ei]? = some e)
+    (hmk : makesObject e = true)
+    (hback : e.effect ≠ .returnsSelf ∧
+      e.effect ≠ .setsSlot true) :
+    chainOrigin p p.ops.length x = some x := by
+  cases hlen : p.ops.length with
+  | zero =>
+    have hlt : x < p.ops.length := by
+      rcases Nat.lt_or_ge x p.ops.length with hlt | hge
+      · exact hlt
+      · rw [List.getElem?_eq_none hge] at hop
+        cases hop
+    rw [hlen] at hlt
+    exact absurd hlt (Nat.not_lt_zero x)
+  | succ f =>
+    unfold chainOrigin
+    simp only [hop]
+    cases recv with
+    | none =>
+      simp only [hcat, hmk, if_true]
+    | some r =>
+      have hnot : ¬ (e.effect = .returnsSelf ∨
+          e.effect = .setsSlot true) :=
+        fun h => h.elim hback.1 hback.2
+      simp only [hcat, hnot, if_false, hmk, if_true]
+
+/-- A call that returns its receiver, or a `Ctx` call in place,
+leaves a result whose chain origin is the receiver's. -/
+theorem chainOrigin_call_back {p : Prog} {x ei r : Nat}
+    {fresh : Bool} {e : Entry} {y : Nat}
+    (hop : p.ops[x]? = some (.call ei (some r) fresh))
+    (hcat : catalog[ei]? = some e)
+    (hback : e.effect = .returnsSelf ∨
+      e.effect = .setsSlot true)
+    (h : chainOrigin p p.ops.length x = some y) :
+    chainOrigin p p.ops.length r = some y := by
+  cases hlen : p.ops.length with
+  | zero =>
+    have hlt : x < p.ops.length := by
+      rcases Nat.lt_or_ge x p.ops.length with hlt | hge
+      · exact hlt
+      · rw [List.getElem?_eq_none hge] at hop
+        cases hop
+    rw [hlen] at hlt
+    exact absurd hlt (Nat.not_lt_zero x)
+  | succ f =>
+    rw [hlen] at h
+    unfold chainOrigin at h
+    simp only [hop, hcat, hback, if_true] at h
+    have := chainOrigin_add 1 f r y h
+    exact this
+
+/-- A token the call transfer gives the call's id is a token of
+that id at the next point. -/
+theorem vals_next_call {p : Prog} {s : CState} {x ei : Nat}
+    {recv : Option Nat} {fresh : Bool} {e : Entry}
+    (hx : (instrsOf p s.blk)[s.idx]? = some x)
+    (hop : p.ops[x]? = some (.call ei recv fresh))
+    (hcat : catalog[ei]? = some e) {t : Token}
+    (ht : (callTransfer p (abstractStates p (s.blk, s.idx)) x e recv
+      (ctxOfBool fresh)).vals x t) :
+    (abstractStates p (s.blk, s.idx + 1)).vals x t := by
+  apply sequential_vals_le_abstractStates hx
+  show (transfer p (abstractStates p (s.blk, s.idx)) x).vals x t
+  unfold transfer
+  simp only [hop, hcat]
+  exact ht
 
 
 end Abstract
