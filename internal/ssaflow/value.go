@@ -161,13 +161,15 @@ func NonNilAt(v ssa.Value, at ssa.Instruction) bool {
 // nonNilInto reports whether pred enters b only when v is not nil: pred ends
 // with a branch on a comparison of v and nil, and b is the arm where they
 // differ.
+//
+//declscope:private // NonNilAt's step, which no other file needs
 func nonNilInto(pred, b *ssa.BasicBlock, v ssa.Value) bool {
 	br, ok := pred.Instrs[len(pred.Instrs)-1].(*ssa.If)
 	if !ok || pred.Succs[0] == pred.Succs[1] {
 		return false
 	}
 	cmp, ok := br.Cond.(*ssa.BinOp)
-	if !ok || !(cmp.X == v && IsNilConst(cmp.Y) || cmp.Y == v && IsNilConst(cmp.X)) {
+	if !ok || (cmp.X != v || !IsNilConst(cmp.Y)) && (cmp.Y != v || !IsNilConst(cmp.X)) {
 		return false
 	}
 	switch cmp.Op {

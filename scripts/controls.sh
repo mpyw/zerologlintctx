@@ -414,7 +414,7 @@ control "a nil check on the receiver does not rule nil out" internal/chain/event
     's/nilChecked := mayNil && c\.Embedded == nil && ssaflow\.NonNilAt\(c\.Recv, call\)/nilChecked := false/' \
     "${inplace[@]}"
 control "a nil check of another value rules nil out" internal/ssaflow/value.go \
-    's/!\(cmp\.X == v && IsNilConst\(cmp\.Y\) \|\| cmp\.Y == v && IsNilConst\(cmp\.X\)\)/!(IsNilConst(cmp.Y) || IsNilConst(cmp.X))/' \
+    's/\(cmp\.X != v \|\| !IsNilConst\(cmp\.Y\)\) && \(cmp\.Y != v \|\| !IsNilConst\(cmp\.X\)\)/!IsNilConst(cmp.Y) \&\& !IsNilConst(cmp.X)/' \
     "${inplace[@]}"
 control "a nil check rules nil out on its nil arm too" internal/ssaflow/value.go \
     's/\tcase token\.EQL:\n\t\treturn b == pred\.Succs\[1\]/\tcase token.EQL:\n\t\treturn true/' \
