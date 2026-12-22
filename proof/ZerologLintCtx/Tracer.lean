@@ -118,6 +118,12 @@ structure Guards where
   `defer` as the top of a block of the function, where the caller left what
   the variable holds. -/
   nestedRuns : Bool
+  /-- `walkToRuns` with `late`, `store.go`: a walk for a nested closure that
+  escapes (`Prog.innerOk`), which may run after the body that made it returns,
+  goes on from each call of that body with the stores after the call too, as
+  for a closure that escapes there (#473). When false, it goes on from each
+  call only, as for a read in that body. -/
+  lateRuns : Bool
 
 /-- The tracer. -/
 def Guards.real : Guards where
@@ -143,6 +149,7 @@ def Guards.real : Guards where
   loopStops := true
   loopDefer := true
   nestedRuns := true
+  lateRuns := true
 
 /-! ## Naming the nodes
 
@@ -534,10 +541,31 @@ def Prog.deferredOut (gd : Guards) (p : Prog) (P : Place) (E : List (List Out)) 
     (p.deferSites e).foldr (fun site acc =>
       Out.union (if gd.deferAtReturns then p.deferOut gd P E top site else p.siteOutW gd P top site) acc) []
 
+/-- What a walk for a nested closure that escapes finds when it gets to the top
+of the block `b` of the body that made it, from where that body runs: from each
+body `g` that has `b` (`Prog.blocksAfter`), what the walk for a closure that
+escapes finds from each call of `g` (`lateRuns`): what reaches the call, and
+what the stores after it left. The walk from where the nested closure is made
+gets to the entry of its body with what it finds there, as a body stores
+nothing (`Prog.wfClo`) (`walkEscape`, `reachEntry`, and `walkToRuns` with
+`late`, `store.go`). -/
+def Prog.lateTop (gd : Guards) (p : Prog) (P : Place) (E : List (List Out)) (b : Nat) : List Out :=
+  (List.range p.blocks.length).foldr (fun g acc =>
+    if p.bodyEntry g && (p.blocksAfter g).contains b then
+      (p.callSites g).foldr (fun cs acc =>
+        Out.union (if gd.lateRuns then p.escSite gd P E cs else p.siteOut gd P E cs) acc) acc
+    else acc) []
+
+/-- What a read in the body of a closure that escapes sees, from the place `m`
+where it is made: in the function, `Prog.escSite`; in a body, `Prog.lateTop`
+(`nestedRuns`). -/
+def Prog.escSiteAt (gd : Guards) (p : Prog) (P : Place) (E : List (List Out)) (m : Nat × Nat) : List Out :=
+  if gd.nestedRuns && p.cloOf m.1 then p.lateTop gd P E m.1 else p.escSite gd P E m
+
 /-- What a walk finds at the top of the body of the closure `e`, when it escapes,
 from each place it is made. -/
 def Prog.escOut (gd : Guards) (p : Prog) (P : Place) (E : List (List Out)) (e : Nat) : List Out :=
-  if p.escaping e then (p.makeSites e).foldr (fun m acc => Out.union (p.escSite gd P E m) acc) []
+  if p.escaping e then (p.makeSites e).foldr (fun m acc => Out.union (p.escSiteAt gd P E m) acc) []
   else []
 
 /-- What a walk finds at the top of the block `b`, given what the walks from the

@@ -654,6 +654,18 @@ theorem Prog.wf_deferFn_inner {p : Prog} (h : p.wf = true) {blk : Block} {b i x 
   simp only [hx, Bool.or_eq_true, Bool.not_eq_true'] at h2
   exact h2
 
+theorem Prog.wf_mkClosure_inner {p : Prog} (h : p.wf = true) {blk : Block} {b i x e : Nat}
+    (hb : p.blocks[b]? = some blk) (hi : blk.instrs[i]? = some x)
+    (hx : p.ops[x]? = some (.mkClosure e)) : blk.clo = false ∨ p.innerOk e = true := by
+  have h := Prog.wf_clo h
+  unfold Prog.wfClo at h
+  simp only [Bool.and_eq_true] at h
+  have h1 := (List.all_eq_true.1 h.1.2) blk (List.mem_of_getElem? hb)
+  simp only [Bool.and_eq_true] at h1
+  have h2 := (List.all_eq_true.1 h1.2) x (List.mem_of_getElem? hi)
+  simp only [hx, Bool.or_eq_true, Bool.not_eq_true'] at h2
+  exact h2
+
 /-- The blocks after a `defer` are closed under the blocks they lead to. -/
 theorem Prog.wf_afterClosed {p : Prog} (h : p.wf = true) {x e : Nat} (hop : p.ops[x]? = some (.deferFn e))
     {b i : Nat} (hpt : p.pointOf x = some (b, i)) : p.afterClosed b = true := by
@@ -1150,7 +1162,8 @@ theorem RunInv.call {p : Prog} {s : St} (hwf : p.wf = true) (h : RunInv p s) {b 
     (hb : p.blocks[s.blk]? = some b) (hi : b.instrs[s.idx]? = some x)
     (hop : p.ops[x]? = some (.callFn e)) (hpt : p.pointOf x = some (s.blk, s.idx))
     (hret : s.ret = none) :
-    RunInv p { s with blk := e, idx := 0, prev := s.blk, ret := some ⟨s.blk, s.idx + 1, s.prev⟩ } := by
+    RunInv p { s with blk := e, idx := 0, prev := s.blk, ret := some ⟨s.blk, s.idx + 1, s.prev⟩,
+                      esc := (p.escMadeIn e).map (fun y => (y, s.inst)) ++ s.esc } := by
   obtain ⟨be, hbe, hcl, hpr⟩ := Prog.wf_call hwf hop
   have hnc : p.cloOf s.blk = false := h.clo.1 hret
   have hcap : s.cap = none := h.cap.fn hret

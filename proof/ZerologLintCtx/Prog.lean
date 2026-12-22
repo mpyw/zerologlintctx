@@ -257,10 +257,12 @@ program has blocks. -/
 def Prog.blocksAfter (p : Prog) (b : Nat) : List Nat :=
   closeIter (fun c => ((p.blocks[c]?).map (·.succs)).getD []) (p.blocks.length + 1) [b]
 
-/-- The blocks after `b` that return: no successor. A block of the function leads
-only to blocks of the function, and a block of a body only to blocks of that
-body (`Prog.wfClo`), so these are the returns of the function, or of the body,
-that `b` is in (`storeReturnsAfter`, `store.go:1967`). -/
+/-- The blocks after `b` that return: no successor (`storeReturnsAfter`,
+`store.go:1967`). A block of the function leads only to blocks of the function,
+and a block of a body only to blocks of a body (`Prog.wfClo`). So for a block of
+the function these are returns of the function, and for a block of a body they
+are returns of a body: of that body, as no block of a body that go/ssa builds
+leads into another body. -/
 def Prog.returnsAfter (p : Prog) (b : Nat) : List Nat :=
   (p.blocksAfter b).filter fun c => (p.blocks[c]?).any fun blk => blk.succs.isEmpty
 
@@ -362,19 +364,31 @@ def Prog.makesClo (p : Prog) (c e : Nat) : Bool :=
 /-- The block `g` is the entry of the body of a closure. -/
 def Prog.bodyEntry (p : Prog) (g : Nat) : Bool := (p.blocks[g]?).any fun blk => blk.clo && blk.preds.isEmpty
 
+/-- Every body that makes the closure whose body starts at the block `e` is only
+called: no `defer` runs it, and it does not escape. A body is the blocks after
+its entry (`Prog.blocksAfter`). -/
+def Prog.madeInCalled (p : Prog) (e : Nat) : Bool :=
+  (List.range p.blocks.length).all fun g =>
+    !(p.bodyEntry g && (p.makeSites e).any (fun m => (p.blocksAfter g).contains m.1)) ||
+      ((p.deferSites g).isEmpty && !p.escapes.contains g)
+
 /-- The closure whose body starts at the block `e` is nested, one level deep: it
 is made in the body of another, and only called there, or only deferred there,
-in the same body, and its own body makes, calls and defers no closure. A call of
-it runs its body and comes back to the body that called it (`St.back`). A
-`defer` of it keeps it in `St.bdefers`, and its body runs when that body
-returns. A nested closure that is both called and deferred, or passed on, is
-not nested: the tracer reads it as one that escapes (`walkToRuns`,
-`store.go:1886`), which the model has in the function only. -/
+or passed on there and neither called nor deferred, in the same body, and its
+own body makes, calls and defers no closure. A call of it runs its body and
+comes back to the body that called it (`St.back`). A `defer` of it keeps it in
+`St.bdefers`, and its body runs when that body returns. One that is passed on
+escapes (`Prog.escapes`), and its body may run at any later point, after the
+body that made it returned too (`Prog.escMadeIn`). Each body that makes it is
+then only called (`Prog.madeInCalled`): the model does not have one made in a
+body that is deferred or escapes. A nested closure that is both called and
+deferred, or passed on and run there too, is not nested. -/
 def Prog.innerOk (p : Prog) (e : Nat) : Bool :=
   (p.makeSites e).all (fun m => p.cloOf m.1) &&
-    ((p.callSites e).isEmpty != (p.deferSites e).isEmpty) &&
+    (if p.escapes.contains e then
+      (p.callSites e).isEmpty && (p.deferSites e).isEmpty && p.madeInCalled e
+    else (p.callSites e).isEmpty != (p.deferSites e).isEmpty) &&
     (p.callSites e).all (fun c => p.cloOf c.1) && (p.deferSites e).all (fun c => p.cloOf c.1) &&
-    !p.escapes.contains e &&
     (List.range p.blocks.length).any (fun g => p.bodyEntry g &&
       (p.makeSites e ++ p.callSites e ++ p.deferSites e).all fun c => (p.blocksAfter g).contains c.1) &&
     (p.blocksAfter e).all fun c => (p.blocks[c]?).all fun blk => blk.instrs.all fun x =>
@@ -393,7 +407,7 @@ and come back, and for the memory not to change while it runs.
   (`Prog.afterClosed`), which `Prog.blocksAfter` finds in as many rounds as
   there are blocks.
 * A closure that is made, called or deferred in a body is nested
-  (`Prog.innerOk`). A body makes no variable and
+  (`Prog.innerOk`), and one that is passed on there escapes. A body makes no variable and
   stores nothing: the tracer does not look for what a call of a closure writes
   (the known limitation "Stores by a closure"). So a read after a call sees
   what it saw before.
@@ -458,9 +472,13 @@ def Prog.fwdClosed (p : Prog) (m : Nat × Nat) (r : Nat) : Bool :=
 /-- What the closures that escape must be, for the walk of the tracer to find
 what each store after one is made leaves: the blocks that follow where it is
 made are closed under the blocks they lead to (`Prog.followClosed`), and so
-are those it reaches before each variable is made again (`Prog.fwdClosed`). -/
+are those it reaches before each variable is made again (`Prog.fwdClosed`). The
+same holds after each call of a closure, where the walk for a nested closure
+that escapes starts (`Prog.lateTop`). Each of these is a set that
+`closeIter` finds in as many rounds as there are blocks, which a program
+whose blocks lead only to blocks it has always meets. -/
 def Prog.wfEsc (p : Prog) : Bool :=
-  (List.range p.blocks.length).all fun e => (p.makeSites e).all fun site =>
+  (List.range p.blocks.length).all fun e => (p.makeSites e ++ p.callSites e).all fun site =>
     p.followClosed site.1 && (List.range p.ops.length).all fun r => p.fwdClosed site r
 
 /-- What the variables must be, for a run to make one that is not declared in a
@@ -593,7 +611,9 @@ structure St where
   A closure captures those: a variable that a loop declares is a new one on
   each run of the loop, and a closure made on an earlier run reads its own.
   The body of one that escapes may run at any point of the function after it,
-  and a `defer` keeps what the latest closure of its body captured. -/
+  and a `defer` keeps what the latest closure of its body captured. A nested
+  closure that escapes is here from the call of the body that makes it
+  (`Prog.escMadeIn`). -/
   esc : List (Nat × List (Nat × Nat)) := []
   /-- The instances that the body of a closure that escaped or was deferred
   reads, while it runs: the ones it captured. None in the function, and in a
@@ -741,6 +761,15 @@ def Op.isMem : Op → Bool
   | .root true | .store _ _ | .load _ => true
   | _ => false
 
+/-- The `mkClosure` instructions of the closures that escape that the body of the
+closure `g` makes: each in a block of a body after the entry `g`
+(`Prog.blocksAfter`). A call of `g` from the function counts each as made. -/
+def Prog.escMadeIn (p : Prog) (g : Nat) : List Nat :=
+  (List.range p.ops.length).filter fun x =>
+    match p.ops[x]? with
+    | some (.mkClosure e) => p.escaping e && (p.pointOf x).any (fun m => p.cloOf m.1 && (p.blocksAfter g).contains m.1)
+    | _ => false
+
 /-- One step of a run: the next instruction of the block, or, at the end of
 it, any block it leads to that it may enter (`Block.admits`), with that
 block's Phis. A call of a closure goes to its body, and `ret` keeps the place after the call. A block of a body that has
@@ -763,7 +792,18 @@ returns to. A `defer` of it keeps it in `bdefers`. At the end of a block of the
 body that returns, the body of the latest runs, with `back` at the return, and
 comes back there, where the next one runs; then the body returns to `ret`. The
 nested body reads the instances that the body that called or deferred it reads
-(`St.einst`). -/
+(`St.einst`).
+
+A nested closure that escapes (`Prog.innerOk`) may run after the body that made
+it returned, at any point of the function after the call. A call of a body from
+the function counts each such closure that the body makes as made there
+(`Prog.escMadeIn`), with the instances made last: the body makes no variable,
+and reads those. Its body then runs from `Prog.escRuns`, as the body of one
+made in the function does, once the run is back in the function. While the
+body that made it runs, memory is what it was at the call, as a body stores
+nothing, so a run of it there reads what a run right after the call reads. On a
+path of the body that does not make it, the run of it is one that the program
+does not have, which only makes `silent_sound` say more. -/
 def Prog.stepIn (p : Prog) (s : St) : List St :=
   match p.blocks[s.blk]? with
   | none => []
@@ -774,7 +814,9 @@ def Prog.stepIn (p : Prog) (s : St) : List St :=
       | some (.callFn e) =>
         if p.pointOf x = some (s.blk, s.idx) then
           match s.ret, s.back with
-          | none, _ => [{ s with blk := e, idx := 0, prev := s.blk, ret := some ⟨s.blk, s.idx + 1, s.prev⟩ }]
+          | none, _ =>
+            [{ s with blk := e, idx := 0, prev := s.blk, ret := some ⟨s.blk, s.idx + 1, s.prev⟩,
+                      esc := (p.escMadeIn e).map (fun y => (y, s.inst)) ++ s.esc }]
           | some _, none => [{ s with blk := e, idx := 0, prev := s.blk, back := some ⟨s.blk, s.idx + 1, s.prev⟩ }]
           | some _, some _ => []
         else []

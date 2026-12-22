@@ -88,12 +88,6 @@ theorem BDeferInv.main {p : Prog} {s t : St} (h : BDeferInv p s) (hret : s.ret =
 
 /-! ## The walk at the top of the block of a `defer` -/
 
-theorem Prog.innerOk_deferSites {p : Prog} {e : Nat} (h : p.innerOk e = true) {site : Nat × Nat}
-    (hs : site ∈ p.deferSites e) : p.cloOf site.1 = true := by
-  unfold Prog.innerOk at h
-  simp only [Bool.and_eq_true] at h
-  exact (List.all_eq_true.1 h.1.1.1.2) site hs
-
 /-- A closure deferred in a body is read at the returns after the `defer`, never as
 one that escapes: each of its `defer`s is in a body. -/
 theorem Prog.deferIn_noLoop {p : Prog} (hwf : p.wf = true) {x e bd id : Nat} (hop : p.ops[x]? = some (.deferFn e))

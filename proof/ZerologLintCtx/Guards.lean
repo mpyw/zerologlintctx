@@ -615,6 +615,56 @@ theorem nestedRuns_deferred_needed :
     ({ Guards.real with nestedRuns := false }).FalseAlarm nestDeferWorld 9 ∧ nestDeferWorld.verdictAt 9 = yes :=
   Guards.falseAlarm_of_silent (by decide +kernel) (by decide +kernel) (by decide +kernel)
 
+/-- ```go
+var e *zerolog.Event
+e = l.Info().Ctx(ctx)
+g := func() {
+	go func() { e.Msg("x") }()
+}
+g()
+e = l.Info()
+```
+The goroutine is nested in `g`, and escapes: it may run after `g` returns
+(#473). -/
+def nestEscWorld : Prog where
+  ops := [.root true, opNew, opOn .logger "Info" 1, opOn .event "Ctx" 2, .store 0 3, .mkClosure 1,
+          .callFn 1, .mkClosure 2, .load 0, opOn .logger "Info" 1, .store 0 9]
+  blocks := [blk [] [] [0, 1, 2, 3, 4, 5, 6, 9, 10] [], blk [] [] [7] [] true, blk [] [] [8] [] true]
+  escapes := [2]
+
+/-- A walk for a nested closure that escapes goes on from each call of the body
+that made it, with the stores after the call too. The goroutine may run after
+`e = l.Info()`, and the run that starts it there logs with no context. Without
+the guard, the tracer reads `e` as a read in `g` does, from the call only, and
+is silent. -/
+theorem lateRuns_needed :
+    ({ Guards.real with lateRuns := false }).Unsound nestEscWorld 8 ∧ nestEscWorld.verdictAt 8 ≠ yes :=
+  Guards.unsound_of_badRun [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0] (by decide +kernel) (by decide +kernel)
+    (by decide +kernel)
+
+/-- ```go
+var e *zerolog.Event
+e = l.Info()
+g := func() {
+	go func() { e.Msg("x") }()
+}
+e = l.Info().Ctx(ctx)
+g()
+```
+The last store is before the call of `g`. -/
+def nestEscFineWorld : Prog where
+  ops := [.root true, opNew, opOn .logger "Info" 1, .store 0 2, .mkClosure 1, opOn .logger "Info" 1,
+          opOn .event "Ctx" 5, .store 0 6, .callFn 1, .mkClosure 2, .load 0]
+  blocks := [blk [] [] [0, 1, 2, 3, 4, 5, 6, 7, 8] [], blk [] [] [9] [] true, blk [] [] [10] [] true]
+  escapes := [2]
+
+/-- The tracer is silent on the terminator in the goroutine, and `silent_sound`
+says that each run gives it an event with context: the program is well formed,
+and the goroutine runs at any point of the function after the call of `g`. -/
+theorem nestEscFineWorld_fine : nestEscFineWorld.verdictAt 10 = yes ∧ nestEscFineWorld.AllFine 10 :=
+  have h : nestEscFineWorld.verdictAt 10 = yes := by decide +kernel
+  ⟨h, silent_sound nestEscFineWorld (by decide +kernel) h⟩
+
 /-! ## Closures that are deferred
 
 A closure that is only deferred runs at each return after the `defer`

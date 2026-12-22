@@ -210,6 +210,14 @@ theorem Prog.effG_sub {p : Prog} {P : Place} {x : Nat} {S : List Out} {o : Out}
 
 /-! ## What a run owes each closure it made -/
 
+/-- `site` is a place from which the tracer's walk for the closure `e`, when it
+escapes, starts: where it is made, in the function; or, for one made in a body,
+a call of a body that has where it is made (`Prog.lateTop`). -/
+def Prog.escFrom (p : Prog) (e : Nat) (site : Nat × Nat) : Prop :=
+  (site ∈ p.makeSites e ∧ p.cloOf site.1 = false) ∨
+    ∃ g m, p.bodyEntry g = true ∧ m ∈ p.makeSites e ∧ p.cloOf m.1 = true ∧
+      (p.blocksAfter g).contains m.1 = true ∧ site ∈ p.callSites g
+
 /-- What the last store to each cell of the place `P` of the instances `inst`
 left is in `outs`, or nothing was written there and the zero value is. -/
 def CellsI (p : Prog) (s : St) (inst : List (Nat × Nat)) (P : Place) (outs : List Out) : Prop :=
@@ -262,9 +270,10 @@ theorem ESide.keep {p : Prog} {s t : St} {snap : List (Nat × Nat)} (h : ESide p
   obtain ⟨j, hj⟩ := h.2 r o h1 h2
   exact ⟨j, by rw [hl, List.getElem?_append_left (List.getElem?_eq_some_iff.1 hj).1]; exact hj⟩
 
-/-- For each closure that the run made. -/
+/-- For each closure that the run made, or that a body it called makes
+(`Prog.escMadeIn`). -/
 structure EscInv (p : Prog) (s : St) : Prop where
-  esc : ∀ c ∈ s.esc, ∃ e bm im, p.ops[c.1]? = some (.mkClosure e) ∧ p.pointOf c.1 = some (bm, im) ∧
+  esc : ∀ c ∈ s.esc, ∃ e bm im, p.ops[c.1]? = some (.mkClosure e) ∧ p.escFrom e (bm, im) ∧
     ESide p s c.2 ∧ EAt p s c.2 bm im s.fpt.1 s.fpt.2
 
 theorem EscInv.init (p : Prog) (iv orc : List Nat) : EscInv p (p.initSt iv orc) :=
@@ -408,19 +417,46 @@ theorem Prog.mem_makeSites {p : Prog} {x e b i : Nat} (hop : p.ops[x]? = some (.
   refine List.mem_filterMap.2 ⟨x, List.mem_range.2 (List.getElem?_eq_some_iff.1 hop).1, ?_⟩
   simp [hop, hpt]
 
-/-- The blocks that a run reaches from where a closure is made, before a
-variable is made again, are closed under the blocks they lead to. -/
-theorem Prog.wf_fwdClosed {p : Prog} (h : p.wf = true) {x e : Nat} (hop : p.ops[x]? = some (.mkClosure e))
-    {m : Nat × Nat} (hpt : p.pointOf x = some m) {P : Place} (hP : P ∈ p.loadPlaces) :
-    p.fwdClosed m P.root = true := by
-  obtain ⟨blk, hbe, -, -⟩ := Prog.wf_mk h hop
-  have hlt : e < p.blocks.length := (List.getElem?_eq_some_iff.1 hbe).1
+/-- The closure of each place it is made at is a block of the program. -/
+theorem Prog.lt_of_mem_makeSites {p : Prog} (h : p.wf = true) {e : Nat} {m : Nat × Nat}
+    (hm : m ∈ p.makeSites e) : e < p.blocks.length := by
+  unfold Prog.makeSites at hm
+  obtain ⟨y, -, hy⟩ := List.mem_filterMap.1 hm
+  cases hopy : p.ops[y]? with
+  | none => simp [hopy] at hy
+  | some op =>
+    cases op with
+    | mkClosure e' =>
+      simp only [hopy] at hy
+      split at hy
+      · rename_i he'
+        subst e'
+        obtain ⟨blk, hbe, -, -⟩ := Prog.wf_mk h hopy
+        exact (List.getElem?_eq_some_iff.1 hbe).1
+      · simp at hy
+    | _ => simp [hopy] at hy
+
+theorem Prog.lt_of_bodyEntry {p : Prog} {g : Nat} (h : p.bodyEntry g = true) : g < p.blocks.length := by
+  unfold Prog.bodyEntry at h
+  cases hg : p.blocks[g]? with
+  | none => simp [hg] at h
+  | some blk => exact (List.getElem?_eq_some_iff.1 hg).1
+
+/-- The blocks that a run reaches from where the walk for a closure that escapes
+starts, before a variable is made again, are closed under the blocks they lead
+to. -/
+theorem Prog.wf_fwdClosed {p : Prog} (h : p.wf = true) {e : Nat} {m : Nat × Nat} (hf : p.escFrom e m)
+    {P : Place} (hP : P ∈ p.loadPlaces) : p.fwdClosed m P.root = true := by
   obtain ⟨k, hk⟩ := Prog.loadPlaces_root hP
   have hr : P.root < p.ops.length := (List.getElem?_eq_some_iff.1 hk).1
-  have h := Prog.wf_esc h
-  unfold Prog.wfEsc at h
-  have h1 := (List.all_eq_true.1 ((List.all_eq_true.1 h) e (List.mem_range.2 hlt))) m
-    (Prog.mem_makeSites hop hpt)
+  have h' := Prog.wf_esc h
+  unfold Prog.wfEsc at h'
+  have hsite : ∃ g < p.blocks.length, m ∈ p.makeSites g ++ p.callSites g := by
+    rcases hf with ⟨hm, -⟩ | ⟨g, -, hg, -, -, -, hcs⟩
+    · exact ⟨e, Prog.lt_of_mem_makeSites h hm, List.mem_append_left _ hm⟩
+    · exact ⟨g, Prog.lt_of_bodyEntry hg, List.mem_append_right _ hcs⟩
+  obtain ⟨g, hlt, hin⟩ := hsite
+  have h1 := (List.all_eq_true.1 ((List.all_eq_true.1 h') g (List.mem_range.2 hlt))) m hin
   simp only [Bool.and_eq_true] at h1
   exact (List.all_eq_true.1 h1.2) _ (List.mem_range.2 hr)
 
@@ -437,7 +473,7 @@ theorem EscInv.block {p : Prog} {s t : St} (hwf : p.wf = true) (h : EscInv p s) 
   rw [hf]
   refine ⟨e, bm, im, hop, hpt, hS.keep hfr hl, fun P E hP hE => ?_⟩
   obtain ⟨h1, h2⟩ := hA P E hP hE
-  exact ⟨h1.congr hm hv, fun heq => Prog.fwdPt_succ (Prog.wf_fwdClosed hwf hop hpt hP) (h2 (hin ▸ heq)) hb hlen hk⟩
+  exact ⟨h1.congr hm hv, fun heq => Prog.fwdPt_succ (Prog.wf_fwdClosed hwf hpt hP) (h2 (hin ▸ heq)) hb hlen hk⟩
 
 /-- A `mkClosure`: it captures the instances made last, and what reaches it is
 what the walk of the function finds there. -/
@@ -454,7 +490,8 @@ theorem EscInv.made {p : Prog} {s : St} (hR : RunInv p s) (h : EscInv p s)
   refine ⟨fun c hc => ?_⟩
   rw [hft]
   rcases List.mem_cons.1 hc with rfl | hc
-  · refine ⟨e, s.blk, s.idx, hop, hpt, ⟨fun ro hro => hR.log.instFresh ro hro, fun r o h1 h2 => hR.log.roots r o h1 h2⟩,
+  · refine ⟨e, s.blk, s.idx, hop, Or.inl ⟨Prog.mem_makeSites hop hpt, hnc⟩,
+      ⟨fun ro hro => hR.log.instFresh ro hro, fun r o h1 h2 => hR.log.roots r o h1 h2⟩,
       fun P E hP hE => ⟨?_, fun _ => Prog.fwdPt_made⟩⟩
     refine CellsI.of_cells (((hR.mem.cell.cells (hR.einst hret) hP hE).congr rfl rfl rfl).mono fun o ho => ?_) rfl
     unfold Prog.escSite
@@ -464,26 +501,123 @@ theorem EscInv.made {p : Prog} {s : St} (hR : RunInv p s) (h : EscInv p s)
     rw [hfs] at hA
     exact ⟨e', bm, im, hop', hpt', hS, hA.skip hb hi hnr rfl rfl rfl⟩
 
+/-- A call of a closure from the function. Each closure that escapes that its
+body makes counts as made here (`Prog.escMadeIn`), with the instances made last:
+the walk for it starts at the call (`Prog.lateTop`), and what reaches the call
+is what the walk of the function finds there. -/
+theorem EscInv.call {p : Prog} {s : St} (hwf : p.wf = true) (hR : RunInv p s) (h : EscInv p s)
+    {b : Block} {x e : Nat} (hb : p.blocks[s.blk]? = some b) (hi : b.instrs[s.idx]? = some x)
+    (hop : p.ops[x]? = some (.callFn e)) (hpt : p.pointOf x = some (s.blk, s.idx)) (hret : s.ret = none) :
+    EscInv p { s with blk := e, idx := 0, prev := s.blk, ret := some ⟨s.blk, s.idx + 1, s.prev⟩,
+                      esc := (p.escMadeIn e).map (fun y => (y, s.inst)) ++ s.esc } := by
+  obtain ⟨be, hbe, hcl, hpr⟩ := Prog.wf_call hwf hop
+  have hnc : p.cloOf s.blk = false := hR.clo.1 hret
+  have hbc : b.clo = false := by simpa [Prog.cloOf, hb] using hnc
+  have hfs : s.fpt = (s.blk, s.idx) := by simp [St.fpt, hret]
+  have hnr : ∀ k, p.ops[x]? ≠ some (.root k) := fun k hh => by rw [hop] at hh; cases hh
+  have hg : p.bodyEntry e = true := by simp [Prog.bodyEntry, hbe, hcl, hpr]
+  have hcs : (s.blk, s.idx) ∈ p.callSites e := by
+    unfold Prog.callSites
+    refine List.mem_filterMap.2 ⟨x, List.mem_range.2 (List.getElem?_eq_some_iff.1 hop).1, ?_⟩
+    simp [hop, hpt]
+  have hft : ({ s with blk := e, idx := 0, prev := s.blk, ret := some ⟨s.blk, s.idx + 1, s.prev⟩,
+                       esc := (p.escMadeIn e).map (fun y => (y, s.inst)) ++ s.esc } : St).fpt =
+      (s.blk, s.idx + 1) := by
+    simp [St.fpt]
+  refine ⟨fun c hc => ?_⟩
+  rw [hft]
+  rcases List.mem_append.1 hc with hc | hc
+  · obtain ⟨y, hy, rfl⟩ := List.mem_map.1 hc
+    unfold Prog.escMadeIn at hy
+    obtain ⟨-, hy⟩ := List.mem_filter.1 hy
+    cases hopy : p.ops[y]? with
+    | none => simp [hopy] at hy
+    | some op =>
+      cases op with
+      | mkClosure ei =>
+        simp only [hopy, Bool.and_eq_true] at hy
+        obtain ⟨-, hy⟩ := hy
+        cases hptm : p.pointOf y with
+        | none => simp [hptm] at hy
+        | some m =>
+          simp only [hptm, Option.any_some, Bool.and_eq_true] at hy
+          refine ⟨ei, s.blk, s.idx, rfl, Or.inr ⟨e, m, hg, Prog.mem_makeSites hopy hptm, hy.1, hy.2, hcs⟩,
+            ⟨fun ro hro => hR.log.instFresh ro hro, fun r o h1 h2 => hR.log.roots r o h1 h2⟩,
+            fun P E hP hE => ⟨?_, fun _ => Prog.fwdPt_made⟩⟩
+          refine CellsI.of_cells (((hR.mem.cell.cells (hR.einst hret) hP hE).congr rfl rfl rfl).mono
+            fun o ho => ?_) rfl
+          unfold Prog.escSite
+          refine Out.mem_union.2 (Or.inl ?_)
+          simpa [Prog.siteOut, Prog.outAt, hb, Prog.topOf_main hb hbc] using ho
+      | _ => simp [hopy] at hy
+  · obtain ⟨e', bm, im, hop', hpt', hS, hA⟩ := h.esc c hc
+    rw [hfs] at hA
+    exact ⟨e', bm, im, hop', hpt', hS, hA.skip hb hi hnr rfl rfl rfl⟩
+
 /-! ## The body of a closure that escapes runs at any point -/
 
-theorem Prog.mem_escOut {p : Prog} {P : Place} {E : List (List Out)} {x e bm im : Nat}
-    (hop : p.ops[x]? = some (.mkClosure e)) (hpt : p.pointOf x = some (bm, im)) (hesc : p.escaping e = true)
-    {o : Out} (ho : o ∈ p.escSite Guards.real P E (bm, im)) : o ∈ p.escOut Guards.real P E e := by
-  have hsite := Prog.mem_makeSites hop hpt
-  unfold Prog.escOut
-  simp only [hesc, ↓reduceIte]
-  have : ∀ (l : List (Nat × Nat)), (bm, im) ∈ l →
-      o ∈ l.foldr (fun m acc => Out.union (p.escSite Guards.real P E m) acc) [] := by
+/-- What a list of walks finds, one for each of `l`, added to `acc`, has what
+`acc` has. -/
+theorem mem_foldr_union_acc {α : Type} {l : List α} {f : α → List Out} {acc : List Out} {o : Out}
+    (ho : o ∈ acc) : o ∈ l.foldr (fun r acc => Out.union (f r) acc) acc := by
+  induction l with
+  | nil => exact ho
+  | cons q l ih => exact Out.mem_union.2 (Or.inr ih)
+
+/-- What a list of walks finds, one for each of `l`, added to `acc`, has what
+the walk for each finds. -/
+theorem mem_foldr_union' {α : Type} {r : α} {l : List α} {f : α → List Out} {acc : List Out} {o : Out}
+    (hr : r ∈ l) (ho : o ∈ f r) : o ∈ l.foldr (fun r acc => Out.union (f r) acc) acc := by
+  induction l with
+  | nil => simp at hr
+  | cons q l ih =>
+    simp only [List.foldr_cons, Out.mem_union]
+    rcases List.mem_cons.1 hr with rfl | hr
+    · exact Or.inl ho
+    · exact Or.inr (ih hr)
+
+/-- What the walk for a closure that escapes finds from a call of a body has
+what the walk for a nested closure that escapes finds at a block of that body. -/
+theorem Prog.mem_lateTop {p : Prog} {P : Place} {E : List (List Out)} {g b : Nat} {cs : Nat × Nat}
+    (hg : p.bodyEntry g = true) (hb : (p.blocksAfter g).contains b = true) (hcs : cs ∈ p.callSites g)
+    {o : Out} (ho : o ∈ p.escSite Guards.real P E cs) : o ∈ p.lateTop Guards.real P E b := by
+  have hlr : Guards.real.lateRuns = true := rfl
+  unfold Prog.lateTop
+  have : ∀ (l : List Nat), g ∈ l →
+      o ∈ l.foldr (fun g acc =>
+        if p.bodyEntry g && (p.blocksAfter g).contains b then
+          (p.callSites g).foldr (fun cs acc =>
+            Out.union (if Guards.real.lateRuns then p.escSite Guards.real P E cs
+              else p.siteOut Guards.real P E cs) acc) acc
+        else acc) [] := by
     intro l
     induction l with
     | nil => intro h; simp at h
     | cons q l ih =>
       intro h
-      simp only [List.foldr_cons, Out.mem_union]
+      simp only [List.foldr_cons]
       rcases List.mem_cons.1 h with rfl | h
-      · exact Or.inl ho
-      · exact Or.inr (ih h)
-  exact this _ hsite
+      · simp only [hg, hb, Bool.and_self, ↓reduceIte, hlr]
+        exact mem_foldr_union' hcs ho
+      · have := ih h
+        split
+        · exact mem_foldr_union_acc this
+        · exact this
+  exact this _ (List.mem_range.2 (Prog.lt_of_bodyEntry hg))
+
+theorem Prog.mem_escOut {p : Prog} {P : Place} {E : List (List Out)} {e bm im : Nat}
+    (hf : p.escFrom e (bm, im)) (hesc : p.escaping e = true)
+    {o : Out} (ho : o ∈ p.escSite Guards.real P E (bm, im)) : o ∈ p.escOut Guards.real P E e := by
+  have hnr : Guards.real.nestedRuns = true := rfl
+  unfold Prog.escOut
+  simp only [hesc, ↓reduceIte]
+  rcases hf with ⟨hsite, hnc⟩ | ⟨g, m, hg, hm, hmc, hgm, hcs⟩
+  · refine mem_foldr_union hsite ?_
+    simp only [Prog.escSiteAt, hnr, hnc, Bool.and_false, Bool.false_eq_true, ↓reduceIte]
+    exact ho
+  · refine mem_foldr_union hm ?_
+    simp only [Prog.escSiteAt, hnr, hmc, Bool.and_self, ↓reduceIte]
+    exact Prog.mem_lateTop hg hgm hcs ho
 
 /-- The body of a closure that escaped runs from a point of the function, and
 reads the instances it captured. What the walk finds where it was made, and what
@@ -514,7 +648,7 @@ theorem RunInv.escRun {p : Prog} {s : St} (hwf : p.wf = true) (h : RunInv p s) (
         · intro P E l hP hE hD
           have hin : ∀ o, o ∈ p.escSite Guards.real P E (bm, im) → o ∈ p.outAt Guards.real P E e 0 := by
             intro o ho
-            have h1 := Prog.mem_escOut hop hpt hesc ho
+            have h1 := Prog.mem_escOut hpt hesc ho
             have hck : Guards.real.capturedKnown = true := rfl
             simp only [Prog.outAt, hbe, Prog.walkFrom, Prog.topOf, Prog.topOfW, hcl, hpr, List.isEmpty_nil, Bool.and_self,
               ↓reduceIte, hck]
