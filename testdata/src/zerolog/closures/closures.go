@@ -1074,3 +1074,34 @@ func goodNestedGoInDeferredOuter(ctx context.Context, logger zerolog.Logger) {
 	}()
 	e = logger.Info().Ctx(ctx)
 }
+
+// The goroutine is started from two places in g, so the walk finds e at the
+// entry of g twice. Both may run after g returns.
+func badNestedGoTwiceStoreAfterOuterCall(ctx context.Context, logger zerolog.Logger, c bool) {
+	e := logger.Info().Ctx(ctx)
+	g := func() {
+		h := func() { e.Msg("nested goroutine started twice") } // want `zerolog call chain missing .Ctx\(ctx\)`
+		if c {
+			go h()
+			return
+		}
+		go h()
+	}
+	g()
+	e = logger.Info()
+}
+
+// h is called from two places in g, and both run before g returns.
+func goodNestedCalledTwiceStoreAfterOuterCall(ctx context.Context, logger zerolog.Logger, c bool) {
+	e := logger.Info().Ctx(ctx)
+	g := func() {
+		h := func() { e.Msg("nested call from two places") } // OK
+		if c {
+			h()
+			return
+		}
+		h()
+	}
+	g()
+	e = logger.Info()
+}
