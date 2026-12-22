@@ -181,6 +181,14 @@ type eventReturnPath struct {
 	// undoes it (see eventCtxCall.undoneBy).
 	undo   ssa.Value
 	before eventCtxFound
+	// first is the receiver of the first Ctx call given the context in scope
+	// after the defer statement on the path, as eventCtxCall.value has it,
+	// when no path from the defer statement makes it, and seen reports that
+	// the path passed such a call. The walk back from the defer statement
+	// starts with first as eventPath.set, as the walk back from a return
+	// gets there with it (see eventQuery.ctxSetAfterDefer).
+	first ssa.Value
+	seen  bool
 }
 
 // eventIndex finds the events each value of a chain can be, and keeps what it
@@ -319,7 +327,7 @@ func (ix *eventIndex) eventCtxSetInPlace(c callee, at ssa.Instruction, inChain b
 		if deferred {
 			set = q.ctxSetAfterDefer(src, d, before, inChain)
 		} else {
-			set = q.ctxSetBefore(src, before, inChain)
+			set = q.ctxSetBefore(src, before, nil, inChain)
 		}
 		if !set {
 			return false
@@ -330,12 +338,13 @@ func (ix *eventIndex) eventCtxSetInPlace(c callee, at ssa.Instruction, inChain b
 
 // ctxSetBefore reports whether src has context at before, by the last Ctx
 // call on src on each path that carries it there. inChain tells that src has
-// context with no Ctx call, as eventIndex.eventCtxSetInPlace has it.
-func (q *eventQuery) ctxSetBefore(src eventSource, before ssaflow.WalkPoint, inChain bool) bool {
+// context with no Ctx call, as eventIndex.eventCtxSetInPlace has it. set is
+// what each path starts with as eventPath.set.
+func (q *eventQuery) ctxSetBefore(src eventSource, before ssaflow.WalkPoint, set ssa.Value, inChain bool) bool {
 	if inChain {
-		return !q.freshCtxLastBefore(src, before)
+		return !q.freshCtxLastBefore(src, before, set)
 	}
-	return q.ctxRunsBefore(src, before)
+	return q.ctxRunsBefore(src, before, set)
 }
 
 // eventQuery is what a terminator runs on: the events it can be, and the
@@ -960,7 +969,7 @@ func (q *eventQuery) within(cc *eventCtxCall) bool {
 //	}
 //	evs[0].Ctx(ctx)
 //	(&box{evs[1]}).v.Msg("x") // reported: evs[1], not the box, before the run
-func (q *eventQuery) ctxRunsBefore(src eventSource, before ssaflow.WalkPoint) bool {
+func (q *eventQuery) ctxRunsBefore(src eventSource, before ssaflow.WalkPoint, set ssa.Value) bool {
 	def := q.defOf(src)
 	runs := q.runsOf(src)
 	// earlier tells that the walk is before the latest run of src
@@ -1001,7 +1010,7 @@ func (q *eventQuery) ctxRunsBefore(src eventSource, before ssaflow.WalkPoint) bo
 	edge := func(b *ssa.BasicBlock, i int, p eventPath) (eventPath, bool) {
 		return q.pathInto(b, i, p, false)
 	}
-	start := eventPath{src: src}
+	start := eventPath{src: src, set: set}
 	if !ssaflow.WalkBackIn([]ssaflow.WalkFrom[eventPath]{{Point: before, State: start}}, visit, atEntry, edge) {
 		return false
 	}
@@ -1022,7 +1031,7 @@ func (q *eventQuery) ctxRunsBefore(src eventSource, before ssaflow.WalkPoint) bo
 //	e.Ctx(context.Background())
 //	h := &holder{e}         // e, with the context replaced
 //	h.e.Msg("x")            // reported
-func (q *eventQuery) freshCtxLastBefore(src eventSource, before ssaflow.WalkPoint) bool {
+func (q *eventQuery) freshCtxLastBefore(src eventSource, before ssaflow.WalkPoint, set ssa.Value) bool {
 	def := q.defOf(src)
 	visit := func(instr ssa.Instruction, p *eventPath) ssaflow.WalkStep {
 		q.ix.work++
@@ -1043,7 +1052,7 @@ func (q *eventQuery) freshCtxLastBefore(src eventSource, before ssaflow.WalkPoin
 	edge := func(b *ssa.BasicBlock, i int, p eventPath) (eventPath, bool) {
 		return q.pathInto(b, i, p, true)
 	}
-	return !ssaflow.WalkBackIn([]ssaflow.WalkFrom[eventPath]{{Point: before, State: eventPath{src: src}}}, visit, nil, edge)
+	return !ssaflow.WalkBackIn([]ssaflow.WalkFrom[eventPath]{{Point: before, State: eventPath{src: src, set: set}}}, visit, nil, edge)
 }
 
 // ctxSetAfterDefer reports whether src has context at each return after d, a
@@ -1075,19 +1084,31 @@ func (q *eventQuery) freshCtxLastBefore(src eventSource, before ssaflow.WalkPoin
 //
 // The walk carries the receiver while it holds the deferred event, so a fresh
 // Ctx call on its Phi counts (see eventQuery.onCarried and
-// eventQuery.carriedOn).
+// eventQuery.carriedOn). A Ctx call given the context in scope after d can
+// undo a fresh one before d, so the walk back from d starts with it (see
+// eventReturnPath.first):
+//
+//	f.Ctx(context.Background())
+//	defer e.Msg("x")        // OK
+//	f.Ctx(ctx)
 func (q *eventQuery) ctxSetAfterDefer(src eventSource, d *ssa.Defer, before ssaflow.WalkPoint, inChain bool) bool {
 	// setAt holds what src has at d, for the walk from each return asked
-	// about, and for nil, the walk for a path that gets to no return
-	setAt := make(map[ssa.Instruction]bool)
+	// about, and for nil, the walk for a path that gets to no return, with
+	// what the walk back from d starts with as eventPath.set
+	type walkFrom struct {
+		ret   ssa.Instruction
+		first ssa.Value
+	}
+	setAt := make(map[walkFrom]bool)
 	setOn := func(p *eventReturnPath, ret ssa.Instruction) bool {
 		if p.found != eventCtxNone {
 			return p.found == eventCtxSet
 		}
-		set, ok := setAt[ret]
+		from := walkFrom{ret, p.first}
+		set, ok := setAt[from]
 		if !ok {
-			set = q.loggedAt(ret).ctxSetBefore(src, before, inChain)
-			setAt[ret] = set
+			set = q.loggedAt(ret).ctxSetBefore(src, before, p.first, inChain)
+			setAt[from] = set
 		}
 		return set
 	}
@@ -1105,6 +1126,12 @@ func (q *eventQuery) ctxSetAfterDefer(src eventSource, d *ssa.Defer, before ssaf
 			return end(setOn(p, nil)) // The event is made again, so a Ctx call after is on another one
 		}
 		q.carryFound(instr, src, p)
+		if set := q.valueAt(instr, false); set != nil && !p.seen {
+			p.seen = true
+			if !q.madeAfter(d, set) {
+				p.first = set
+			}
+		}
 		if _, ok := instr.(*ssa.Return); ok {
 			returned = true
 			return end(setOn(p, instr))
@@ -1121,6 +1148,13 @@ func (q *eventQuery) ctxSetAfterDefer(src eventSource, d *ssa.Defer, before ssaf
 	// With no return after d, no path ends the walk: what src has at d
 	// decides, unless a Ctx call can set it
 	return returned || q.hasCtxCallOn(src) || setOn(&start, nil)
+}
+
+// madeAfter reports whether v is made where a path from d can get to, so
+// that v after d may be another value than at d.
+func (q *eventQuery) madeAfter(d ssa.Instruction, v ssa.Value) bool {
+	instr, ok := v.(ssa.Instruction)
+	return ok && q.ix.positions.Reaches(d, instr)
 }
 
 // carryFound has the path p, going on past instr, take the Ctx call at instr
@@ -1205,12 +1239,14 @@ func (q *eventQuery) carriedOn(b *ssa.BasicBlock, i int, src eventSource, p even
 		}
 	}
 	if phi.Block() == b && !holds(phi.Edges[i]) && !q.sameEventOn(phi.Edges[i], src) {
-		return eventReturnPath{found: p.found, undo: p.undo, before: p.before} // The Phi holds another event from here
+		p.carried, p.via = nil, nil
+		return p // The Phi holds another event from here
 	}
 	if via != nil && !q.ix.viaKept(via)[b] {
 		via = nil // No path from b looks at via, so the paths are one
 	}
-	return eventReturnPath{found: p.found, carried: p.carried, via: via, undo: p.undo, before: p.before}
+	p.via = via
+	return p
 }
 
 // viaKept returns the blocks at whose top via, as eventReturnPath.via, can

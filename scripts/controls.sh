@@ -508,6 +508,12 @@ control "the walk to the returns after a defer does not undo a fresh Ctx call" i
 control "the walk to the returns after a defer undoes a fresh Ctx call after a Ctx call on another value" internal/chain/event.go \
     's/\t\t\t\tp\.found = p\.before\n\t\t\t\}\n\t\t\tp\.undo = nil/\t\t\t\tp.found = p.before\n\t\t\t}/' \
     go test -count=1 -run 'TestZerolog/deferred' .
+# The walk back from a defer statement starts with the first Ctx call given
+# ctx after it, which undoes a fresh one before it on the same value, as on
+# the walk back from a return.
+control "the walk back from a defer statement forgets the Ctx call given ctx after it" internal/chain/event.go \
+    's/\t\t\t\tp\.first = set\n/\t\t\t\t_ = set\n/' \
+    go test -count=1 -run 'TestZerolog/deferred' .
 # A Phi made again around a loop holds another event. The model has no loop
 # that a theorem is about, and the generator seldom draws the two calls around
 # one, so the fixtures catch these.

@@ -809,7 +809,11 @@ The walk back remembers the receiver of the last such call it passed, and
 forgets it where the value is made, as a Phi is made again around a loop
 (`eventPath.set`, `eventCtxCall.undoneBy`). The walk to the returns after a
 `defer` remembers the receiver of the fresh call it found last, and what it
-had found before it (`eventReturnPath.undo`). A call on another value, before
+had found before it (`eventReturnPath.undo`). When that walk ends with no
+`Ctx` call found, the walk back from the `defer` starts with the receiver of
+the first such call after it, so a call after the `defer` undoes a fresh one
+before it (`eventReturnPath.first`). It does not when a path from the `defer`
+can make the value again. A call on another value, before
 the fresh one, on some paths only, or after the terminator does not undo it.
 
 When the call is read from memory, a call counts only when it runs on the
