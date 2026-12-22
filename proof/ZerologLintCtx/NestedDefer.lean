@@ -11,7 +11,7 @@ deferred it reads, which do not change while that body runs.
 
 The tracer reads a variable in its body by the walk back from the returns of the
 body after the `defer`, along the paths that pass it (`walkDeferred`,
-`storeReturnsAfter`, `store.go:1942`, `:1967`), as for a closure deferred in the
+`storeReturnsAfter`, `store.go:1980`, `:1967`), as for a closure deferred in the
 function. A walk that gets to the entry of the body goes on from where the body
 runs (`Guards.nestedRuns`), so the top of the block of the `defer` is
 `Prog.topOne`, what the walk from the calls and `defer`s in the function finds.

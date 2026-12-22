@@ -6,7 +6,7 @@ import ZerologLintCtx.Memory
 A closure that is only deferred runs at each return after the `defer`
 (`Prog.step`), and the tracer reads a captured variable in its body by the walk
 back from those returns, along the paths that pass the `defer`
-(`Prog.deferredOut`, `walkDeferred`, `store.go:1942`).
+(`Prog.deferredOut`, `walkDeferred`, `store.go:1980`).
 
 `DeferInv` is what a run owes that walk: for each `defer` that ran, what the
 last store to each cell left is among what the walk along the paths through

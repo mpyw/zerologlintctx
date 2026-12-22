@@ -9,7 +9,7 @@ A variable declared in a loop is a new one on each run of the loop, so a closure
 deferred on an earlier run reads its own variable, not the latest. The tracer
 reads such a variable as it reads one in a closure that escapes: what reaches
 where the closure is made, and the stores after that before the variable is
-made again (`Prog.deferredOut`, `walkToRuns`, `store.go:1891`). `EscInv` keeps
+made again (`Prog.deferredOut`, `walkToRuns`, `store.go:1926`). `EscInv` keeps
 that walk for the instances that each closure made captured.
 
 For a variable that is not declared in a loop, the tracer walks back from the

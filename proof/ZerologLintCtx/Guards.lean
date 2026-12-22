@@ -493,7 +493,7 @@ which the body reads by the same id (go/ssa gives the closure its address as a
 runs it with `callFn` where `closureRunsOf` finds the closure called
 (`closure.go:583`). A read in the body that no store of the body reaches is a
 read of the variable as it is when the closure runs, so the walk goes on from
-each call (`walkToRuns`, `store.go:1897`). Each world below names one choice of
+each call (`walkToRuns`, `store.go:1932`). Each world below names one choice of
 that. -/
 
 /-- ```go
@@ -671,7 +671,7 @@ A closure that is only deferred runs at each return after the `defer`
 (`Prog.step`): the body of the latest runs first, and comes back to the return.
 A read in the body that no store of the body reaches goes on from the end of
 each block after the `defer` that returns, back along the paths that pass the
-`defer` (`walkToRuns`, `store.go:1893`, and `walkDeferred`, `store.go:1942`). -/
+`defer` (`walkToRuns`, `store.go:1928`, and `walkDeferred`, `store.go:1980`). -/
 
 /-- ```go
 var e *zerolog.Event
@@ -787,7 +787,7 @@ theorem deferThrough_needed :
 A closure that the function passes on, starts with `go`, or both calls and
 defers may run at any point after it is made (`Prog.escRuns`). A read in its
 body sees what reaches where it is made, and what each store after that
-point left (`walkEscape`, `store.go:1828`, and `addStoresAfter`, `:2736`). -/
+point left (`walkEscape`, `store.go:1839`, and `addStoresAfter`, `:2736`). -/
 
 /-- ```go
 var e *zerolog.Event
@@ -859,7 +859,7 @@ theorem loopStops_needed :
 Each run of the loop defers a closure of its own, and at the return each body
 reads the variable that its closure captured (`St.defers`). The tracer reads
 such a variable as it reads one in a closure that escapes (`walkToRuns`,
-`store.go:1891`). -/
+`store.go:1926`). -/
 
 /-- ```go
 for {

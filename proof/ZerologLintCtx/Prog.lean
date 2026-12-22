@@ -28,7 +28,7 @@ inductive Ix where
   another element. -/
   | const (k : Nat)
   /-- The variable `j`, which has one value wherever it is met, as a
-  parameter does (`storeWalk.indexOnce`, `store.go:2570`). The same variable is
+  parameter does (`storeWalk.indexOnce`, `store.go:2633`). The same variable is
   the same element. -/
   | once (j : Nat)
   /-- A value that may be another on each run of the instruction that
@@ -134,7 +134,7 @@ structure Prog where
   /-- The closures, by the block their body starts at, that the function passes
   on where they may run at any later point: started with `go`, passed to a
   call, or stored. The tracer reads such a closure as one that escapes
-  (`walkEscape`, `store.go:1828`). -/
+  (`walkEscape`, `store.go:1839`). -/
   escapes : List Nat := []
   deriving DecidableEq, Repr
 
@@ -258,7 +258,7 @@ def Prog.blocksAfter (p : Prog) (b : Nat) : List Nat :=
   closeIter (fun c => ((p.blocks[c]?).map (·.succs)).getD []) (p.blocks.length + 1) [b]
 
 /-- The blocks after `b` that return: no successor (`storeReturnsAfter`,
-`store.go:1967`). A block of the function leads only to blocks of the function,
+`store.go:2005`). A block of the function leads only to blocks of the function,
 and a block of a body only to blocks of a body (`Prog.wfClo`). So for a block of
 the function these are returns of the function, and for a block of a body they
 are returns of a body: of that body, as no block of a body that go/ssa builds
@@ -276,7 +276,7 @@ def Prog.cloOf (p : Prog) (b : Nat) : Bool := (p.blocks[b]?).any (·.clo)
 
 /-- The closure whose body starts at the block `e` escapes: the function passes
 it on, or it is both called and deferred, which `closureRunsOf` does not
-read as runs it can see (`walkToRuns`, `store.go:1888`). Its body may run
+read as runs it can see (`walkToRuns`, `store.go:1923`). Its body may run
 at any point after it is made. -/
 def Prog.escaping (p : Prog) (e : Nat) : Bool :=
   p.escapes.contains e || (!(p.callSites e).isEmpty && !(p.deferSites e).isEmpty)
@@ -294,7 +294,7 @@ def Prog.afterPt (p : Prog) (m : Nat × Nat) (b i : Nat) : Bool :=
   (b == m.1 && decide (m.2 < i)) || (p.following m.1).contains b
 
 /-- The variable `r` is declared in a loop: the instruction that makes it can
-run after itself (`declaredInLoop`, `store.go:1910`, `Positions.Reaches`).
+run after itself (`declaredInLoop`, `store.go:1948`, `Positions.Reaches`).
 Each run of the loop makes another variable. -/
 def Prog.inLoop (p : Prog) (r : Nat) : Bool :=
   match p.pointOf r with
@@ -451,7 +451,7 @@ def Prog.makesAfter (p : Prog) (m : Nat × Nat) (r : Nat) : Bool :=
 
 /-- The blocks that a run enters after the point `m` before it makes the
 variable `r` again, in as many rounds as the program has blocks: a path stops
-at the block that makes it (`WalkFwd` in `addStoresAfter`, `store.go:2745`). -/
+at the block that makes it (`WalkFwd` in `addStoresAfter`, `store.go:2747`). -/
 def Prog.fwdBlocks (p : Prog) (m : Nat × Nat) (r : Nat) : List Nat :=
   closeIter (fun c => if p.blockMakes c r then [] else p.succsOf c) (p.blocks.length + 1)
     (if p.makesAfter m r then [] else p.succsOf m.1)
