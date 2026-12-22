@@ -68,7 +68,7 @@ func genProgram(name string, rng *rand.Rand, opts genOptions) string {
 	var src strings.Builder
 	fmt.Fprintf(&src, "package %s\n\nimport (\n\t\"context\"\n\t\"io\"\n\n\t\"github.com/rs/zerolog\"\n\t\"github.com/rs/zerolog/log\"\n)\n\n", name)
 	src.WriteString("var _ = log.Info\nvar _ = context.Background\n\n")
-	if opts.escapes {
+	if opts.escapes || opts.nestedEscape {
 		src.WriteString("var sink func()\n\nfunc run(f func()) { sink = f }\n\n")
 	}
 	params := "ctx context.Context, w io.Writer, c0, c1, c2 bool, n int"
@@ -113,6 +113,11 @@ type genOptions struct {
 	// nestedDefer lets the body defer a nested closure in place of calling it,
 	// and return early after the defer. It needs nested.
 	nestedDefer bool
+	// nestedEscape lets the body of a closure that is only called pass a
+	// nested closure on in place of calling it: start it with go, pass it to
+	// a call, or store it. It may run after the body returns (#473). Half of
+	// the closures of f are then only called. It needs nested.
+	nestedEscape bool
 	// discard lets a chain call be Event.Discard, which returns nil.
 	discard bool
 }
@@ -154,8 +159,11 @@ type progGen struct {
 	named     int
 	inClosure bool
 	nesting   bool // writing a closure nested in another
-	captured  []string
-	locals    []string
+	// outerCalled says that the closure being written is only called, so its
+	// body may pass a nested closure on (nestedEscape).
+	outerCalled bool
+	captured    []string
+	locals      []string
 
 	// loopEvents counts the events declared in loop bodies, which are named
 	// on from the events of f.
@@ -399,12 +407,15 @@ func (g *progGen) statement(depth int, inLoop bool) {
 func (g *progGen) defineClosure() {
 	c := &genClosure{name: g.closureName()}
 	switch {
+	case g.opts.nestedEscape && g.rng.IntN(2) == 0:
 	case g.opts.escapes:
 		c.run = genRun(g.rng.IntN(int(genRunBoth) + 1))
 	case g.opts.deferred && g.rng.IntN(2) == 0:
 		c.run = genRunDefer
 	}
 	g.closures = append(g.closures, c)
+	g.outerCalled = c.run == genRunCall
+	defer func() { g.outerCalled = false }()
 	var captured []string
 	for i := range g.events {
 		if g.rng.IntN(2) == 0 {
@@ -444,16 +455,32 @@ func (g *progGen) writeClosure(name string, captured []string, last string) {
 			g.line("%s = %s", x, g.source())
 		}
 	}
-	// run is how the body runs the nested closure: a call, or a defer.
+	// run is how the body runs the nested closure: a call, a defer, or one of
+	// the ways it passes it on.
 	nested, run, ran := "", "%s()", false
 	if g.opts.nested && !g.nesting && g.rng.IntN(2) == 0 {
-		nested = g.nestedClosure()
-		if g.opts.nestedDefer && g.rng.IntN(2) == 0 {
-			run = "defer %s()"
-		}
-		if g.rng.IntN(2) == 0 {
-			g.line(run, nested)
-			ran = true
+		escRun := g.opts.nestedEscape && g.outerCalled && g.rng.IntN(2) == 0
+		if escRun && g.rng.IntN(3) == 0 {
+			// Made in another block of the body than its entry, and passed on
+			// there, where it is in scope.
+			g.line("if %s {", g.cond())
+			g.indent++
+			name := g.nestedClosure()
+			g.line(g.pick("go %s()", "run(%s)", "sink = %s"), name)
+			g.indent--
+			g.line("}")
+		} else {
+			nested = g.nestedClosure()
+			switch {
+			case escRun:
+				run = g.pick("go %s()", "run(%s)", "sink = %s")
+			case g.opts.nestedDefer && g.rng.IntN(2) == 0:
+				run = "defer %s()"
+			}
+			if g.rng.IntN(2) == 0 {
+				g.line(run, nested)
+				ran = true
+			}
 		}
 	}
 	g.block(1, false, 1+g.rng.IntN(4))
@@ -492,9 +519,10 @@ func (g *progGen) writeClosure(name string, captured []string, last string) {
 // gets to the entry of the outer body and goes on from where that body runs
 // (Guards.nestedRuns), or after a branch or a loop, or in one. With
 // nestedDefer, the outer one may defer it there in place of calling it, and
-// return early. It never captures a variable of the outer body, which would be
-// one made in a body, and it is only called, or only deferred, as the model has
-// a nested closure (Prog.innerOk).
+// return early. With nestedEscape, an outer one that is only called may pass
+// it on there. It never captures a variable of the outer body, which would be
+// one made in a body, and it is only called, only deferred, or only passed on,
+// as the model has a nested closure (Prog.innerOk).
 func (g *progGen) nestedClosure() string {
 	outer, locals := g.captured, g.locals
 	var captured []string
