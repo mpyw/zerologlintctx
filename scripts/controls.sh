@@ -668,6 +668,17 @@ control "a proof is left as sorry" proof/ZerologLintCtx/Verdict.lean \
 control "a proof file is not imported" proof/ZerologLintCtx.lean \
     's/import ZerologLintCtx\.Zerolog\n//' \
     ./proof/verify.sh
+
+# guards.sh reads the files as text, so these need not build.
+control "a guard has no theorem that it is needed" proof/ZerologLintCtx/Tracer.lean \
+    's/\n  lateRuns : Bool\n/\n  lateRuns : Bool\n  lateRunsAgain : Bool\n/' \
+    ./proof/guards.sh
+control "a false alarm has no run that gets to the terminator" proof/ZerologLintCtx/Guards.lean \
+    's/\n\/-- A run gets to the terminator of `nilNeutral_needed`\. -\/\ntheorem nilWorld_defines[^\n]*\n[^\n]*\n//' \
+    ./proof/guards.sh
+control "a guard has no row in INVARIANTS.md" proof/INVARIANTS.md \
+    's/\n\| A deferred closure reads a variable declared in a loop [^\n]*//' \
+    ./proof/guards.sh
 }
 
 # Count the controls this run takes, so that each line can say how far it is.
