@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # Builds the proofs, and fails when a theorem rests on an axiom beyond
-# Lean's standard three, such as sorryAx. Before that, it fails on a file
+# Lean's standard three, such as sorryAx. Before that, it runs guards.sh,
+# and before that, it fails on a file
 # under ZerologLintCtx/ that ZerologLintCtx.lean doesn't import, which lake
 # never builds, and on the escape hatches below, in every Lean file,
 # Main.lean included, since zlcmodel is built from it.
@@ -78,6 +79,10 @@ if [ "$status" -ne 0 ]; then
     echo "verify.sh: the proofs above are not checked as written" >&2
     exit 1
 fi
+
+# Each guard of the tracer needs a theorem that it is needed, a row in
+# INVARIANTS.md, and a control.
+./guards.sh
 
 lake build
 if ! diff <(./theorems.sh) <(grep '^#print axioms' Axioms.lean | sort) >&2; then

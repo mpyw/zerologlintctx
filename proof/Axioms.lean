@@ -6,6 +6,7 @@ import ZerologLintCtx
 #print axioms ZerologLintCtx.addNew_sub
 #print axioms ZerologLintCtx.allCalls_needed
 #print axioms ZerologLintCtx.allocStops_needed
+#print axioms ZerologLintCtx.allocWorld_defines
 #print axioms ZerologLintCtx.alt_cycle_entry_matters
 #print axioms ZerologLintCtx.argsAll_needed
 #print axioms ZerologLintCtx.atCalls_needed
@@ -30,6 +31,7 @@ import ZerologLintCtx
 #print axioms ZerologLintCtx.call_fits
 #print axioms ZerologLintCtx.CapInv.keep
 #print axioms ZerologLintCtx.capturedKnown_needed
+#print axioms ZerologLintCtx.capWorld_defines
 #print axioms ZerologLintCtx.capWorld_fine
 #print axioms ZerologLintCtx.catalog_ctx_ok
 #print axioms ZerologLintCtx.catalog_ctxCall
@@ -68,10 +70,13 @@ import ZerologLintCtx
 #print axioms ZerologLintCtx.deferredAtReturns_needed
 #print axioms ZerologLintCtx.deferredClosure_returns_needed
 #print axioms ZerologLintCtx.deferThrough_needed
+#print axioms ZerologLintCtx.deferWorld_defines
 #print axioms ZerologLintCtx.deferWorld_fine
 #print axioms ZerologLintCtx.defined_append
 #print axioms ZerologLintCtx.direct_logs_exact
+#print axioms ZerologLintCtx.discardWorld_defines
 #print axioms ZerologLintCtx.disjoint_needed
+#print axioms ZerologLintCtx.disjointWorld_defines
 #print axioms ZerologLintCtx.EAt.congr
 #print axioms ZerologLintCtx.EAt.root
 #print axioms ZerologLintCtx.EAt.skip
@@ -87,6 +92,7 @@ import ZerologLintCtx
 #print axioms ZerologLintCtx.EscInv.instr
 #print axioms ZerologLintCtx.EscInv.made
 #print axioms ZerologLintCtx.EscInv.same
+#print axioms ZerologLintCtx.escLoopWorld_defines
 #print axioms ZerologLintCtx.ESide.keep
 #print axioms ZerologLintCtx.event_chain_returns_self
 #print axioms ZerologLintCtx.exec_fits
@@ -107,6 +113,7 @@ import ZerologLintCtx
 #print axioms ZerologLintCtx.Guards.unsound_of_badRunWith
 #print axioms ZerologLintCtx.handoff_shapes
 #print axioms ZerologLintCtx.hasLeaf_leaf
+#print axioms ZerologLintCtx.idWorld_defines
 #print axioms ZerologLintCtx.inPlace_ctxOnNil_reported
 #print axioms ZerologLintCtx.inPlace_ctxOnOwnDiscard_reported
 #print axioms ZerologLintCtx.inPlace_ctxOnTwo_reported
@@ -168,15 +175,20 @@ import ZerologLintCtx
 #print axioms ZerologLintCtx.MemInv.congr
 #print axioms ZerologLintCtx.MemLog.of_ext
 #print axioms ZerologLintCtx.mustStop_needed
+#print axioms ZerologLintCtx.mustWorld_defines
 #print axioms ZerologLintCtx.narrow_needed
+#print axioms ZerologLintCtx.nestDeferWorld_defines
 #print axioms ZerologLintCtx.nestDeferWorld_fine
 #print axioms ZerologLintCtx.nestedRuns_deferred_needed
 #print axioms ZerologLintCtx.nestedRuns_needed
 #print axioms ZerologLintCtx.nestEscFineWorld_fine
+#print axioms ZerologLintCtx.nestWorld_defines
 #print axioms ZerologLintCtx.nil_is_discard
 #print axioms ZerologLintCtx.nilDirect_needed
 #print axioms ZerologLintCtx.nilNeutral_needed
 #print axioms ZerologLintCtx.nilStore_needed
+#print axioms ZerologLintCtx.nilStoreWorld_defines
+#print axioms ZerologLintCtx.nilWorld_defines
 #print axioms ZerologLintCtx.node_lt
 #print axioms ZerologLintCtx.nodeOf_call_ne
 #print axioms ZerologLintCtx.nodeOf_call_phi
@@ -192,6 +204,7 @@ import ZerologLintCtx
 #print axioms ZerologLintCtx.nodeOf_unknown
 #print axioms ZerologLintCtx.not_path_of_mem
 #print axioms ZerologLintCtx.onceSame_needed
+#print axioms ZerologLintCtx.onceWorld_defines
 #print axioms ZerologLintCtx.only_output_narrows
 #print axioms ZerologLintCtx.Out.mem_union
 #print axioms ZerologLintCtx.owner_nodeId
@@ -236,6 +249,7 @@ import ZerologLintCtx
 #print axioms ZerologLintCtx.Prog.deferIn_noLoop
 #print axioms ZerologLintCtx.Prog.deferredOut_congr
 #print axioms ZerologLintCtx.Prog.deferSites_main
+#print axioms ZerologLintCtx.Prog.defines_of_defRun
 #print axioms ZerologLintCtx.Prog.den_of_org
 #print axioms ZerologLintCtx.Prog.den_origin
 #print axioms ZerologLintCtx.Prog.den_same
@@ -470,6 +484,7 @@ import ZerologLintCtx
 #print axioms ZerologLintCtx.storesAfter_needed
 #print axioms ZerologLintCtx.storesAll_needed
 #print axioms ZerologLintCtx.terminators_exact
+#print axioms ZerologLintCtx.throughWorld_defines
 #print axioms ZerologLintCtx.trace_eq_neutral_iff
 #print axioms ZerologLintCtx.trace_eq_no_iff
 #print axioms ZerologLintCtx.trace_eq_yes_iff
@@ -532,5 +547,6 @@ import ZerologLintCtx
 #print axioms ZerologLintCtx.Verdict.someFrom_eq
 #print axioms ZerologLintCtx.Verdict.swap_swap
 #print axioms ZerologLintCtx.zeroNeutral_needed
+#print axioms ZerologLintCtx.zeroWorld_defines
 #print axioms ZerologLintCtx.ZType.idx_lt
 #print axioms ZerologLintCtx.ZType.ofIdx_idx

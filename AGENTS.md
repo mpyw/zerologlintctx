@@ -43,7 +43,8 @@ golangci-lint run ./...
 # Diff the diagnostics on real modules against testdata/corpus/
 scripts/corpus.sh
 
-# Build the Lean proofs and check their axioms
+# Build the Lean proofs, check their axioms, and check that each guard of the
+# tracer has a theorem, a row in proof/INVARIANTS.md and a control
 ./proof/verify.sh
 
 # Hold the Go code to the Lean model, on generated inputs

@@ -17,8 +17,12 @@ the verdicts of another definition:
   reaches it with context. The report is wrong.
 
 The first needs a run, which `Prog.runPicks` follows. The second needs no run
-at all: the real tracer is silent on the program, and `silent_sound` says
-every path has context.
+to show the context: the real tracer is silent on the program, and
+`silent_sound` says every path has context. It does need a run to say
+something: `AllFine` holds of a value that no run gets to, and a report there
+is about code that never runs. So each world of a `FalseAlarm` has a theorem
+that a run gets to it (`Prog.Defines`), and `proof/guards.sh` fails when one
+is missing.
 
 `scripts/controls.sh` seeds the same bug in `internal/chain`, under
 `TestProgramAgreesWithLean`, which must catch it. So each guard has a theorem
@@ -105,6 +109,26 @@ theorem Guards.unsound_of_badRun {gd : Guards} {p : Prog} {r : Nat} (picks : Lis
     gd.Unsound p r ∧ p.verdictAt r ≠ yes :=
   Guards.unsound_of_badRunWith [] [] picks hwf hg hbad
 
+/-- Some run of `p` gives `r` a value. A `FalseAlarm` on `r` is about code that
+runs only with this. -/
+def Prog.Defines (p : Prog) (r : Nat) : Prop :=
+  ∃ s, Reach p s ∧ (lookup s.log r).isSome
+
+/-- The run `picks` gives `r` a value. -/
+def Prog.defRun (p : Prog) (picks : List Nat) (r : Nat) (iv orc : List Nat := []) : Bool :=
+  match p.runPicks (p.initSt iv orc) picks with
+  | none => false
+  | some s => (lookup s.log r).isSome
+
+theorem Prog.defines_of_defRun {p : Prog} {picks : List Nat} {r : Nat} {iv orc : List Nat}
+    (h : p.defRun picks r iv orc = true) : p.Defines r := by
+  unfold Prog.defRun at h
+  cases hrun : p.runPicks (p.initSt iv orc) picks with
+  | none => simp [hrun] at h
+  | some s =>
+    simp only [hrun] at h
+    exact ⟨s, Prog.runPicks_reach picks (Reach.init iv orc) hrun, h⟩
+
 /-- A guard is needed when, without it, the tracer reports a terminator that
 has context on every path. The tracer with it is silent, which `silent_sound`
 turns into the context on every path. -/
@@ -158,6 +182,10 @@ theorem nilNeutral_needed :
     ({ Guards.real with nilNeutral := false }).FalseAlarm nilWorld 4 ∧ nilWorld.verdictAt 4 = yes :=
   Guards.falseAlarm_of_silent (by decide +kernel) (by decide +kernel) (by decide +kernel)
 
+/-- A run gets to the terminator of `nilNeutral_needed`. -/
+theorem nilWorld_defines : nilWorld.Defines 4 :=
+  Prog.defines_of_defRun (iv := []) (orc := []) (picks := [0, 0, 0, 0, 0, 0]) (by decide +kernel)
+
 /-- ```go
 zerolog.New(w).Info().Ctx(ctx).Discard() // 0, 1, 2, 3
 ```
@@ -173,6 +201,10 @@ theorem nilDirect_needed :
     ({ Guards.real with nilNeutral := false }).FalseAlarm discardWorld 3 ∧
       discardWorld.verdictAt 3 = yes :=
   Guards.falseAlarm_of_silent (by decide +kernel) (by decide +kernel) (by decide +kernel)
+
+/-- A run gets to the terminator of `nilDirect_needed`. -/
+theorem discardWorld_defines : discardWorld.Defines 3 :=
+  Prog.defines_of_defRun (iv := []) (orc := []) (picks := [0, 0, 0, 0]) (by decide +kernel)
 
 /-! ## A Phi has context when every edge has -/
 
@@ -261,6 +293,10 @@ theorem litArg_needed :
     ({ Guards.real with litArg := false }).FalseAlarm idWorld 5 ∧ idWorld.verdictAt 5 = yes :=
   Guards.falseAlarm_of_silent (by decide +kernel) (by decide +kernel) (by decide +kernel)
 
+/-- A run gets to the terminator of `litArg_needed`. -/
+theorem idWorld_defines : idWorld.Defines 5 :=
+  Prog.defines_of_defRun (iv := []) (orc := []) (picks := [0, 0, 0, 0, 0]) (by decide +kernel)
+
 /-- The parameter has context when every call passes an argument that has:
 the call of `b` passes none, and a terminator on the parameter in the body
 sees it. The exporter does not give the body of a func literal, so the Go
@@ -302,6 +338,10 @@ theorem mustStop_needed :
       mustWorld.verdictAt 8 = yes :=
   Guards.falseAlarm_of_silent (by decide +kernel) (by decide +kernel) (by decide +kernel)
 
+/-- A run gets to the terminator of `mustStop_needed`. -/
+theorem mustWorld_defines : mustWorld.Defines 8 :=
+  Prog.defines_of_defRun (iv := []) (orc := []) (picks := [0, 0, 0, 0, 0, 0, 0, 0]) (by decide +kernel)
+
 /-- ```go
 var arr [2]*zerolog.Event
 l := zerolog.New(w)
@@ -341,6 +381,10 @@ theorem disjoint_needed :
       disjointWorld.verdictAt 9 = yes :=
   Guards.falseAlarm_of_silent (by decide +kernel) (by decide +kernel) (by decide +kernel)
 
+/-- A run gets to the terminator of `disjoint_needed`. -/
+theorem disjointWorld_defines : disjointWorld.Defines 9 :=
+  Prog.defines_of_defRun (iv := []) (orc := []) (picks := [0, 0, 0, 0, 0, 0, 0, 0]) (by decide +kernel)
+
 /-- ```go
 for c {
     var k holder
@@ -363,6 +407,10 @@ theorem allocStops_needed :
       allocWorld.verdictAt 7 = yes :=
   Guards.falseAlarm_of_silent (by decide +kernel) (by decide +kernel) (by decide +kernel)
 
+/-- A run gets to the terminator of `allocStops_needed`. -/
+theorem allocWorld_defines : allocWorld.Defines 7 :=
+  Prog.defines_of_defRun (iv := []) (orc := []) (picks := [0, 0, 0, 0, 0, 0, 0, 0, 0, 0]) (by decide +kernel)
+
 /-- ```go
 var h holder
 if c { h.a = l.Info().Ctx(ctx) }
@@ -381,6 +429,10 @@ theorem zeroNeutral_needed :
     ({ Guards.real with zeroNeutral := false }).FalseAlarm zeroWorld 6 ∧
       zeroWorld.verdictAt 6 = yes :=
   Guards.falseAlarm_of_silent (by decide +kernel) (by decide +kernel) (by decide +kernel)
+
+/-- A run gets to the terminator of `zeroNeutral_needed`. -/
+theorem zeroWorld_defines : zeroWorld.Defines 6 :=
+  Prog.defines_of_defRun (iv := []) (orc := []) (picks := [0, 0, 0, 0, 0, 0, 0, 0]) (by decide +kernel)
 
 /-- ```go
 func f(q *holder) {
@@ -440,6 +492,10 @@ theorem nilStore_needed :
       nilStoreWorld.verdictAt 8 = yes :=
   Guards.falseAlarm_of_silent (by decide +kernel) (by decide +kernel) (by decide +kernel)
 
+/-- A run gets to the terminator of `nilStore_needed`. -/
+theorem nilStoreWorld_defines : nilStoreWorld.Defines 8 :=
+  Prog.defines_of_defRun (iv := []) (orc := []) (picks := [0, 0, 0, 0, 0, 0, 0]) (by decide +kernel)
+
 /-- ```go
 var arr [2]*zerolog.Event
 arr[1] = l.Info()
@@ -461,6 +517,10 @@ theorem onceSame_needed :
         | .once _, .once _ => .may
         | _, _ => Ix.cover a b }).FalseAlarm onceWorld 10 ∧ onceWorld.verdictAt 10 = yes :=
   Guards.falseAlarm_of_silent (by decide +kernel) (by decide +kernel) (by decide +kernel)
+
+/-- A run gets to the terminator of `onceSame_needed`. -/
+theorem onceWorld_defines : onceWorld.Defines 10 :=
+  Prog.defines_of_defRun (iv := []) (orc := []) (picks := [0, 0, 0, 0, 0, 0, 0, 0]) (by decide +kernel)
 
 /-- ```go
 var arr [2]*zerolog.Event
@@ -520,6 +580,10 @@ theorem capturedKnown_needed :
     ({ Guards.real with capturedKnown := false }).FalseAlarm capWorld 7 ∧
       capWorld.verdictAt 7 = yes :=
   Guards.falseAlarm_of_silent (by decide +kernel) (by decide +kernel) (by decide +kernel)
+
+/-- A run gets to the terminator of `capturedKnown_needed`. -/
+theorem capWorld_defines : capWorld.Defines 7 :=
+  Prog.defines_of_defRun (iv := []) (orc := []) (picks := [0, 0, 0, 0, 0, 0, 0, 0]) (by decide +kernel)
 
 /-- ```go
 var e *zerolog.Event
@@ -584,6 +648,10 @@ theorem nestedRuns_needed :
     ({ Guards.real with nestedRuns := false }).FalseAlarm nestWorld 9 ∧ nestWorld.verdictAt 9 = yes :=
   Guards.falseAlarm_of_silent (by decide +kernel) (by decide +kernel) (by decide +kernel)
 
+/-- A run gets to the terminator of `nestedRuns_needed`. -/
+theorem nestWorld_defines : nestWorld.Defines 9 :=
+  Prog.defines_of_defRun (iv := []) (orc := []) (picks := [0, 0, 0, 0, 0, 0, 0, 0, 0, 0]) (by decide +kernel)
+
 /-- ```go
 var e *zerolog.Event
 e = l.Info().Ctx(ctx)
@@ -614,6 +682,10 @@ the read is a `no`. -/
 theorem nestedRuns_deferred_needed :
     ({ Guards.real with nestedRuns := false }).FalseAlarm nestDeferWorld 9 ∧ nestDeferWorld.verdictAt 9 = yes :=
   Guards.falseAlarm_of_silent (by decide +kernel) (by decide +kernel) (by decide +kernel)
+
+/-- A run gets to the terminator of `nestedRuns_deferred_needed`. -/
+theorem nestDeferWorld_defines : nestDeferWorld.Defines 9 :=
+  Prog.defines_of_defRun (iv := []) (orc := []) (picks := [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]) (by decide +kernel)
 
 /-- ```go
 var e *zerolog.Event
@@ -758,6 +830,10 @@ theorem deferAtReturns_needed :
       deferWorld.verdictAt 10 = yes :=
   Guards.falseAlarm_of_silent (by decide +kernel) (by decide +kernel) (by decide +kernel)
 
+/-- A run gets to the terminator of `deferAtReturns_needed`. -/
+theorem deferWorld_defines : deferWorld.Defines 10 :=
+  Prog.defines_of_defRun (iv := []) (orc := []) (picks := [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]) (by decide +kernel)
+
 /-- ```go
 var e *zerolog.Event
 e = l.Info()
@@ -781,6 +857,10 @@ theorem deferThrough_needed :
     ({ Guards.real with deferThrough := false }).FalseAlarm throughWorld 9 ∧
       throughWorld.verdictAt 9 = yes :=
   Guards.falseAlarm_of_silent (by decide +kernel) (by decide +kernel) (by decide +kernel)
+
+/-- A run gets to the terminator of `deferThrough_needed`. -/
+theorem throughWorld_defines : throughWorld.Defines 9 :=
+  Prog.defines_of_defRun (iv := []) (orc := []) (picks := [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]) (by decide +kernel)
 
 /-! ## Closures that escape
 
@@ -853,6 +933,10 @@ which is silent. Without the guard, the tracer reports it. -/
 theorem loopStops_needed :
     ({ Guards.real with loopStops := false }).FalseAlarm escLoopWorld 8 ∧ escLoopWorld.verdictAt 8 = yes :=
   Guards.falseAlarm_of_silent (by decide +kernel) (by decide +kernel) (by decide +kernel)
+
+/-- A run gets to the terminator of `loopStops_needed`. -/
+theorem escLoopWorld_defines : escLoopWorld.Defines 8 :=
+  Prog.defines_of_defRun (iv := []) (orc := []) (picks := [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 0]) (by decide +kernel)
 
 /-! ## A deferred closure that captures a variable declared in a loop
 
