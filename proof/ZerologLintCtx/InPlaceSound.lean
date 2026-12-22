@@ -14,10 +14,12 @@ Two invariants hold on every run.
   the program.
 * `FwdInv`: at each point that the walk gets to with a value that is the
   origin `a`, the event `a` has context, or the chain has it and no fresh `Ctx`
-  call has run on `a`. The walk goes back, and this goes forward: a step that
-  the walk passes over does not take the context of `a` away, one where it
-  stops sets the context of `a`, or makes `a`, and one where it ends not good
-  does not occur.
+  call has run on `a`, or the path remembers a value that is `a`, which a
+  `Ctx` call given the context in scope runs on later (#467). The walk goes
+  back, and this goes forward: a step that the walk passes over does not take
+  the context of `a` away, unless it is a fresh call on the value the path
+  remembers, one where it stops sets the context of `a`, or makes `a`, and one
+  where it ends not good does not occur.
 -/
 
 namespace ZerologLintCtx
@@ -31,16 +33,17 @@ section walk
 variable {p : Prog}
 
 /-- What `Prog.walkGood` gives: the blocks the walk enters, each with what the
-path carries, which every path from the start and from each of them stays
-in. Each block leads to the block `bt` of the start. -/
-structure Prog.Cert (p : Prog) (w : WalkFor) (bt it : Nat) (S : List (Nat × Nat)) : Prop where
-  start : ∃ S0, p.itemOut w bt it w.r = some S0 ∧ ∀ q ∈ S0, q ∈ S
+path carries and remembers, which every path from the start and from each of
+them stays in. Each block leads to the block `bt` of the start. -/
+structure Prog.Cert (p : Prog) (w : WalkFor) (bt it : Nat) (S : List (Nat × (Nat × Option Nat))) : Prop where
+  start : ∃ S0, p.itemOut w bt it (w.r, none) = some S0 ∧ ∀ q ∈ S0, q ∈ S
   closed : ∀ q ∈ S, ∃ o, p.itemOut w q.1 (p.blockLen q.1) q.2 = some o ∧ ∀ q' ∈ o, q' ∈ S
   leads : ∀ q ∈ S, ∃ c ∈ p.succsOf q.1, Steps p.succsOf c bt
 
 /-- The walk goes on into a block before the one it is in. -/
-theorem Prog.itemOut_pred {w : WalkFor} {b k c : Nat} {o : List (Nat × Nat)} (h : p.itemOut w b k c = some o)
-    {q : Nat × Nat} (hq : q ∈ o) : ∃ blk, p.blocks[b]? = some blk ∧ q.1 ∈ blk.preds := by
+theorem Prog.itemOut_pred {w : WalkFor} {b k : Nat} {cm : Nat × Option Nat} {o : List (Nat × (Nat × Option Nat))}
+    (h : p.itemOut w b k cm = some o) {q : Nat × (Nat × Option Nat)} (hq : q ∈ o) :
+    ∃ blk, p.blocks[b]? = some blk ∧ q.1 ∈ blk.preds := by
   unfold Prog.itemOut at h
   cases hb : p.blocks[b]? with
   | none =>
@@ -64,7 +67,7 @@ theorem Prog.itemOut_pred {w : WalkFor} {b k c : Nat} {o : List (Nat × Nat)} (h
 theorem Prog.cert_of_walkGood (hwf : p.wfPlace = true) {w : WalkFor} {bt it : Nat}
     (h : p.walkGood w bt it = true) : ∃ S, p.Cert w bt it S := by
   unfold Prog.walkGood at h
-  cases h0 : p.itemOut w bt it w.r with
+  cases h0 : p.itemOut w bt it (w.r, none) with
   | none => simp [h0] at h
   | some S0 =>
     simp only [h0, Bool.and_eq_true, List.all_eq_true] at h
@@ -78,9 +81,10 @@ theorem Prog.cert_of_walkGood (hwf : p.wfPlace = true) {w : WalkFor} {bt it : Na
         simp only [ho, List.all_eq_true, decide_eq_true_eq] at this
         exact ⟨o, rfl, this⟩
     -- Each block the walk enters from `b`, which is `bt` or leads to it, leads to `bt`.
-    have hpred : ∀ {b k c : Nat} {o : List (Nat × Nat)}, p.itemOut w b k c = some o →
+    have hpred : ∀ {b k : Nat} {cm : Nat × Option Nat} {o : List (Nat × (Nat × Option Nat))},
+        p.itemOut w b k cm = some o →
         Steps p.succsOf b bt → ∀ q ∈ o, (p.following q.1).contains bt = true := by
-      intro b k c o ho hs q hq
+      intro b k cm o ho hs q hq
       obtain ⟨blk, hb, hqp⟩ := p.itemOut_pred ho hq
       exact List.contains_iff_mem.2 (p.mem_following hwf (p.wfPlace_pred hwf hb hqp) hs)
     refine ⟨(p.walkSet w bt it).filter fun q => (p.following q.1).contains bt, ⟨S0, h0, ?_⟩, ?_, ?_⟩
@@ -95,60 +99,133 @@ theorem Prog.cert_of_walkGood (hwf : p.wfPlace = true) {w : WalkFor} {bt it : Na
     · intro q hq
       exact p.following_steps (List.contains_iff_mem.1 (List.mem_filter.1 hq).2)
 
-/-- Where a path of the walk starts going back in a block: the terminator, or
-the end of a block it enters. -/
-def Prog.Start (p : Prog) (w : WalkFor) (bt it : Nat) (S : List (Nat × Nat)) (b k c : Nat) : Prop :=
-  (b = bt ∧ k = it ∧ c = w.r) ∨ ((b, c) ∈ S ∧ k = p.blockLen b)
+/-- Where a path of the walk starts going back in a block: the terminator,
+remembering nothing, or the end of a block it enters. -/
+def Prog.Start (p : Prog) (w : WalkFor) (bt it : Nat) (S : List (Nat × (Nat × Option Nat))) (b k : Nat)
+    (cm : Nat × Option Nat) : Prop :=
+  (b = bt ∧ k = it ∧ cm = (w.r, none)) ∨ ((b, cm) ∈ S ∧ k = p.blockLen b)
 
-/-- The path that carries `c` goes on past each instruction from `i` to `k`. -/
-def Prog.Passes (p : Prog) (w : WalkFor) (c : Nat) (instrs : List Nat) (i k : Nat) : Prop :=
-  ∀ j x, i ≤ j → j < k → instrs[j]? = some x → p.visit w c x = .on
+/-- The path that carries `c`, going back from the point before the `k`th
+instruction of `instrs` and remembering `m` there, goes on past each
+instruction down to the point before the `i`th: what it remembers there, or
+`none` when it does not get there. -/
+def Prog.passTo (p : Prog) (w : WalkFor) (c : Nat) (instrs : List Nat) (i : Nat) :
+    Nat → Option Nat → Option (Option Nat)
+  | 0, m => if i = 0 then some m else none
+  | k + 1, m =>
+    if i = k + 1 then some m
+    else
+      match instrs[k]? with
+      | some x => if p.visit w c m x = .on then p.passTo w c instrs i k (p.setPast m x) else none
+      | none => p.passTo w c instrs i k m
 
 /-- A path of the walk gets to the point before the `i`th instruction of `b`,
-carrying `c`. -/
-def Prog.Cov (p : Prog) (w : WalkFor) (bt it : Nat) (S : List (Nat × Nat)) (b i c : Nat) : Prop :=
-  ∃ k blk, p.blocks[b]? = some blk ∧ i ≤ k ∧ p.Start w bt it S b k c ∧ p.Passes w c blk.instrs i k
+carrying `cm.1` and remembering `cm.2`. -/
+def Prog.Cov (p : Prog) (w : WalkFor) (bt it : Nat) (S : List (Nat × (Nat × Option Nat))) (b i : Nat)
+    (cm : Nat × Option Nat) : Prop :=
+  ∃ k blk m0, p.blocks[b]? = some blk ∧ p.Start w bt it S b k (cm.1, m0) ∧
+    p.passTo w cm.1 blk.instrs i k m0 = some cm.2
 
-theorem Prog.Cert.out {w : WalkFor} {bt it : Nat} {S : List (Nat × Nat)} (hc : p.Cert w bt it S)
-    {b k c : Nat} (h : p.Start w bt it S b k c) : ∃ o, p.itemOut w b k c = some o ∧ ∀ q ∈ o, q ∈ S := by
+theorem Prog.Cert.out {w : WalkFor} {bt it : Nat} {S : List (Nat × (Nat × Option Nat))} (hc : p.Cert w bt it S)
+    {b k : Nat} {cm : Nat × Option Nat} (h : p.Start w bt it S b k cm) :
+    ∃ o, p.itemOut w b k cm = some o ∧ ∀ q ∈ o, q ∈ S := by
   rcases h with ⟨rfl, rfl, rfl⟩ | ⟨hm, rfl⟩
   · exact hc.start
   · exact hc.closed _ hm
 
+theorem Prog.passTo_refl {w : WalkFor} {c : Nat} {instrs : List Nat} :
+    ∀ k m, p.passTo w c instrs k k m = some m
+  | 0, _ => by simp [Prog.passTo]
+  | _ + 1, _ => by simp [Prog.passTo]
+
+theorem Prog.passTo_le {w : WalkFor} {c : Nat} {instrs : List Nat} {i : Nat} :
+    ∀ k m0 m, p.passTo w c instrs i k m0 = some m → i ≤ k
+  | 0, m0, m, h => by
+    simp only [Prog.passTo] at h
+    split at h
+    · omega
+    · cases h
+  | k + 1, m0, m, h => by
+    simp only [Prog.passTo] at h
+    split at h
+    · omega
+    · split at h
+      · split at h
+        · have := Prog.passTo_le k _ m h; omega
+        · cases h
+      · have := Prog.passTo_le k _ m h; omega
+
 theorem Prog.scan_passes {w : WalkFor} {c : Nat} {instrs : List Nat} {i : Nat} :
-    ∀ k, i ≤ k → p.Passes w c instrs i k → p.scanDown w c instrs k = p.scanDown w c instrs i := by
-  intro k
-  induction k with
-  | zero => intro h _; rw [Nat.le_zero.1 h]
-  | succ k ih =>
-    intro hik hp
-    by_cases hk : i = k + 1
-    · rw [hk]
-    · have hik' : i ≤ k := by omega
-      have hp' : p.Passes w c instrs i k := fun j x h1 h2 h3 => hp j x h1 (by omega) h3
-      rw [← ih hik' hp']
-      simp only [Prog.scanDown]
-      cases hx : instrs[k]? with
-      | none => rfl
-      | some x => simp only [hp k x hik' (by omega) hx]
+    ∀ k m0 m, p.passTo w c instrs i k m0 = some m → p.scanDown w c instrs k m0 = p.scanDown w c instrs i m
+  | 0, m0, m, h => by
+    simp only [Prog.passTo] at h
+    split at h
+    · cases h; subst i; rfl
+    · cases h
+  | k + 1, m0, m, h => by
+    simp only [Prog.passTo] at h
+    split at h
+    · cases h; subst i; rfl
+    · split at h
+      · rename_i x hx
+        split at h
+        · rename_i hv
+          rw [← Prog.scan_passes k _ m h]
+          simp [Prog.scanDown, hx, hv]
+        · cases h
+      · rename_i hx
+        rw [← Prog.scan_passes k _ m h]
+        simp [Prog.scanDown, hx]
+
+/-- A path that goes on past the `i`th instruction gets to the point before
+it, remembering what `Prog.setPast` says. -/
+theorem Prog.passTo_step {w : WalkFor} {c : Nat} {instrs : List Nat} {i x : Nat}
+    (hx : instrs[i]? = some x) :
+    ∀ k m0 m, p.passTo w c instrs (i + 1) k m0 = some m → p.visit w c m x = .on →
+      p.passTo w c instrs i k m0 = some (p.setPast m x)
+  | 0, m0, m, h, _ => by simp [Prog.passTo] at h
+  | k + 1, m0, m, h, hv => by
+    have hle := Prog.passTo_le (k + 1) m0 m h
+    by_cases hik : i = k
+    · subst hik
+      simp only [Prog.passTo, ↓reduceIte] at h
+      cases h
+      simp [Prog.passTo, hx, hv, Prog.passTo_refl]
+    · have hne : i + 1 ≠ k + 1 := by omega
+      simp only [Prog.passTo, hne, ↓reduceIte] at h
+      have hne' : i ≠ k + 1 := by omega
+      simp only [Prog.passTo, hne', ↓reduceIte]
+      split at h
+      · split at h
+        · rename_i hvy
+          simp only [hvy, ↓reduceIte]
+          exact Prog.passTo_step hx k _ m h hv
+        · cases h
+      · exact Prog.passTo_step hx k _ m h hv
 
 theorem Prog.blockLen_eq {b : Nat} {blk : Block} (hb : p.blocks[b]? = some blk) : p.blockLen b = blk.instrs.length := by
   simp [Prog.blockLen, hb]
 
 /-- A path that has got to the top of a block goes on into each block before
 it that it carries the origin into. -/
-theorem Prog.itemOut_on {w : WalkFor} {b k c : Nat} {blk : Block} (hb : p.blocks[b]? = some blk)
-    (hs : p.scanDown w c blk.instrs k = .on) :
-    p.itemOut w b k c = some ((List.range blk.preds.length).filterMap fun j =>
-        if p.edgeCarries w blk j c then (blk.preds[j]?).map fun q => (q, p.carriedInto blk j c) else none) := by
+theorem Prog.itemOut_on {w : WalkFor} {b k : Nat} {cm : Nat × Option Nat} {blk : Block} {m : Option Nat}
+    (hb : p.blocks[b]? = some blk) (hs : p.scanDown w cm.1 blk.instrs k cm.2 = (.on, m)) :
+    p.itemOut w b k cm = some ((List.range blk.preds.length).filterMap fun j =>
+        if p.edgeCarries w blk j cm.1 then
+          (blk.preds[j]?).map fun q => (q, (p.carriedInto blk j cm.1, blk.clearSet m))
+        else none) := by
   simp [Prog.itemOut, hb, hs]
 
 /-- What a run keeps for the walk: at a point a path gets to, carrying a value
 whose event is the origin, the origin has context, or the chain has it and no
-`Ctx` call given a fresh context has run on the origin. -/
-def Prog.FwdInv (p : Prog) (w : WalkFor) (bt it : Nat) (S : List (Nat × Nat)) (s : St) (g : Ghost) : Prop :=
-  ∀ c, p.Cov w bt it S s.blk s.idx c → p.den g c = some w.a →
-    (g.heap w.a).ok Sources.all ∨ (w.inChain = true ∧ g.clean w.a = true)
+`Ctx` call given a fresh context has run on the origin, or the path remembers
+a value that is the origin: a `Ctx` call given the context in scope runs on it
+later on the path, and sets the context of the origin (#467). -/
+def Prog.FwdInv (p : Prog) (w : WalkFor) (bt it : Nat) (S : List (Nat × (Nat × Option Nat))) (s : St)
+    (g : Ghost) : Prop :=
+  ∀ cm, p.Cov w bt it S s.blk s.idx cm → p.den g cm.1 = some w.a →
+    (g.heap w.a).ok Sources.all ∨ (w.inChain = true ∧ g.clean w.a = true) ∨
+      ∃ v, cm.2 = some v ∧ g.org v = some w.a
 
 /-- What the theorem asks of the walk from the point before the `it`th
 instruction of block `bt`: the analyzer's `hasCtx`, an origin, and whether a
@@ -164,20 +241,20 @@ section fwd
 
 variable {p : Prog}
 
-theorem Prog.visit_on {w : WalkFor} {c x : Nat} (h : p.visit w c x = .on) :
-    p.ctxCallOn w x c = .none ∧ x ≠ w.a := by
+theorem Prog.visit_on {w : WalkFor} {c : Nat} {m : Option Nat} {x : Nat} (h : p.visit w c m x = .on) :
+    p.ctxCallOn w x c m = .none ∧ x ≠ w.a := by
   unfold Prog.visit at h
-  cases hc : p.ctxCallOn w x c <;> simp only [hc] at h
+  cases hc : p.ctxCallOn w x c m <;> simp only [hc] at h
   · by_cases hx : x = w.a
     · simp only [hx, ↓reduceIte] at h; split at h <;> cases h
     · exact ⟨rfl, hx⟩
   · cases h
   · cases h
 
-theorem Prog.visit_stop {w : WalkFor} {c x : Nat} (h : p.visit w c x = .stop) :
-    p.ctxCallOn w x c = .set ∨ (p.ctxCallOn w x c = .none ∧ x = w.a ∧ w.inChain = true) := by
+theorem Prog.visit_stop {w : WalkFor} {c : Nat} {m : Option Nat} {x : Nat} (h : p.visit w c m x = .stop) :
+    p.ctxCallOn w x c m = .set ∨ (p.ctxCallOn w x c m = .none ∧ x = w.a ∧ w.inChain = true) := by
   unfold Prog.visit at h
-  cases hc : p.ctxCallOn w x c <;> simp only [hc] at h
+  cases hc : p.ctxCallOn w x c m <;> simp only [hc] at h
   · right
     by_cases hx : x = w.a
     · simp only [hx, ↓reduceIte] at h
@@ -190,13 +267,15 @@ theorem Prog.visit_stop {w : WalkFor} {c x : Nat} (h : p.visit w c x = .stop) :
 /-- A `Ctx` call where the walk stops runs on the origin on every run: on it
 alone, never nil or not nil by a nil check there, or on a Phi with the same
 root as the Phi that the path carries, or a value of its chain. -/
-theorem Prog.ctxCallOn_set {w : WalkFor} {x c : Nat} (h : p.ctxCallOn w x c = .set) :
+theorem Prog.ctxCallOn_set {w : WalkFor} {x c : Nat} {m : Option Nat} (h : p.ctxCallOn w x c m = .set) :
     ∃ rv, p.ctxCallOf x = some (rv, false) ∧
       ((p.sources rv = [w.a] ∧ (p.mayNil rv = false ∨ p.nonNilAt rv (p.defBlk x) = true)) ∨
         ∃ φ ψ, p.phiOf c = some φ ∧ p.phiOf rv = some ψ ∧ p.rootOf φ = p.rootOf ψ) := by
   unfold Prog.ctxCallOn at h
   split at h
-  · split at h <;> cases h
+  · split at h
+    · cases h
+    · split at h <;> cases h
   · rename_i rv hcc
     split at h
     · rename_i hcnt
@@ -218,10 +297,10 @@ theorem Prog.ctxCallOn_set {w : WalkFor} {x c : Nat} (h : p.ctxCallOn w x c = .s
   · cases h
 
 /-- A `Ctx` call given a fresh context that can run on the origin is one the
-walk does not pass over. -/
-theorem Prog.ctxCallOn_fresh {w : WalkFor} {x y c : Nat} (hcc : p.ctxCallOf x = some (y, true))
-    (ha : w.a ∈ p.sources y) : p.ctxCallOn w x c = .fresh := by
-  simp [Prog.ctxCallOn, hcc, ha]
+walk does not pass over, unless the path remembers its receiver. -/
+theorem Prog.ctxCallOn_fresh {w : WalkFor} {x y c : Nat} {m : Option Nat} (hcc : p.ctxCallOf x = some (y, true))
+    (ha : w.a ∈ p.sources y) (hm : m ≠ some y) : p.ctxCallOn w x c m = .fresh := by
+  simp [Prog.ctxCallOn, hcc, ha, hm]
 
 /-- No `Ctx` call given a fresh context can run on `a` before the point: the
 point cannot run after one that can run on `a`. -/
@@ -240,24 +319,28 @@ theorem Prog.not_freshCanRun {a bt it : Nat} (h : p.freshCanRun a bt it = false)
   · rfl
   · simp [ha, hpt] at h2
 
-theorem Prog.FwdInv.init (w : WalkFor) (tb ti : Nat) (S : List (Nat × Nat)) (iv orc : List Nat) :
+theorem Prog.FwdInv.init (w : WalkFor) (tb ti : Nat) (S : List (Nat × (Nat × Option Nat))) (iv orc : List Nat) :
     p.FwdInv w tb ti S (p.initSt iv orc) Ghost.init := by
   intro c _ _
   left
   simp [Ghost.init, Val.ok]
 
-theorem Prog.FwdInv.exec (hwf : p.wfPlace = true) {w : WalkFor} {tb ti : Nat} {S : List (Nat × Nat)}
+theorem Prog.FwdInv.exec (hwf : p.wfPlace = true) {w : WalkFor} {tb ti : Nat} {S : List (Nat × (Nat × Option Nat))}
     (hc : p.Cert w tb ti S) {s : St} {g : Ghost} (hI : p.GInv s g)
     (hF : p.FwdInv w tb ti S s g) {blk : Block} {x : Nat} (hb : p.blocks[s.blk]? = some blk)
     (hx : blk.instrs[s.idx]? = some x) {log' : Log Val} (hlog : log' ∈ p.exec x s.log) :
     p.FwdInv w tb ti S { s with idx := s.idx + 1, log := log' } (p.ghostCall x log' g) := by
-  intro c hcov hden
-  obtain ⟨k, blk', hb', hik, hst, hps⟩ := hcov
-  simp only at hb' hik hst hps
+  intro cm hcov hden
+  obtain ⟨c, m⟩ := cm
+  obtain ⟨k, blk', m0, hb', hst, hps⟩ := hcov
+  simp only at hb' hst hps hden ⊢
   rw [hb] at hb'
   cases hb'
   have hxu := hI.undef hwf hb hx
   have hnp := p.instr_not_phi hwf hb (List.mem_of_getElem? hx)
+  have horg : ∀ v, v ≠ x → (p.ghostCall x log' g).org v = g.org v := by
+    intro v hv
+    apply p.ghostCall_org hv
   have hden' : p.den g c = some w.a := by
     rw [← hden]
     symm
@@ -266,18 +349,20 @@ theorem Prog.FwdInv.exec (hwf : p.wfPlace = true) {w : WalkFor} {tb ti : Nat} {S
     have : ψ ≠ x := by rintro rfl; exact hnp edges hψ
     exact p.ghostCall_org this log' g
   obtain ⟨o, ho, _⟩ := hc.out hst
-  have hscan : p.scanDown w c blk.instrs k = p.scanDown w c blk.instrs (s.idx + 1) := p.scan_passes k hik hps
-  cases hv : p.visit w c x with
+  have hscan : p.scanDown w c blk.instrs k m0 = p.scanDown w c blk.instrs (s.idx + 1) m :=
+    p.scan_passes k m0 m hps
+  -- A value the ghost has an event for is defined, so it is not `x`.
+  have hnex : ∀ v a', g.org v = some a' → v ≠ x := by
+    rintro v a' hv rfl
+    exact hxu (hI.orgDef _ a' hv)
+  cases hv : p.visit w c m x with
   | abort =>
     exfalso
-    have : p.scanDown w c blk.instrs k = .abort := by rw [hscan]; simp [Prog.scanDown, hx, hv]
+    have : p.scanDown w c blk.instrs k m0 = (.abort, m) := by rw [hscan]; simp [Prog.scanDown, hx, hv]
     simp [Prog.itemOut, hb, this] at ho
   | on =>
-    have hcov : p.Cov w tb ti S s.blk s.idx c := by
-      refine ⟨k, blk, hb, by omega, hst, fun j y h1 h2 h3 => ?_⟩
-      by_cases hj : j = s.idx
-      · subst hj; rw [hx] at h3; cases h3; exact hv
-      · exact hps j y (by omega) h2 h3
+    have hcov : p.Cov w tb ti S s.blk s.idx (c, p.setPast m x) :=
+      ⟨k, blk, m0, hb, hst, p.passTo_step hx k m0 m hps hv⟩
     obtain ⟨hnone, hxa⟩ := p.visit_on hv
     -- A `Ctx` call given the context in scope that the walk passes over may
     -- run on the origin: it sets its context.
@@ -289,20 +374,40 @@ theorem Prog.FwdInv.exec (hwf : p.wfPlace = true) {w : WalkFor} {tb ti : Nat} {S
         simp [Prog.ghostCall, hop, he, hk, hya, hs, upd]
       rw [hg]
       exact catalog_ctx_ok e (mem_catalog he) (Entry.keepsEvent_spec hk).1 hs _ (Val.mem_all _)
-    · have hno : ∀ ei y fresh e, p.ops[x]? = some (.call ei (some y) fresh) → catalog[ei]? = some e →
-          e.keepsEvent = true → e.effect = .setsSlot true → g.org y ≠ some w.a := by
-        intro ei y fresh e hop he hk hs hya
-        cases fresh with
-        | false => exact hset ⟨ei, y, e, hop, he, hk, hs, hya⟩
-        | true =>
-          have hcc := p.ctxCallOf_of hop he
-            (catalog_sets_ctxCall e (mem_catalog he) (Entry.keepsEvent_spec hk).1 hs)
-          have := p.ctxCallOn_fresh (c := c) hcc (hI.orgSome y _ hya)
-          rw [hnone] at this
-          cases this
-      obtain ⟨hh, hcl⟩ := p.ghostCall_heap (Ne.symm hxa) log' g hno
-      rw [hh, hcl]
-      exact hF c hcov hden'
+    · -- The path remembers a value that is the origin: a `Ctx` call given
+      -- the context in scope runs on it later (#467).
+      by_cases hund : ∃ v, m = some v ∧ g.org v = some w.a
+      · obtain ⟨v, hmv, hva⟩ := hund
+        right; right
+        exact ⟨v, hmv, by rw [horg v (hnex v _ hva)]; exact hva⟩
+      · have hno : ∀ ei y fresh e, p.ops[x]? = some (.call ei (some y) fresh) → catalog[ei]? = some e →
+            e.keepsEvent = true → e.effect = .setsSlot true → g.org y ≠ some w.a := by
+          intro ei y fresh e hop he hk hs hya
+          cases fresh with
+          | false => exact hset ⟨ei, y, e, hop, he, hk, hs, hya⟩
+          | true =>
+            have hcc := p.ctxCallOf_of hop he
+              (catalog_sets_ctxCall e (mem_catalog he) (Entry.keepsEvent_spec hk).1 hs)
+            have hmy : m ≠ some y := fun hmy => hund ⟨y, hmy, hya⟩
+            have := p.ctxCallOn_fresh (c := c) hcc (hI.orgSome y _ hya) hmy
+            rw [hnone] at this
+            cases this
+        obtain ⟨hh, hcl⟩ := p.ghostCall_heap (Ne.symm hxa) log' g hno
+        rw [hh, hcl]
+        rcases hF (c, p.setPast m x) hcov hden' with h | h | ⟨v, hmv, hva⟩
+        · exact Or.inl h
+        · exact Or.inr (Or.inl h)
+        · exfalso
+          simp only [Prog.setPast] at hmv
+          split at hmv
+          · -- A `Ctx` call given the context in scope on the origin.
+            rename_i rv hcc
+            cases hmv
+            obtain ⟨ei, e, hop, he, hrecv, hs⟩ := p.ctxCallOf_spec hcc
+            exact hset ⟨ei, v, e, hop, he, by simp [Entry.keepsEvent, hrecv, hs], hs, hva⟩
+          · split at hmv
+            · cases hmv
+            · exact hund ⟨v, hmv, hva⟩
   | stop =>
     rcases p.visit_stop hv with hset | ⟨_, hxa, hin⟩
     · obtain ⟨rv, hcc, hcase⟩ := p.ctxCallOn_set hset
@@ -351,7 +456,7 @@ theorem Prog.FwdInv.exec (hwf : p.wfPlace = true) {w : WalkFor} {tb ti : Nat} {S
       exact catalog_ctx_ok e (mem_catalog he) hrecv hs _ (Val.mem_all _)
     · subst hxa
       rcases p.ghostCall_self hI hxu log' with h | h
-      · exact Or.inr ⟨hin, h⟩
+      · exact Or.inr (Or.inl ⟨hin, h⟩)
       · left
         rw [h, hI.heapNil _ hxu]
         simp [Val.ok]
@@ -399,21 +504,22 @@ theorem Prog.preds_of_succs (hwf : p.wfPlace = true) {b b' : Nat} {blk bt : Bloc
   simp only [hbt, Option.any_some, List.contains_iff_mem] at this
   exact this
 
-theorem Prog.FwdInv.enter (hwf : p.wfPlace = true) {w : WalkFor} {tb ti : Nat} {S : List (Nat × Nat)}
+theorem Prog.FwdInv.enter (hwf : p.wfPlace = true) {w : WalkFor} {tb ti : Nat} {S : List (Nat × (Nat × Option Nat))}
     (hw : p.WalkHyp w tb ti) (hc : p.Cert w tb ti S) {s : St} {g : Ghost} (hR : Reach p s) (hI : p.GInv s g)
     (hF : p.FwdInv w tb ti S s g) {blk bt : Block} {b' : Nat} (hb : p.blocks[s.blk]? = some blk)
     (hx : blk.instrs[s.idx]? = none) (hb' : b' ∈ blk.succs) (hbt : p.blocks[b']? = some bt) :
     p.FwdInv w tb ti S { s with blk := b', idx := 0, prev := s.blk, log := s.log ++ p.phiEntries bt s.blk s.log }
       (p.ghostEnter bt s.blk s.log g) := by
-  intro c hcov hden
-  obtain ⟨k, blk', hb'', hik, hst, hps⟩ := hcov
-  simp only at hb'' hik hst hps
+  intro cm hcov hden
+  obtain ⟨c, m⟩ := cm
+  obtain ⟨k, blk', m0, hb'', hst, hps⟩ := hcov
+  simp only at hb'' hst hps hden ⊢
   rw [hbt] at hb''
   cases hb''
   have hI' := hI.enter hwf hb hb' hbt
   have hlt : s.blk < b' := (p.wfPlace_block hwf hb).1 b' hb'
-  have hscan : p.scanDown w c bt.instrs k = .on := by
-    rw [p.scan_passes k hik hps]; rfl
+  have hscan : p.scanDown w (c, m0).1 bt.instrs k (c, m0).2 = (.on, m) := by
+    rw [p.scan_passes k m0 m hps]; rfl
   obtain ⟨o, ho, hoS⟩ := hc.out hst
   rw [p.itemOut_on hbt hscan] at ho
   cases ho
@@ -426,12 +532,11 @@ theorem Prog.FwdInv.enter (hwf : p.wfPlace = true) {w : WalkFor} {tb ti : Nat} {
     rw [hb] at hb0; cases hb0
     have := List.getElem?_eq_none_iff.1 hx
     omega
-  have hcovS : ∀ c', (s.blk, c') ∈ S → p.Cov w tb ti S s.blk s.idx c' := by
-    intro c' hm
-    refine ⟨p.blockLen s.blk, blk, hb, by rw [p.blockLen_eq hb]; omega, Or.inr ⟨hm, rfl⟩, ?_⟩
-    intro j y h1 _ h3
-    have : blk.instrs[j]? = none := List.getElem?_eq_none_iff.2 (by omega)
-    rw [this] at h3; cases h3
+  have hcovS : ∀ cm', (s.blk, cm') ∈ S → p.Cov w tb ti S s.blk s.idx cm' := by
+    rintro ⟨c', m'⟩ hm
+    refine ⟨p.blockLen s.blk, blk, m', hb, Or.inr ⟨hm, rfl⟩, ?_⟩
+    rw [p.blockLen_eq hb, ← hsidx]
+    exact p.passTo_refl _ _
   -- The edge of a Phi of the block that the path takes.
   have hedge : ∀ φ edges, φ ∈ bt.phis → p.ops[φ]? = some (.phi edges) →
       (p.ghostEnter bt s.blk s.log g).org φ = some w.a →
@@ -444,11 +549,29 @@ theorem Prog.FwdInv.enter (hwf : p.wfPlace = true) {w : WalkFor} {tb ti : Nat} {
     rw [List.getD_eq_getElem?_getD, hpe']
     rfl
   by_cases hE : p.edgeCarries w bt (bt.preds.idxOf s.blk) c = true
-  · have hmem : (s.blk, p.carriedInto bt (bt.preds.idxOf s.blk) c) ∈ S := by
+  · have hmem : (s.blk, (p.carriedInto bt (bt.preds.idxOf s.blk) c, bt.clearSet m)) ∈ S := by
       apply hoS
       refine List.mem_filterMap.2 ⟨bt.preds.idxOf s.blk, List.mem_range.2 hj, ?_⟩
       simp [hE, hjp]
-    apply hF _ (hcovS _ hmem)
+    -- What the path remembers past the top of the block is not a Phi of it,
+    -- which entering it does not change.
+    have hkeep : ∀ v, bt.clearSet m = some v → m = some v ∧ v ∉ bt.phis := by
+      intro v hv
+      cases m with
+      | none => cases hv
+      | some v' =>
+        simp only [Block.clearSet] at hv
+        split at hv
+        · cases hv
+        · rename_i hnc
+          cases hv
+          exact ⟨rfl, fun h => hnc (List.contains_iff_mem.2 h)⟩
+    refine (fun hd => ?_) (?_ : p.den g (p.carriedInto bt (bt.preds.idxOf s.blk) c) = some w.a)
+    · rcases hF _ (hcovS _ hmem) hd with h | h | ⟨v, hmv, hva⟩
+      · exact Or.inl h
+      · exact Or.inr (Or.inl h)
+      · obtain ⟨hmv', hvp⟩ := hkeep v hmv
+        exact Or.inr (Or.inr ⟨v, hmv', by rw [p.ghostEnter_org_ne hvp]; exact hva⟩)
     unfold Prog.den at hden ⊢
     cases hψ : p.phiOf c with
     | none =>
@@ -526,7 +649,7 @@ theorem Prog.FwdInv.enter (hwf : p.wfPlace = true) {w : WalkFor} {tb ti : Nat} {
         left
         exact hI.mono e w.a uv hclean he huv (silent_sound p (p.wfPlace_wf hwf) hv s hR uv huv)
 
-theorem GReach.fwd {p : Prog} (hwf : p.wfPlace = true) {w : WalkFor} {tb ti : Nat} {S : List (Nat × Nat)}
+theorem GReach.fwd {p : Prog} (hwf : p.wfPlace = true) {w : WalkFor} {tb ti : Nat} {S : List (Nat × (Nat × Option Nat))}
     (hw : p.WalkHyp w tb ti) (hc : p.Cert w tb ti S) {s : St} {g : Ghost} (h : GReach p s g) :
     p.FwdInv w tb ti S s g := by
   induction h with
@@ -616,11 +739,12 @@ theorem inPlace_sound_at (p : Prog) (hwf : p.wfPlace = true) {r b k : Nat}
             fresh := rfl }
         have hF := hR.fwd hwf hw hc
         obtain ⟨blk, hb, _⟩ := hI.blk
-        have hcov : p.Cov w s.blk s.idx S s.blk s.idx r :=
-          ⟨s.idx, blk, hb, Nat.le_refl _, Or.inl ⟨rfl, rfl, rfl⟩, fun j _ h1 h2 _ => absurd h2 (by omega)⟩
-        rcases hF r hcov (hI.agree r a hra) with hok | ⟨hin, hcl⟩
+        have hcov : p.Cov w s.blk s.idx S s.blk s.idx (r, none) :=
+          ⟨s.idx, blk, none, hb, Or.inl ⟨rfl, rfl, rfl⟩, p.passTo_refl _ _⟩
+        rcases hF (r, none) hcov (hI.agree r a hra) with hok | ⟨hin, hcl⟩ | ⟨_, hv, _⟩
         · exact hok
         · exact hend (by simpa [w] using hin) hcl
+        · cases hv
 
 /-- **A silent answer for `Ctx` in place is right.** When the analyzer is silent
 for the terminator `t` (`Prog.silentAt`), every run that gets to `t` logs an

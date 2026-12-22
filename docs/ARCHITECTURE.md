@@ -792,6 +792,30 @@ f.Ctx(context.Background()) // with b, e is the event f is
 e.Msg("x")                  // reported
 ```
 
+A `Ctx` call given the context in scope on the same value after the fresh
+call undoes it, when it is the first such call after it on the path, and
+nothing between makes the value again (#467). On every run, the two run on the
+event that value is, so the second gives that event back the context. It need
+not count for the source: here `f` can be two events, and is not the Phi the
+walk carries:
+
+```go
+f.Ctx(context.Background())
+f.Ctx(ctx)                  // the event f is has ctx again
+e.Msg("x")                  // OK
+```
+
+The walk back remembers the receiver of the last such call it passed, and
+forgets it where the value is made, as a Phi is made again around a loop
+(`eventPath.set`, `eventCtxCall.undoneBy`). The walk to the returns after a
+`defer` remembers the receiver of the fresh call it found last, and what it
+had found before it (`eventReturnPath.undo`). When that walk ends with no
+`Ctx` call found, the walk back from the `defer` starts with the receiver of
+the first such call after it, so a call after the `defer` undoes a fresh one
+before it (`eventReturnPath.first`). It does not when a path from the `defer`
+can make the value again. A call on another value, before
+the fresh one, on some paths only, or after the terminator does not undo it.
+
 When the call is read from memory, a call counts only when it runs on the
 source alone. So does it for a receiver read from memory, but past the store
 of what the receiver reads, where the path carries the value stored, or when
@@ -1763,7 +1787,6 @@ negative is a missed report.
 | A fresh `Ctx` call on an event made again (#446) | An edge of a Phi with context of its own carries the event when a fresh `Ctx` call that can run on it can run before the terminator. In a loop, that includes one on the event of an earlier iteration, which a `continue` takes back to where the event is made again. The path then needs a `Ctx` call before the event is made | `inplace` |
 | A deferred Phi out of a branch (#448) | A `Ctx` call on the root of a Phi counts for the Phi only where the Phi's block dominates the call. When the Phi is deferred in a branch, a call on its root after the branch does not count, though the Phi is its root on every run that defers it | `inplace` |
 | A nil check through a chain | A `Ctx` call in place on a value that may be nil counts under a nil check on the receiver itself (#447). A check of a value the receiver is a chain call on, such as `if e != nil { e.Str("k", "v").Ctx(ctx) }`, does not narrow it, and neither does a check of a value read again from memory | `inplace` |
-| A `Ctx` call that undoes a fresh one on a Phi that shares the event (#467) | A fresh `Ctx` call counts for each event its receiver can be, but a `Ctx` call given the context in scope counts only on the event alone or the Phi the path carries. So `f.Ctx(ctx)` after `f.Ctx(context.Background())`, on a Phi `f` that is an edge of the receiver or takes it as an edge, does not undo the fresh call, though it runs on the same event on every run | `freshctx`, `deferred` |
 | Related branch conditions (#430) | The walks do not know the branch conditions, so they take paths that no run takes. Such a path is through two branches whose conditions exclude each other, such as `if !c` and `if c`, or `i == 0` and `i == 1` in one iteration. A fresh `Ctx` call on it is taken to run before the terminator, or after the `defer` | `freshctx`, `deferred` |
 
 ### False negatives

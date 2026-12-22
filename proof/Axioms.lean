@@ -47,6 +47,7 @@ import ZerologLintCtx
 #print axioms ZerologLintCtx.deferred_freshOnOtherPhi_reported
 #print axioms ZerologLintCtx.deferred_returns_needed
 #print axioms ZerologLintCtx.deferred_sound
+#print axioms ZerologLintCtx.deferred_undoFresh_silent
 #print axioms ZerologLintCtx.deferredAtReturns_needed
 #print axioms ZerologLintCtx.deferredClosure_returns_needed
 #print axioms ZerologLintCtx.deferThrough_needed
@@ -105,6 +106,7 @@ import ZerologLintCtx
 #print axioms ZerologLintCtx.inPlace_sound
 #print axioms ZerologLintCtx.inPlace_sound_applies
 #print axioms ZerologLintCtx.inPlace_sound_at
+#print axioms ZerologLintCtx.inPlace_undoFresh_silent
 #print axioms ZerologLintCtx.inProgress_no_wrong
 #print axioms ZerologLintCtx.inProgress_yes_wrong
 #print axioms ZerologLintCtx.instOf_cons_ne
@@ -283,6 +285,9 @@ import ZerologLintCtx
 #print axioms ZerologLintCtx.Prog.outsAt_spec
 #print axioms ZerologLintCtx.Prog.outsTable_get
 #print axioms ZerologLintCtx.Prog.panicRun_spec
+#print axioms ZerologLintCtx.Prog.passTo_le
+#print axioms ZerologLintCtx.Prog.passTo_refl
+#print axioms ZerologLintCtx.Prog.passTo_step
 #print axioms ZerologLintCtx.Prog.phi_evNext
 #print axioms ZerologLintCtx.Prog.phi_in_phis
 #print axioms ZerologLintCtx.Prog.phi_nilNext

@@ -209,4 +209,42 @@ theorem deferred_freshOnOtherPhi_reported :
     by decide +kernel, rfl, by decide +kernel, by decide +kernel,
     Prog.bad_of_badReturnRun (picks := [0, 0, 0, 1, 0, 0, 0, 0, 0, 0]) (by decide +kernel)⟩
 
+/-! ## #467, deferred -/
+
+/-- The program of #431, deferred, with a `Ctx` call given the context in
+scope on `f` after the fresh one:
+
+```go
+f := logger.Info().Ctx(ctx)
+if a {
+    f = logger.Warn().Ctx(ctx)
+}
+e := logger.Error().Ctx(ctx)
+if b {
+    e = f
+}
+defer e.Msg("x")                  // silent
+f.Ctx(context.Background())
+f.Ctx(ctx)                        // gives the event f is the context again
+```
+-/
+def undoFreshDeferProg : Prog where
+  ops := [opNew, opOn .logger "Info" 0, opOn .event "Ctx" 1, opOn .logger "Warn" 0, opOn .event "Ctx" 3,
+    .phi [2, 4], opOn .logger "Error" 0, opOn .event "Ctx" 6, .phi [7, 5], opOn .event "Msg" 8,
+    opOn .event "Ctx" 5 true, opOn .event "Ctx" 5]
+  blocks := [blk [] [] [0, 1, 2] [1, 2], blk [0] [] [3, 4] [2], blk [0, 1] [5] [6, 7] [3, 4],
+    blk [2] [] [] [4], blk [2, 3] [8] [9, 10, 11] []]
+
+/-- **A `Ctx` call given the context in scope on the value of a fresh one
+after the `defer` undoes it (#467).** The answer at the returns is silent, and
+`deferred_sound` says every run that returns logs the event with context. -/
+theorem deferred_undoFresh_silent :
+    undoFreshDeferProg.wfPlace = true ∧ undoFreshDeferProg.termRecv 9 = some 8 ∧
+      undoFreshDeferProg.silentDeferred 9 = true ∧
+      ∀ s g, GReach undoFreshDeferProg s g → s.blk ∈ undoFreshDeferProg.returnsAfter 4 →
+        s.idx = undoFreshDeferProg.blockLen s.blk → (g.logged 8).ok Sources.all := by
+  have hwf : undoFreshDeferProg.wfPlace = true := by decide +kernel
+  have hd : undoFreshDeferProg.silentDeferred 9 = true := by decide +kernel
+  exact ⟨hwf, rfl, hd, deferred_sound undoFreshDeferProg hwf (t := 9) (it := 0) rfl (by decide +kernel) hd⟩
+
 end ZerologLintCtx
