@@ -1579,7 +1579,7 @@ func storeTargetsReaching(
 		}
 		idx := slices.Index(fv.Parent().FreeVars, fv)
 		for _, mc := range makers {
-			bound := storesReachingClosureWith(mc.Bindings[idx], c.path, mc, p)
+			bound := storesReachingClosureWith(mc.Bindings[idx], c.path, mc, c.late, p)
 			more, ok := storeTargetsReaching(bound, from, append(slices.Clip(via), mc), p)
 			if !ok {
 				return nil, false
@@ -1763,7 +1763,7 @@ func (r *storeReaching) merge(o storeReaching) {
 		r.addMade(v)
 	}
 	for _, c := range o.captured {
-		r.addCaptured(c)
+		r.addCaptured(c.Place, c.late)
 	}
 }
 
@@ -1776,27 +1776,33 @@ func (r *storeReaching) addMade(v ssa.Value) {
 }
 
 // addCaptured adds c, a place in a variable a closure captures, to what r
-// found, unless it is there already.
-func (r *storeReaching) addCaptured(c Place) {
+// found, unless it is there already. late is as storeCaptured has it. A late
+// walk finds all that one that is not does, so a place found both ways is
+// kept once, as late.
+func (r *storeReaching) addCaptured(c Place, late bool) {
 	key := c.Key()
-	if !slices.ContainsFunc(r.captured, func(o Place) bool { return o.Key() == key }) {
-		r.captured = append(r.captured, c)
+	if i := slices.IndexFunc(r.captured, func(o storeCaptured) bool { return o.Key() == key }); i >= 0 {
+		r.captured[i].late = r.captured[i].late || late
+		return
 	}
+	r.captured = append(r.captured, storeCaptured{Place: c, late: late})
 }
 
 // storesReachingClosure finds the values that can be at path, selections from
 // v, when the closure mc makes reads it, as storesReaching does for an escape.
 // v is a variable that mc captures: a local variable, or a variable that the
-// function making mc captures in turn.
+// function making mc captures in turn. With late, what reads it may run after
+// the closure returns (see storeWalk.late).
 //
 //declscope:shared // resolve.go finds what a closure reads of what it captures
 func storesReachingClosure(
 	v ssa.Value,
 	path []sel,
 	mc *ssa.MakeClosure,
+	late bool,
 	positions Positions,
 ) storeReaching {
-	return storesReachingClosureWith(v, path, mc, newStorePointers(positions))
+	return storesReachingClosureWith(v, path, mc, late, newStorePointers(positions))
 }
 
 // storesReachingClosureWith is storesReachingClosure with pointers, which
@@ -1805,10 +1811,11 @@ func storesReachingClosureWith(
 	v ssa.Value,
 	path []sel,
 	mc *ssa.MakeClosure,
+	late bool,
 	pointers *storePointers,
 ) storeReaching {
 	var r storeReaching
-	w := &storeWalk{at: Place{root: v, path: path}, positions: pointers.positions, out: &r, pointers: pointers}
+	w := &storeWalk{at: Place{root: v, path: path}, positions: pointers.positions, out: &r, pointers: pointers, late: late}
 	w.walkEscape(mc, storePath{})
 	return r
 }
@@ -1821,6 +1828,10 @@ func storesReachingClosureWith(
 // it at each call (see closureRuns). A Phi passes the address on only from
 // the edges that are the address (see walkToPhiEdges).
 //
+// What it passes the address on to may also run after the function returns,
+// so a path that gets to the entry of a closure goes on as for one that
+// escapes (see storeWalk.late).
+//
 // The walk starts in st, and a path whose guard is not resolved keeps to it
 // back from esc. Every store to the address after esc counts all the same. A
 // store to the guarded place after esc may make the pointer the leaf before
@@ -1832,15 +1843,28 @@ func (w *storeWalk) walkEscape(esc ssa.Instruction, st storePath) {
 			return
 		}
 	case *ssa.Phi:
+		w = w.lateWalk()
 		w.walkToPhiEdges(e)
 		w.addStoresAfter(esc)
 		return
 	}
+	w = w.lateWalk()
 	if !st.resolved() && w.guard.storedAfter(w, esc, st) && w.resolve(&st) == WalkStop {
 		return
 	}
 	w.walkBefore(esc, st)
 	w.addStoresAfter(esc)
+}
+
+// lateWalk returns w as a walk whose read may run after the function of the
+// walk returns (see storeWalk.late).
+func (w *storeWalk) lateWalk() *storeWalk {
+	if w.late {
+		return w
+	}
+	late := *w
+	late.late = true
+	return &late
 }
 
 // walkToPhiEdges walks to the ends of the predecessors of phi whose edge is
@@ -1882,7 +1906,18 @@ func (w *storeWalk) phiEdgeHolds(edge ssa.Value) bool {
 
 // walkToRuns walks to where mc runs, in st, when it is a closure that is
 // only deferred, outside a loop the variable is declared in, or only called.
-// It reports whether it did.
+// It reports whether it did. When the walk is late, what reads the address
+// may run after a call returns, and the stores after each call count too
+// (#473):
+//
+//	g := func() {
+//	    go func() { l.Info().Msg("x") }() // may run after g returns
+//	}
+//	g()
+//	l = other                              // reaches the read
+//
+// A deferred closure runs at a return, after which the function stores
+// nothing.
 func (w *storeWalk) walkToRuns(mc *ssa.MakeClosure, st storePath) bool {
 	runs, ok := closureRunsOf(mc)
 	if !ok {
@@ -1897,6 +1932,9 @@ func (w *storeWalk) walkToRuns(mc *ssa.MakeClosure, st storePath) bool {
 	if calls, called := runs.callsOnly(); called {
 		for _, call := range calls {
 			w.walkBefore(call, st)
+			if w.late {
+				w.addStoresAfter(call)
+			}
 		}
 		return true
 	}
@@ -1981,7 +2019,8 @@ func storeReturnsAfter(d *ssa.Defer, positions Positions) []ssa.Instruction {
 
 // walkToRead walks every path to read, from where the guard starts (see
 // storeGuard.start). A deferred call reads at the returns after it, and a go
-// call at any point after it, as an escape does. A deferred call that reads
+// call at any point after it, as an escape does, even after the function
+// returns (see storeWalk.late). A deferred call that reads
 // a variable declared in a loop is read as an escape too, since a return may
 // meet a later iteration's variable first. So is one for a pointer that is
 // not in a variable and is made again after the defer statement, in a loop,
@@ -2004,7 +2043,11 @@ func (w *storeWalk) walkToRead(read ssa.Instruction) {
 		return
 	}
 	switch read.(type) {
-	case *ssa.Defer, *ssa.Go:
+	case *ssa.Go:
+		w = w.lateWalk()
+		w.walkBefore(read, st)
+		w.addStoresAfter(read)
+	case *ssa.Defer:
 		w.walkBefore(read, st)
 		w.addStoresAfter(read)
 	default:
@@ -2026,8 +2069,9 @@ type storeReaching struct {
 	// captured are the places in variables a closure captures, each a free
 	// variable and the selections from it, whose values some path carries as
 	// the closure starts. Each is what is at the same selections of the
-	// variable bound where the closure is made, when the closure runs.
-	captured []Place
+	// variable bound where the closure is made, when the closure runs, or
+	// after that when the place is late (see storeWalk.late).
+	captured []storeCaptured
 	// params are the parameters of a func literal, with the selections from
 	// them, whose values some path carries from the entry of the func literal.
 	// Tracing them finds what the calls of the func literal pass.
@@ -2041,6 +2085,17 @@ type storeReaching struct {
 	// memory points to, and the stores were found in each variable it can
 	// point to (see storePointers).
 	followed bool
+}
+
+// storeCaptured is a place in a variable a closure captures, which a path
+// carries from the entry of the closure. late reports that what reads it may
+// run after the closure returns: a closure that the closure makes and passes
+// on, or a go statement in it (see storeWalk.late).
+//
+//declscope:shared // resolve.go resolves it from where the closure runs
+type storeCaptured struct {
+	Place
+	late bool
 }
 
 // storeParamPath is the value at path, selections from a parameter of a func
@@ -2137,6 +2192,13 @@ type storeWalk struct {
 	// first, out to the function root is in. A path that leads back to the
 	// entry of the first goes on from where it runs (see walkOut).
 	outer []*ssa.MakeClosure
+	// late reports that the read may run after the function of the walk
+	// returns: something the function passes the address on to reads it, such
+	// as a closure that escapes, or a go statement does. A path that gets to
+	// the entry of a closure reads the captured variable as such a read of the
+	// function that makes the closure: the stores after the closure is made,
+	// or after each call of it, count too (see walkToRuns).
+	late bool
 }
 
 // storeCopy is a load that a copied walk starts from, and the selections it
@@ -2269,7 +2331,7 @@ func (w *storeWalk) reachEntry(st storePath) {
 		w.walkOut(st)
 	case !st.resolved() || isAlloc && w.pointers != nil:
 	case isFreeVar:
-		w.out.addCaptured(Place{root: fv, path: slices.Clone(w.at.path)})
+		w.out.addCaptured(Place{root: fv, path: slices.Clone(w.at.path)}, w.late)
 	case isParam:
 		w.out.params = append(w.out.params, storeParamPath{param: p, path: slices.Clone(w.at.path), pointer: true})
 	default:
@@ -2297,6 +2359,7 @@ func (w *storeWalk) walkOut(st storePath) {
 		pointers:  w.pointers,
 		outer:     w.outer[1:],
 		guard:     w.guard,
+		late:      w.late,
 	}
 	if len(out.outer) == 0 && !isTrackedRoot(w.at.root) {
 		out.pointer = storePointerOf(w.at.root)
