@@ -409,6 +409,11 @@ control "a deferred closure reads a variable declared in a loop at the returns" 
 control "a variable that a nested closure captures is unknown to it" internal/ssaflow/resolve.go \
     's/(\tfor _, mc := range makers \{\n)/$1\t\tif mc.Parent().Parent() != nil {\n\t\t\treturn yield(Resolved{})\n\t\t}\n/' \
     go test -tags leanmodel -count=1 -timeout 20m -run 'TestProgramAgreesWithLean/^through_nested_closures$' .
+# A nested closure that is deferred: store.go against Prog.deferOut. The walk
+# for it goes back from the returns of the body that deferred it.
+control "the walk to the returns after a defer in a closure finds none" internal/ssaflow/store.go \
+    's/(\tfn := d\.Parent\(\)\n)/$1\tif fn.Parent() != nil {\n\t\treturn nil\n\t}\n/' \
+    go test -tags leanmodel -count=1 -timeout 20m -run 'TestProgramAgreesWithLean/^through_nested_deferred_closures$' .
 
 # The walk for a Ctx call in place: event.go against InPlace.lean, both ways.
 # The test stops at its first failing case, and shrinks it for a second at

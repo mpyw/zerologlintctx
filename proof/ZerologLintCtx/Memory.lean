@@ -641,20 +641,18 @@ theorem Prog.wf_defer {p : Prog} (h : p.wf = true) {x e : Nat} (hop : p.ops[x]? 
     simp only [hbe, Option.any_some, Bool.and_eq_true] at h1
     exact ⟨blk, rfl, h1.1, by simpa using h1.2⟩
 
-/-- A `defer` is in the function. -/
-theorem Prog.wf_defer_main {p : Prog} (h : p.wf = true) {blk : Block} {b i x e : Nat}
+/-- A `defer` is in the function, or the closure it defers is nested. -/
+theorem Prog.wf_deferFn_inner {p : Prog} (h : p.wf = true) {blk : Block} {b i x e : Nat}
     (hb : p.blocks[b]? = some blk) (hi : blk.instrs[i]? = some x)
-    (hx : p.ops[x]? = some (.deferFn e)) : p.cloOf b = false := by
+    (hx : p.ops[x]? = some (.deferFn e)) : blk.clo = false ∨ p.innerOk e = true := by
   have h := Prog.wf_clo h
   unfold Prog.wfClo at h
   simp only [Bool.and_eq_true] at h
   have h1 := (List.all_eq_true.1 h.1.2) blk (List.mem_of_getElem? hb)
   simp only [Bool.and_eq_true] at h1
   have h2 := (List.all_eq_true.1 h1.2) x (List.mem_of_getElem? hi)
-  unfold Prog.cloOf
-  simp only [hb, Option.any_some]
-  simp only [hx] at h2
-  simpa using h2
+  simp only [hx, Bool.or_eq_true, Bool.not_eq_true'] at h2
+  exact h2
 
 /-- The blocks after a `defer` are closed under the blocks they lead to. -/
 theorem Prog.wf_afterClosed {p : Prog} (h : p.wf = true) {x e : Nat} (hop : p.ops[x]? = some (.deferFn e))

@@ -232,7 +232,15 @@ func (e *exporter) export() (*exportedProgram, error) {
 	for _, fn := range e.funcs {
 		first := e.firstBlock[fn]
 		for _, b := range fn.Blocks {
-			blk := exportedBlock{Preds: []int{}, Phis: []int{}, Instrs: []int{}, Succs: []int{}, InClosure: fn != e.fn}
+			// The recover block of a closure that defers is not in its body:
+			// a run never enters it, since nothing leads to it and the model
+			// has no panics, and a block of a body with nothing before it is
+			// the entry of a closure (Prog.wfClo). The recover block of f is
+			// such a block of the function already.
+			blk := exportedBlock{
+				Preds: []int{}, Phis: []int{}, Instrs: []int{}, Succs: []int{},
+				InClosure: fn != e.fn && b != fn.Recover,
+			}
 			for _, p := range b.Preds {
 				blk.Preds = append(blk.Preds, first+p.Index)
 			}
@@ -819,7 +827,9 @@ func (e *exporter) scanLiterals() error {
 // reaches where it is made, and the stores after that up to where the variable
 // is made again (walkToRuns, declaredInLoop, addStoresAfter), as the model
 // does (Prog.escOut, Prog.deferredOut). A closure nested in another, made in
-// its body, must be only called there (Prog.innerOk).
+// its body, must be only called there, or only deferred there (Prog.innerOk):
+// one that is passed on, or both called and deferred, escapes, which the model
+// has in the function only.
 func (e *exporter) checkRuns(mc *ssa.MakeClosure) error {
 	calls, defers := 0, 0
 	escapes := false
@@ -856,8 +866,8 @@ func (e *exporter) checkRuns(mc *ssa.MakeClosure) error {
 	if calls == 0 && defers == 0 && !escapes {
 		return fmt.Errorf("%w: closure %s is never run", errExportUnsupported, mc.Fn.Name())
 	}
-	if e.nested[mc.Fn.(*ssa.Function)] && (defers > 0 || escapes) {
-		return fmt.Errorf("%w: nested closure %s is run but by a call", errExportUnsupported, mc.Fn.Name())
+	if e.nested[mc.Fn.(*ssa.Function)] && (escapes || calls > 0 && defers > 0) {
+		return fmt.Errorf("%w: nested closure %s escapes", errExportUnsupported, mc.Fn.Name())
 	}
 	if escapes {
 		e.escapes[mc.Fn.(*ssa.Function)] = true

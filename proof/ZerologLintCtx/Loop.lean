@@ -233,15 +233,17 @@ theorem Prog.mem_deferSites {p : Prog} {x e bd id : Nat} (hop : p.ops[x]? = some
 /-- For a variable declared in a loop, what the walk for a closure that escapes
 finds from where a deferred closure is made is among what the tracer takes at
 the entry of its body. -/
-theorem Prog.mem_deferredOut_loop {p : Prog} {P : Place} {E : List (List Out)} {xm xd e bm im bd id : Nat}
+theorem Prog.mem_deferredOut_loop {p : Prog} {P : Place} {E : List (List Out)} {top : Nat → List Out}
+    {xm xd e bm im bd id : Nat}
     (hmk : p.ops[xm]? = some (.mkClosure e)) (hptm : p.pointOf xm = some (bm, im))
-    (hop : p.ops[xd]? = some (.deferFn e)) (hpt : p.pointOf xd = some (bd, id)) (hl : p.inLoop P.root = true)
-    {o : Out} (ho : o ∈ p.escSite Guards.real P E (bm, im)) : o ∈ p.deferredOut Guards.real P E e := by
-  have hne : (p.deferSites e).isEmpty = false :=
-    List.isEmpty_eq_false_iff.2 (List.ne_nil_of_mem (Prog.mem_deferSites hop hpt))
+    (hop : p.ops[xd]? = some (.deferFn e)) (hpt : p.pointOf xd = some (bd, id)) (hbc : p.cloOf bd = false)
+    (hl : p.inLoop P.root = true)
+    {o : Out} (ho : o ∈ p.escSite Guards.real P E (bm, im)) : o ∈ p.deferredOut Guards.real P E top e := by
+  have hne : (p.deferSites e).any (fun site => !p.cloOf site.1) = true :=
+    List.any_eq_true.2 ⟨(bd, id), Prog.mem_deferSites hop hpt, by simp [hbc]⟩
   unfold Prog.deferredOut
   have hld : Guards.real.loopDefer = true := rfl
-  simp only [hld, hl, hne, Bool.not_false, Bool.and_self, ↓reduceIte]
+  simp only [hld, hl, hne, Bool.and_self, ↓reduceIte]
   exact mem_foldr_union (Prog.mem_makeSites hmk hptm) ho
 
 /-- At a return, the body of the latest closure deferred runs, on the instances
@@ -281,34 +283,39 @@ theorem RunInv.pop {p : Prog} {s : St} (hwf : p.wf = true) (h : RunInv p s) (hd 
   cases hmk'
   rw [hfs] at hEA
   have hlen : b.instrs.length ≤ s.idx := List.getElem?_eq_none_iff.1 hi
+  have hbd : p.cloOf bd = false := (Prog.cloOf_blocksAfter hwf hA.1).symm.trans hnc
   have hretb : s.blk ∈ p.returnsAfter bd := by
     unfold Prog.returnsAfter
     refine List.mem_filter.2 ⟨hA.1, ?_⟩
-    simp [hb, hs, hbc]
+    simp [hb, hs]
   have hcap : s.cap = none := h.cap.fn hret
   refine ⟨⟨h.prov, ⟨?_⟩, h.log.of_ext rfl rfl rfl (new := []) (by simp), ?_, ?_,
     ⟨fun hh => by simp at hh, fun c' hc' => ?_⟩⟩, ?_, ?_, ?_⟩
   · intro P E l hP hE hD
     replace hD : P.Denotes s.iv d.2 l := by simpa [St.einst] using hD
-    have htop : ∀ o, o ∈ p.deferredOut Guards.real P E e → o ∈ p.outAt Guards.real P E e 0 := by
+    have htop : ∀ o, o ∈ p.deferredOut Guards.real P E (p.topOfW Guards.real P E (p.topMain Guards.real E)) e →
+        o ∈ p.outAt Guards.real P E e 0 := by
       intro o h1
       have hck : Guards.real.capturedKnown = true := rfl
-      simp only [Prog.outAt, hbe, Prog.walkFrom, Prog.topOf, Prog.topOfW, hcl, hpr, List.isEmpty_nil, Bool.and_self,
-        ↓reduceIte, hck]
+      have hnr : Guards.real.nestedRuns = true := rfl
+      simp only [Prog.outAt, hbe, Prog.walkFrom, Prog.topOf, hnr, ↓reduceIte]
+      unfold Prog.topOfW
+      simp only [hbe, hcl, hpr, List.isEmpty_nil, Bool.and_self, ↓reduceIte, hck]
       exact Out.mem_union.2 (Or.inr (Out.mem_union.2 (Or.inl h1)))
     cases hloop : p.inLoop P.root with
     | true =>
       have hc1 := (hEA P E hP hE).1
       rw [hcd] at hc1
-      exact (hc1.mono fun o ho => htop o (Prog.mem_deferredOut_loop hmk hptm hop hpt hloop ho)) l hD
+      exact (hc1.mono fun o ho => htop o (Prog.mem_deferredOut_loop hmk hptm hop hpt hbd hloop ho)) l hD
     | false =>
       have hD' : P.Denotes s.iv s.inst l :=
         ⟨hD.1, hl.esc c hc P.root l.obj hloop (by rw [hcd]; exact hD.2.1), hD.2.2⟩
-      have hcells : Cells p s P (p.deferOut Guards.real P E (bd, id)) := by
+      have hcells : Cells p s P (p.deferOut Guards.real P E (p.topOfW Guards.real P E (p.topMain Guards.real E))
+          (bd, id)) := by
         unfold Prog.deferOut
         have hdt : Guards.real.deferThrough = true := rfl
-        simp only [hdt, ↓reduceIte]
-        cases hDt : p.dTable Guards.real P E bd with
+        simp only [hdt, ↓reduceIte, Prog.topOfW_main hbd]
+        cases hDt : p.dTable Guards.real P bd (p.topMain Guards.real E bd) with
         | some D =>
           refine (hA.2 P E D hP hE hDt).mono fun o ho => ?_
           have hid : s.blk = bd → id < s.idx := by
@@ -325,7 +332,7 @@ theorem RunInv.pop {p : Prog} {s : St} (hwf : p.wf = true) (h : RunInv p s) (hd 
             exact Prog.fixTable_stable _ _ _ hE
           refine (h.mem.cell.cells (h.einst hret) hP hE).mono fun o ho => ?_
           exact mem_foldr_union hretb (Prog.outAt_end hs' hb s.idx hlen ho)
-      exact (hcells.mono fun o ho => htop o (Prog.mem_deferredOut hop hpt hloop ho)) l hD'
+      exact (hcells.mono fun o ho => htop o (Prog.mem_deferredOut hop hpt (by simp [hloop]) ho)) l hD'
   · simp [Prog.cloOf, hbe, hcl]
   · intro f hf
     simp only [Option.some.injEq] at hf

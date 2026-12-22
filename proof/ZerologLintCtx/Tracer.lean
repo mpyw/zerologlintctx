@@ -111,11 +111,12 @@ structure Guards where
   any other variable. -/
   loopDefer : Bool
   /-- `reachEntry` and `yieldStored`, `store.go:2263`, `resolve.go:227`: a walk
-  for a nested closure (`Prog.innerOk`) that gets back from a call of it to the
-  entry of the body that called it, where the variable is one that body
-  captures in turn, goes on from where that body runs. When false, it takes
-  the top of the block of the call as the top of a block of the function,
-  where the caller left what the variable holds. -/
+  for a nested closure (`Prog.innerOk`) that gets back from a call of it, or
+  from a return of the body after a `defer` of it, to the entry of the body,
+  where the variable is one that body captures in turn, goes on from where
+  that body runs. When false, it takes the top of the block of the call or the
+  `defer` as the top of a block of the function, where the caller left what
+  the variable holds. -/
   nestedRuns : Bool
 
 /-- The tracer. -/
@@ -374,39 +375,40 @@ def Prog.dTop (p : Prog) (F : List Nat) (D : List (List Out)) (b : Nat) : List O
     blk.preds.foldr (fun q acc => if F.contains q then Out.union (D.getD q []) acc else acc) []
 
 /-- What such a walk finds from the end of `b`, for a `defer` in the block `bd`,
-with `F` the blocks after it. -/
-def Prog.dEnd (gd : Guards) (p : Prog) (P : Place) (E : List (List Out)) (bd : Nat) (F : List Nat)
+with `F` the blocks after it, and `T` what the walk finds at the top of `bd`. -/
+def Prog.dEnd (gd : Guards) (p : Prog) (P : Place) (bd : Nat) (T : List Out) (F : List Nat)
     (D : List (List Out)) (b : Nat) : List Out :=
   match p.blocks[b]? with
   | none => []
   | some blk =>
-    if b = bd then p.walkFrom gd P blk.instrs blk.instrs.length (p.topMain gd E b)
+    if b = bd then p.walkFrom gd P blk.instrs blk.instrs.length T
     else p.walkFrom gd P blk.instrs blk.instrs.length (p.dTop F D b)
 
-def Prog.dStable (gd : Guards) (p : Prog) (P : Place) (E : List (List Out)) (bd : Nat) (F : List Nat)
+def Prog.dStable (gd : Guards) (p : Prog) (P : Place) (bd : Nat) (T : List Out) (F : List Nat)
     (D : List (List Out)) : Bool :=
-  (List.range p.blocks.length).all fun b => (p.dEnd gd P E bd F D b).all (· ∈ D.getD b [])
+  (List.range p.blocks.length).all fun b => (p.dEnd gd P bd T F D b).all (· ∈ D.getD b [])
 
-def Prog.dFix (gd : Guards) (p : Prog) (P : Place) (E : List (List Out)) (bd : Nat) (F : List Nat) :
+def Prog.dFix (gd : Guards) (p : Prog) (P : Place) (bd : Nat) (T : List Out) (F : List Nat) :
     Nat → List (List Out) → Option (List (List Out))
   | 0, _ => none
   | f + 1, D =>
-    if p.dStable gd P E bd F D then some D
-    else p.dFix gd P E bd F f ((List.range p.blocks.length).map fun b => Out.union (D.getD b []) (p.dEnd gd P E bd F D b))
+    if p.dStable gd P bd T F D then some D
+    else p.dFix gd P bd T F f ((List.range p.blocks.length).map fun b => Out.union (D.getD b []) (p.dEnd gd P bd T F D b))
 
 /-- What the walks along the paths through a `defer` in the block `bd` find from
-the end of each block. -/
-def Prog.dTable (gd : Guards) (p : Prog) (P : Place) (E : List (List Out)) (bd : Nat) :
+the end of each block, where `T` is what the walk finds at the top of `bd`. -/
+def Prog.dTable (gd : Guards) (p : Prog) (P : Place) (bd : Nat) (T : List Out) :
     Option (List (List Out)) :=
-  p.dFix gd P E bd (p.blocksAfter bd) (p.blocks.length * (p.ops.length + 2) + 2) (List.replicate p.blocks.length [])
+  p.dFix gd P bd T (p.blocksAfter bd) (p.blocks.length * (p.ops.length + 2) + 2) (List.replicate p.blocks.length [])
 
 /-- What a walk finds at the returns after the `defer` at `site`, where the
-closure it defers runs. Without `deferThrough`, it is the walk of the function
-from each return. -/
-def Prog.deferOut (gd : Guards) (p : Prog) (P : Place) (E : List (List Out)) (site : Nat × Nat) :
-    List Out :=
+closure it defers runs, with `top` what it finds at the top of a block. The
+returns are those of the function, or of the body, that the `defer` is in.
+Without `deferThrough`, it is the walk from each return. -/
+def Prog.deferOut (gd : Guards) (p : Prog) (P : Place) (E : List (List Out)) (top : Nat → List Out)
+    (site : Nat × Nat) : List Out :=
   if gd.deferThrough then
-    match p.dTable gd P E site.1 with
+    match p.dTable gd P site.1 (top site.1) with
     | some D => (p.returnsAfter site.1).foldr (fun r acc => Out.union (D.getD r []) acc) []
     | none => (p.returnsAfter site.1).foldr (fun r acc => Out.union (E.getD r []) acc) []
   else (p.returnsAfter site.1).foldr (fun r acc => Out.union (E.getD r []) acc) []
@@ -509,25 +511,6 @@ def Prog.escSite (gd : Guards) (p : Prog) (P : Place) (E : List (List Out)) (m :
   Out.union (p.siteOut gd P E m)
     (if gd.storesAfter then (if gd.loopStops then p.leftFwd gd P m else p.leftAfter gd P m) else [])
 
-/-- What a walk finds at the top of the body of a closure that is deferred: at the
-returns after each `defer` of it, or, without `deferAtReturns`, where it is
-deferred. For a variable declared in a loop (`loopDefer`), it is what the walk
-for a closure that escapes finds from where the closure is made
-(`Prog.escSite`). -/
-def Prog.deferredOut (gd : Guards) (p : Prog) (P : Place) (E : List (List Out)) (e : Nat) :
-    List Out :=
-  if gd.loopDefer && p.inLoop P.root && !(p.deferSites e).isEmpty then
-    (p.makeSites e).foldr (fun m acc => Out.union (p.escSite gd P E m) acc) []
-  else
-    (p.deferSites e).foldr (fun site acc =>
-      Out.union (if gd.deferAtReturns then p.deferOut gd P E site else p.siteOut gd P E site) acc) []
-
-/-- What a walk finds at the top of the body of the closure `e`, when it escapes,
-from each place it is made. -/
-def Prog.escOut (gd : Guards) (p : Prog) (P : Place) (E : List (List Out)) (e : Nat) : List Out :=
-  if p.escaping e then (p.makeSites e).foldr (fun m acc => Out.union (p.escSite gd P E m) acc) []
-  else []
-
 /-- What a walk finds that goes on from the call at `site`, from `top` of its
 block. -/
 def Prog.siteOutW (gd : Guards) (p : Prog) (P : Place) (top : Nat → List Out) (site : Nat × Nat) :
@@ -535,6 +518,27 @@ def Prog.siteOutW (gd : Guards) (p : Prog) (P : Place) (top : Nat → List Out) 
   match p.blocks[site.1]? with
   | none => []
   | some cb => p.walkFrom gd P cb.instrs site.2 (top site.1)
+
+/-- What a walk finds at the top of the body of a closure that is deferred: at the
+returns after each `defer` of it, or, without `deferAtReturns`, where it is
+deferred, with `top` what the walk finds at the top of a block. For a variable
+declared in a loop (`loopDefer`), and a closure deferred in the function, it is
+what the walk for a closure that escapes finds from where the closure is made
+(`Prog.escSite`). In a body, the variable is one that the body captures, a
+`FreeVar`, which `declaredInLoop` never takes for one declared in a loop. -/
+def Prog.deferredOut (gd : Guards) (p : Prog) (P : Place) (E : List (List Out)) (top : Nat → List Out)
+    (e : Nat) : List Out :=
+  if gd.loopDefer && p.inLoop P.root && (p.deferSites e).any (fun site => !p.cloOf site.1) then
+    (p.makeSites e).foldr (fun m acc => Out.union (p.escSite gd P E m) acc) []
+  else
+    (p.deferSites e).foldr (fun site acc =>
+      Out.union (if gd.deferAtReturns then p.deferOut gd P E top site else p.siteOutW gd P top site) acc) []
+
+/-- What a walk finds at the top of the body of the closure `e`, when it escapes,
+from each place it is made. -/
+def Prog.escOut (gd : Guards) (p : Prog) (P : Place) (E : List (List Out)) (e : Nat) : List Out :=
+  if p.escaping e then (p.makeSites e).foldr (fun m acc => Out.union (p.escSite gd P E m) acc) []
+  else []
 
 /-- What a walk finds at the top of the block `b`, given what the walks from the
 ends of the blocks `E` find, where a walk from a call of a closure goes on from
@@ -550,15 +554,15 @@ def Prog.topOfW (gd : Guards) (p : Prog) (P : Place) (E : List (List Out)) (top 
     if blk.clo && blk.preds.isEmpty then
       if gd.capturedKnown then
         Out.union ((p.runSites gd b).foldr (fun (site : Nat × Nat) acc => Out.union (p.siteOutW gd P top site) acc) [])
-          (Out.union (p.deferredOut gd P E b) (p.escOut gd P E b))
+          (Out.union (p.deferredOut gd P E top b) (p.escOut gd P E b))
       else [.unknown]
     else p.topMain gd E b
 
-/-- What a walk finds at the top of the block `b`. The call of a closure is in
-the function, or, for a nested closure (`Prog.innerOk`), in the body of a
-closure that the function runs: there, the top of the block of the call is
-`topOfW` with the calls in the function (`nestedRuns`). That is as deep as
-`Prog.wfClo` lets a closure be. -/
+/-- What a walk finds at the top of the block `b`. The call or `defer` of a
+closure is in the function, or, for a nested closure (`Prog.innerOk`), in the
+body of a closure that the function runs: there, the top of the block of the
+call or the `defer` is `topOfW` with the calls and `defer`s in the function
+(`nestedRuns`). That is as deep as `Prog.wfClo` lets a closure be. -/
 def Prog.topOf (gd : Guards) (p : Prog) (P : Place) (E : List (List Out)) (b : Nat) : List Out :=
   p.topOfW gd P E (if gd.nestedRuns then p.topOfW gd P E (p.topMain gd E) else p.topMain gd E) b
 
