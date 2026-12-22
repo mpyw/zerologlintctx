@@ -257,9 +257,12 @@ program has blocks. -/
 def Prog.blocksAfter (p : Prog) (b : Nat) : List Nat :=
   closeIter (fun c => ((p.blocks[c]?).map (·.succs)).getD []) (p.blocks.length + 1) [b]
 
-/-- The blocks after `b` that return: no successor, and not in a closure. -/
+/-- The blocks after `b` that return: no successor. A block of the function leads
+only to blocks of the function, and a block of a body only to blocks of that
+body (`Prog.wfClo`), so these are the returns of the function, or of the body,
+that `b` is in (`storeReturnsAfter`, `store.go:1967`). -/
 def Prog.returnsAfter (p : Prog) (b : Nat) : List Nat :=
-  (p.blocksAfter b).filter fun c => (p.blocks[c]?).any fun blk => blk.succs.isEmpty && !blk.clo
+  (p.blocksAfter b).filter fun c => (p.blocks[c]?).any fun blk => blk.succs.isEmpty
 
 /-- `Prog.blocksAfter b` has `b`, and every block that a block of it leads to,
 which is what the walk for a deferred closure takes it to be. -/
@@ -356,13 +359,24 @@ def Prog.wfMem (p : Prog) : Bool :=
 def Prog.makesClo (p : Prog) (c e : Nat) : Bool :=
   (p.blocks[c]?).any fun blk => blk.instrs.any fun x => decide (p.ops[x]? = some (.mkClosure e))
 
+/-- The block `g` is the entry of the body of a closure. -/
+def Prog.bodyEntry (p : Prog) (g : Nat) : Bool := (p.blocks[g]?).any fun blk => blk.clo && blk.preds.isEmpty
+
 /-- The closure whose body starts at the block `e` is nested, one level deep: it
-is made and called in the body of another, and only called there, and its own
-body makes, calls and defers no closure. A call of it runs its body and comes
-back to the body that called it (`St.back`). -/
+is made in the body of another, and only called there, or only deferred there,
+in the same body, and its own body makes, calls and defers no closure. A call of
+it runs its body and comes back to the body that called it (`St.back`). A
+`defer` of it keeps it in `St.bdefers`, and its body runs when that body
+returns. A nested closure that is both called and deferred, or passed on, is
+not nested: the tracer reads it as one that escapes (`walkToRuns`,
+`store.go:1886`), which the model has in the function only. -/
 def Prog.innerOk (p : Prog) (e : Nat) : Bool :=
-  (p.makeSites e).all (fun m => p.cloOf m.1) && !(p.callSites e).isEmpty &&
-    (p.callSites e).all (fun c => p.cloOf c.1) && (p.deferSites e).isEmpty && !p.escapes.contains e &&
+  (p.makeSites e).all (fun m => p.cloOf m.1) &&
+    ((p.callSites e).isEmpty != (p.deferSites e).isEmpty) &&
+    (p.callSites e).all (fun c => p.cloOf c.1) && (p.deferSites e).all (fun c => p.cloOf c.1) &&
+    !p.escapes.contains e &&
+    (List.range p.blocks.length).any (fun g => p.bodyEntry g &&
+      (p.makeSites e ++ p.callSites e ++ p.deferSites e).all fun c => (p.blocksAfter g).contains c.1) &&
     (p.blocksAfter e).all fun c => (p.blocks[c]?).all fun blk => blk.instrs.all fun x =>
       match p.ops[x]? with
       | some (.mkClosure _) | some (.callFn _) | some (.deferFn _) => false
@@ -378,8 +392,8 @@ and come back, and for the memory not to change while it runs.
   after a `defer` are closed under the blocks they lead to
   (`Prog.afterClosed`), which `Prog.blocksAfter` finds in as many rounds as
   there are blocks.
-* A closure is deferred in the function, not in a closure. One that is made or
-  called in a body is nested (`Prog.innerOk`). A body makes no variable and
+* A closure that is made, called or deferred in a body is nested
+  (`Prog.innerOk`). A body makes no variable and
   stores nothing: the tracer does not look for what a call of a closure writes
   (the known limitation "Stores by a closure"). So a read after a call sees
   what it saw before.
@@ -404,7 +418,7 @@ def Prog.wfClo (p : Prog) : Bool :=
       | some (.root true) => !blk.clo
       | some (.mkClosure e) => !blk.clo || p.innerOk e
       | some (.callFn e) => !blk.clo || p.innerOk e
-      | some (.deferFn _) => !blk.clo
+      | some (.deferFn e) => !blk.clo || p.innerOk e
       | _ => true)) &&
   (p.blocks[0]?.all (!·.clo))
 
@@ -560,9 +574,16 @@ structure St where
   which is none in the function. -/
   ret : Option Frame
   /-- Where the run goes on in the body of a closure after the nested closure
-  that it called from there (`Prog.innerOk`), which is none elsewhere. A nested
-  closure calls none, so there are two frames at most. -/
+  that it called from there, or that runs at a return of that body because the
+  body deferred it (`Prog.innerOk`), which is none elsewhere. A nested closure
+  runs none, so there are two frames at most. -/
   back : Option Frame := none
+  /-- The `defer` instructions that ran in the body of the closure that the run
+  is in, the latest first. When that body returns, the body of each runs in
+  turn, and comes back to the return (`St.back`). Empty in the function. A
+  nested closure reads the instances that the body that deferred it reads,
+  which do not change while that body runs, so none are kept. -/
+  bdefers : List Nat := []
   /-- The `defer` instructions that ran, the latest first, each with the
   instances that the closure it defers captured: at the return, the body of
   each runs in turn, as Go runs deferred calls, and reads those. -/
@@ -735,10 +756,14 @@ A `defer` with no closure of its body made before it gets stuck. go/ssa never
 builds one, since the `MakeClosure` dominates the `defer`, and `Prog.wfDefer`
 says so of each program that zlcmodel is given.
 
-In a body, a closure made is nested, and only called there (`Prog.innerOk`):
-it keeps nothing in `esc`, and a call of it keeps the place after the call in
-`back`, and leaves `ret`, where the body that called it returns to. The nested
-body reads the instances that the body that called it reads (`St.einst`). -/
+In a body, a closure made is nested, and only called or only deferred there
+(`Prog.innerOk`): it keeps nothing in `esc`, and a call of it keeps the place
+after the call in `back`, and leaves `ret`, where the body that called it
+returns to. A `defer` of it keeps it in `bdefers`. At the end of a block of the
+body that returns, the body of the latest runs, with `back` at the return, and
+comes back there, where the next one runs; then the body returns to `ret`. The
+nested body reads the instances that the body that called or deferred it reads
+(`St.einst`). -/
 def Prog.stepIn (p : Prog) (s : St) : List St :=
   match p.blocks[s.blk]? with
   | none => []
@@ -754,10 +779,14 @@ def Prog.stepIn (p : Prog) (s : St) : List St :=
           | some _, some _ => []
         else []
       | some (.deferFn e) =>
-        if p.pointOf x = some (s.blk, s.idx) ∧ s.ret = none then
-          match s.esc.find? (fun c => decide (p.ops[c.1]? = some (.mkClosure e))) with
-          | some c => [{ s with idx := s.idx + 1, defers := (x, c.2) :: s.defers }]
-          | none => []
+        if p.pointOf x = some (s.blk, s.idx) then
+          match s.ret, s.back with
+          | none, _ =>
+            match s.esc.find? (fun c => decide (p.ops[c.1]? = some (.mkClosure e))) with
+            | some c => [{ s with idx := s.idx + 1, defers := (x, c.2) :: s.defers }]
+            | none => []
+          | some _, none => [{ s with idx := s.idx + 1, bdefers := x :: s.bdefers }]
+          | some _, some _ => []
         else []
       | some (.mkClosure _) =>
         if p.pointOf x = some (s.blk, s.idx) then
@@ -776,7 +805,14 @@ def Prog.stepIn (p : Prog) (s : St) : List St :=
         | some f =>
           match s.back with
           | some g => [{ s with blk := g.blk, idx := g.idx, prev := g.prev, back := none }]
-          | none => [{ s with blk := f.blk, idx := f.idx, prev := f.prev, ret := none, cap := none }]
+          | none =>
+            match s.bdefers with
+            | d :: rest =>
+              match p.ops[d]? with
+              | some (.deferFn e) =>
+                [{ s with blk := e, idx := 0, prev := s.blk, back := some ⟨s.blk, s.idx, s.prev⟩, bdefers := rest }]
+              | _ => []
+            | [] => [{ s with blk := f.blk, idx := f.idx, prev := f.prev, ret := none, cap := none }]
         | none =>
           match s.defers with
           | d :: rest =>

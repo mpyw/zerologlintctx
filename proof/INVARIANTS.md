@@ -297,9 +297,58 @@ function, and the top of the block of the call is the same either way
 (`Prog.topOf_callBlock`). `BackInv` keeps `MemAt` at the place after the call
 until the nested body returns there (`RunInv.retIn`), since no body stores.
 
-`wfClo` asks, of a nested closure, that it is made and called in a body, only
-called, and that its own body makes, calls and defers no closure. So a closure
-is one level deep at most, and two frames are enough.
+`wfClo` asks, of a nested closure, that it is made in a body, and only called
+or only deferred in that same body, and that its own body makes, calls and
+defers no closure. So a closure is one level deep at most, and two frames are
+enough. A nested closure that is both called and deferred, or passed on, is one
+that escapes to the tracer (`walkToRuns`), and the exporter refuses it.
+
+`wfClo` used to accept a nested closure that is made in one body and called in
+another. go/ssa never builds that, since a closure that is not passed on is
+used only where it is made. `innerOk` now asks for one body
+(`Prog.bodyEntry`). No proof reads it. It excludes only programs that go/ssa
+does not build, and zlcmodel checks it on every program it is given.
+
+### What a nested closure that is deferred sees (`NestedDefer.lean`)
+
+A nested closure may be only deferred in the body that makes it. A `defer` of
+it keeps it in `St.bdefers`. When the body gets to a block with no successor,
+the body of the latest runs, with `St.back` at the return, and comes back
+there, where the next one runs. Then the body returns to the function. The
+nested body reads the instances that the outer body reads, which do not change
+while that body runs, so `St.bdefers` keeps none.
+
+A read in the nested body walks back to its entry, and from there to the
+returns of the outer body after the `defer`, along the paths that pass it
+(`Prog.deferredOut`, `Prog.dTable`), as `walkDeferred` does: `storeReturnsAfter`
+takes the returns of the function that the `defer` is in. A walk that gets to
+the entry of the outer body goes on from where that body runs, which
+`Prog.dTable` takes as what the walk finds at the top of the block of the
+`defer` (`Prog.topOne`, `Guards.nestedRuns`). A variable that the outer body
+captures is a `FreeVar` there, which `declaredInLoop` never takes for one
+declared in a loop, so the walk for a variable declared in a loop is the walk
+from the returns too.
+
+`BDeferInv` is why that is sound. From the `defer` on, what each cell holds is
+among what that walk finds from where the run is in the outer body
+(`St.bpt`). Right after the `defer` it is `MemAt` (`Prog.topOf_callBlock`).
+Each step in the body keeps it, and a nested body keeps where it comes back to.
+At a return of the outer body, `RunInv.popIn` turns it into `MemAt` at the entry
+of the nested body. A body stores nothing, so only where the run is changes.
+
+A body stores nothing, so in a body the walk from the returns, the walk from
+the `defer`, and the walk from the calls all find the same, when each gets to
+the entry of the body. So `Guards.deferAtReturns` and `Guards.deferThrough`
+have no program where they matter for a nested closure. What matters is that
+the walk finds the returns of the body, which the control "the walk to the
+returns after a defer in a closure finds none" seeds, and that it goes on from
+where the body runs (`nestedRuns_deferred_needed`). `nestDeferWorld_fine`
+shows that `wf` accepts such a program, and that `silent_sound` covers it.
+
+The exporter gives the recover block of a closure that defers as a block of the
+function. A run never enters it: no block leads to it, and the model has no
+panics. A block of a body that no block leads to is the entry of a closure
+(`Prog.wfClo`).
 
 ### Each guard of the tracer is needed (`Guards.lean`, `Cycle.lean`)
 
@@ -347,6 +396,7 @@ catch it.
 | The stores after a closure that escapes stop where its variable is made again (`store.go:2748`, `addStoresAfter`) | `FalseAlarm` for `for c { var e; e = plain; e = ctxEvent; go func() { e.Msg("x") }() }` | `loopStops_needed` | "the stores after a closure that escapes go on past where its variable is made again" |
 | A deferred closure reads a variable declared in a loop as a closure that escapes does (`store.go:1891`, `walkToRuns`) | `Unsound` for `for { var e; e = plain; defer func() { e.Msg("x") }(); if c { e = ctxEvent; return } }`: the closure deferred on the first run reads its own `e` | `loopDefer_needed` | "a deferred closure reads a variable declared in a loop at the returns" |
 | A walk for a nested closure goes on from where the body that calls it runs (`store.go:2263`, `resolve.go:227`) | `FalseAlarm` for `e = ctxEvent; g := func() { h := func() { e.Msg("x") }; h() }; g()` | `nestedRuns_needed` | "a variable that a nested closure captures is unknown to it" |
+| The same, for a nested closure that is deferred: the walk back from the returns of the body goes on from where the body runs | `FalseAlarm` for `e = ctxEvent; g := func() { h := func() { e.Msg("x") }; defer h() }; g(); e = plain` | `nestedRuns_deferred_needed` | (the control above) |
 
 The cycle section's hypothesis, that no `some` is on a cycle, is not a guard
 of the tracer. `alt_cycle_entry_matters` shows what it costs when it fails.
@@ -360,20 +410,28 @@ of the tracer. `alt_cycle_entry_matters` shows what it costs when it fails.
 * Struct values stored or copied whole (`copied`), composite literals, and
   anything that writes memory but a store: a call, a closure, or a callee
   (#115). A program that has one is refused by the exporter.
-* Closures that are called by a variable, that have parameters or results,
-  or that write what they capture (`closureStore_needed`). Nested closures
-  past one level, a nested closure that is deferred or escapes, and one that
-  captures a variable of the body it is in, which is a variable made in a body.
-  Func literals that return more than their parameter. The exporter
-  refuses them. So the summary of a func literal (`summarizeLiteral`) is in
-  the model only for one that returns its parameter: a chain on it, a Phi, a
-  read back from memory, a call of another func literal, and recursion are
-  held to the `iife` fixtures and `TestTraceOrderDoesNotMatter`, and the
-  controls "a func literal's summary takes a call of a func literal for a
-  value", "a group of func literals is walked once", "a summary in a group
-  is not walked again on the next pass" and "a pointer parameter returned is
-  traced through every call". A closure passed to a call is modeled only for a call that is
-  given closures and nothing else.
+* The model has no closure that is called by a variable, that has parameters
+  or results, or that writes what it captures (`closureStore_needed`). It has
+  a closure passed to a call only for a call that is given closures and
+  nothing else. The exporter refuses the rest.
+* The model has no nested closure more than one level deep. The exporter
+  refuses one.
+* The model has no nested closure that escapes: one that is started with
+  `go`, passed to a call, stored, or both called and deferred in its body. The
+  exporter refuses one. The analyzer misses a store after a call of the outer
+  closure, which such a closure may run after (#473).
+* The model has no nested closure that captures a variable of the body it is
+  in. That is a variable made in a body, which the model does not have. The
+  exporter refuses one.
+* The model has no func literal that returns more than its parameter. The
+  exporter refuses one. So the summary of a func literal (`summarizeLiteral`)
+  is in the model only for one that returns its parameter. A chain on it, a
+  Phi, a read back from memory, a call of another func literal, and recursion
+  are held to the `iife` fixtures and `TestTraceOrderDoesNotMatter`, and to
+  the controls "a func literal's summary takes a call of a func literal for a
+  value", "a group of func literals is walked once", "a summary in a group is
+  not walked again on the next pass" and "a pointer parameter returned is
+  traced through every call".
 * `Ctx` calls in place, past what the section below covers: an origin in a
   loop, the entry check, memory, closures and func literals next to a `Ctx`
   call. See "Not modeled yet" there.

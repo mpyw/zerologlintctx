@@ -215,6 +215,16 @@ func programClosureShapes(shapes map[string]int, res *programResult) {
 			default:
 				has["nested closure in a closure that is called"] = true
 			}
+			if len(defersOf[c.name]) > 0 {
+				switch {
+				case escapes[o.name]:
+					has["nested deferred closure in a closure that escapes"] = true
+				case len(defersOf[o.name]) > 0:
+					has["nested deferred closure in a deferred closure"] = true
+				default:
+					has["nested deferred closure in a closure that is called"] = true
+				}
+			}
 			if o.capturesLoopEvent(loopEvents) && c.capturesLoopEvent(loopEvents) {
 				has["nested closure reads a variable declared in a loop"] = true
 			}
@@ -272,6 +282,9 @@ func programClosureShapes(shapes map[string]int, res *programResult) {
 			}
 			if o := outerOf(b); o != nil && b.captured[event] {
 				shapes["terminator on a captured event in a nested closure, "+v]++
+				if len(defersOf[b.name]) > 0 {
+					shapes["terminator on a captured event in a nested deferred closure, "+v]++
+				}
 				if escapes[o.name] || len(defersOf[o.name]) > 0 {
 					shapes["terminator on a captured event in a nested closure in one that escapes or is deferred, "+v]++
 				}
@@ -332,13 +345,20 @@ func programReturnsSkipping(ir *exportedProgram, d int) bool {
 }
 
 // programNestedShapes adds the shapes of the closures nested in a body: made
-// there, and called there, in the entry block of the body, in another block of
-// it, in a loop, or twice.
+// there, and called or deferred there, in the entry block of the body, in
+// another block of it, in a loop, or twice; and the returns of a body that
+// defers one.
 func programNestedShapes(has map[string]bool, ir *exportedProgram, onCycle func(int) bool) {
 	nestedCalls := map[int]int{}
+	nestedDefers := map[int]int{}
+	deferBlocks := map[int]bool{}
 	for b, blk := range ir.Blocks {
 		if !blk.InClosure {
 			continue
+		}
+		where := "another block of the body"
+		if len(blk.Preds) == 0 {
+			where = "the entry of the body"
 		}
 		for _, x := range blk.Instrs {
 			switch op := ir.Ops[x]; op.Op {
@@ -346,13 +366,17 @@ func programNestedShapes(has map[string]bool, ir *exportedProgram, onCycle func(
 				has["nested closure"] = true
 			case "callFn":
 				nestedCalls[op.ClosureEntry]++
-				if len(blk.Preds) == 0 {
-					has["nested closure called in the entry of the body that calls it"] = true
-				} else {
-					has["nested closure called in another block of the body that calls it"] = true
-				}
+				has["nested closure called in "+where+" that calls it"] = true
 				if onCycle(b) {
 					has["nested closure call in a loop"] = true
+				}
+			case "deferFn":
+				nestedDefers[op.ClosureEntry]++
+				deferBlocks[b] = true
+				has["nested closure deferred"] = true
+				has["nested closure deferred in "+where] = true
+				if onCycle(b) {
+					has["nested closure deferred in a loop"] = true
 				}
 			}
 		}
@@ -362,4 +386,55 @@ func programNestedShapes(has map[string]bool, ir *exportedProgram, onCycle func(
 			has["nested closure called twice"] = true
 		}
 	}
+	for _, n := range nestedDefers {
+		if n >= 2 {
+			has["nested closure deferred twice"] = true
+		}
+	}
+	for entry, blk := range ir.Blocks {
+		if !blk.InClosure || len(blk.Preds) > 0 {
+			continue
+		}
+		body := programBlocksFrom(ir, entry, nil)
+		defers, returns := false, 0
+		for b := range body {
+			defers = defers || deferBlocks[b]
+			if len(ir.Blocks[b].Succs) == 0 {
+				returns++
+			}
+		}
+		if !defers {
+			continue
+		}
+		if returns >= 2 {
+			has["body that defers a nested closure returns twice"] = true
+		}
+		for b := range programBlocksFrom(ir, entry, deferBlocks) {
+			if len(ir.Blocks[b].Succs) == 0 {
+				has["body that defers a nested closure returns on a path that skips the defer"] = true
+			}
+		}
+	}
+}
+
+// programBlocksFrom returns the blocks that entry leads to, entry included,
+// on paths that enter none of stop.
+func programBlocksFrom(ir *exportedProgram, entry int, stop map[int]bool) map[int]bool {
+	seen := map[int]bool{}
+	if stop[entry] {
+		return seen
+	}
+	seen[entry] = true
+	stack := []int{entry}
+	for len(stack) > 0 {
+		b := stack[len(stack)-1]
+		stack = stack[:len(stack)-1]
+		for _, s := range ir.Blocks[b].Succs {
+			if !seen[s] && !stop[s] {
+				seen[s] = true
+				stack = append(stack, s)
+			}
+		}
+	}
+	return seen
 }

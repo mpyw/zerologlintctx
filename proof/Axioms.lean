@@ -13,6 +13,17 @@ import ZerologLintCtx
 #print axioms ZerologLintCtx.BackInv.init
 #print axioms ZerologLintCtx.BackInv.none_of
 #print axioms ZerologLintCtx.BackInv.step_of
+#print axioms ZerologLintCtx.BAt.advance
+#print axioms ZerologLintCtx.BAt.congr
+#print axioms ZerologLintCtx.BDeferInv.advance
+#print axioms ZerologLintCtx.BDeferInv.block
+#print axioms ZerologLintCtx.BDeferInv.defer
+#print axioms ZerologLintCtx.BDeferInv.empty
+#print axioms ZerologLintCtx.BDeferInv.escRun
+#print axioms ZerologLintCtx.BDeferInv.init
+#print axioms ZerologLintCtx.BDeferInv.main
+#print axioms ZerologLintCtx.BDeferInv.next
+#print axioms ZerologLintCtx.BDeferInv.same
 #print axioms ZerologLintCtx.Block.makesIn_ge
 #print axioms ZerologLintCtx.Block.makesIn_succ
 #print axioms ZerologLintCtx.Block.makesIn_zero
@@ -35,6 +46,7 @@ import ZerologLintCtx
 #print axioms ZerologLintCtx.CellsI.mono
 #print axioms ZerologLintCtx.CellsI.of_cells
 #print axioms ZerologLintCtx.CellsI.to_cells
+#print axioms ZerologLintCtx.closeIter_all
 #print axioms ZerologLintCtx.closeIter_complete
 #print axioms ZerologLintCtx.closeIter_steps
 #print axioms ZerologLintCtx.closureStore_needed
@@ -152,6 +164,8 @@ import ZerologLintCtx
 #print axioms ZerologLintCtx.MemLog.of_ext
 #print axioms ZerologLintCtx.mustStop_needed
 #print axioms ZerologLintCtx.narrow_needed
+#print axioms ZerologLintCtx.nestDeferWorld_fine
+#print axioms ZerologLintCtx.nestedRuns_deferred_needed
 #print axioms ZerologLintCtx.nestedRuns_needed
 #print axioms ZerologLintCtx.nil_is_discard
 #print axioms ZerologLintCtx.nilDirect_needed
@@ -195,12 +209,14 @@ import ZerologLintCtx
 #print axioms ZerologLintCtx.Prog.before_exec
 #print axioms ZerologLintCtx.Prog.before_le
 #print axioms ZerologLintCtx.Prog.blockLen_eq
+#print axioms ZerologLintCtx.Prog.callSites_main
 #print axioms ZerologLintCtx.Prog.cert_of_walkGood
 #print axioms ZerologLintCtx.Prog.Cert.out
 #print axioms ZerologLintCtx.Prog.chain_originOf
 #print axioms ZerologLintCtx.Prog.Chain.originOf_eq
 #print axioms ZerologLintCtx.Prog.Chain.snoc
 #print axioms ZerologLintCtx.Prog.Chain.steps
+#print axioms ZerologLintCtx.Prog.cloOf_blocksAfter
 #print axioms ZerologLintCtx.Prog.ctxCallOf_of
 #print axioms ZerologLintCtx.Prog.ctxCallOf_spec
 #print axioms ZerologLintCtx.Prog.ctxCallOn_fresh
@@ -211,6 +227,9 @@ import ZerologLintCtx
 #print axioms ZerologLintCtx.Prog.defBlk_recv_le
 #print axioms ZerologLintCtx.Prog.defBlk_rootOfF
 #print axioms ZerologLintCtx.Prog.defBlk_rootPhi
+#print axioms ZerologLintCtx.Prog.deferIn_noLoop
+#print axioms ZerologLintCtx.Prog.deferredOut_congr
+#print axioms ZerologLintCtx.Prog.deferSites_main
 #print axioms ZerologLintCtx.Prog.den_of_org
 #print axioms ZerologLintCtx.Prog.den_origin
 #print axioms ZerologLintCtx.Prog.den_same
@@ -263,6 +282,7 @@ import ZerologLintCtx
 #print axioms ZerologLintCtx.Prog.gstep_end
 #print axioms ZerologLintCtx.Prog.gstep_instr
 #print axioms ZerologLintCtx.Prog.hasCtxTable_yes
+#print axioms ZerologLintCtx.Prog.innerOk_deferSites
 #print axioms ZerologLintCtx.Prog.innerOk_false
 #print axioms ZerologLintCtx.Prog.instr_not_phi
 #print axioms ZerologLintCtx.Prog.isOrigin_call
@@ -356,7 +376,9 @@ import ZerologLintCtx
 #print axioms ZerologLintCtx.Prog.topOf_callIn
 #print axioms ZerologLintCtx.Prog.topOf_entry
 #print axioms ZerologLintCtx.Prog.topOf_main
+#print axioms ZerologLintCtx.Prog.topOf_notInner
 #print axioms ZerologLintCtx.Prog.topOfW_congr
+#print axioms ZerologLintCtx.Prog.topOfW_main
 #print axioms ZerologLintCtx.Prog.Upto.enter
 #print axioms ZerologLintCtx.Prog.verdictAt_eq_yes_iff
 #print axioms ZerologLintCtx.Prog.visit_on
@@ -370,7 +392,7 @@ import ZerologLintCtx
 #print axioms ZerologLintCtx.Prog.wf_core
 #print axioms ZerologLintCtx.Prog.wf_cover
 #print axioms ZerologLintCtx.Prog.wf_defer
-#print axioms ZerologLintCtx.Prog.wf_defer_main
+#print axioms ZerologLintCtx.Prog.wf_deferFn_inner
 #print axioms ZerologLintCtx.Prog.wf_entry
 #print axioms ZerologLintCtx.Prog.wf_entry_main
 #print axioms ZerologLintCtx.Prog.wf_esc
@@ -407,6 +429,7 @@ import ZerologLintCtx
 #print axioms ZerologLintCtx.RunInv.init
 #print axioms ZerologLintCtx.RunInv.load
 #print axioms ZerologLintCtx.RunInv.pop
+#print axioms ZerologLintCtx.RunInv.popIn
 #print axioms ZerologLintCtx.RunInv.ret
 #print axioms ZerologLintCtx.RunInv.retIn
 #print axioms ZerologLintCtx.RunInv.root

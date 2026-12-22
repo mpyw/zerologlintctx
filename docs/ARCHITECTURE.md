@@ -1019,7 +1019,14 @@ iteration first. A closure that is only called runs at each call, and the
 stores that reach the calls count. For a closure nested in another, the walk
 from its calls gets back to the entry of the outer body, where the variable is
 one the outer closure captures, and goes on from where the outer closure runs
-(`reachEntry`, `yieldStored`, `yieldFreeVar`). A Phi passes the address on only from the edges that are the
+(`reachEntry`, `yieldStored`, `yieldFreeVar`). A nested closure that is only
+deferred runs at the returns of the outer body after the `defer`, so the walk
+goes back from those returns (`storeReturnsAfter` takes the returns of the
+function the `defer` is in), and on from where the outer closure runs. The
+captured variable is a `FreeVar` in the outer body, never one declared in a
+loop there. A nested closure that escapes may run after the outer closure
+returns, and the walk misses the stores after the outer closure's calls
+(#473). A Phi passes the address on only from the edges that are the
 address, so the walk starts at the ends of those predecessors. On another
 edge the Phi points elsewhere, and that edge may not even run the declaration
 of a variable declared in a branch or a loop. For a variable declared in a

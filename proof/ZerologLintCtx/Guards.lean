@@ -584,6 +584,37 @@ theorem nestedRuns_needed :
     ({ Guards.real with nestedRuns := false }).FalseAlarm nestWorld 9 ∧ nestWorld.verdictAt 9 = yes :=
   Guards.falseAlarm_of_silent (by decide +kernel) (by decide +kernel) (by decide +kernel)
 
+/-- ```go
+var e *zerolog.Event
+e = l.Info().Ctx(ctx)
+g := func() {
+	h := func() { e.Msg("x") }
+	defer h()
+}
+g()
+e = l.Info()
+```
+`h` is nested in `g`, and deferred there: it runs when the body of `g` returns,
+before the store after the call. -/
+def nestDeferWorld : Prog where
+  ops := [.root true, opNew, opOn .logger "Info" 1, opOn .event "Ctx" 2, .store 0 3, .mkClosure 1,
+          .callFn 1, .mkClosure 2, .deferFn 2, .load 0, opOn .logger "Info" 1, .store 0 10]
+  blocks := [blk [] [] [0, 1, 2, 3, 4, 5, 6, 10, 11] [], blk [] [] [7, 8] [] true, blk [] [] [9] [] true]
+
+/-- The tracer is silent on the terminator in the nested body, and `silent_sound`
+says that each run gives it an event with context: the program is well formed,
+and the nested body runs at the return of `g`. -/
+theorem nestDeferWorld_fine : nestDeferWorld.verdictAt 9 = yes ∧ nestDeferWorld.AllFine 9 :=
+  have h : nestDeferWorld.verdictAt 9 = yes := by decide +kernel
+  ⟨h, silent_sound nestDeferWorld (by decide +kernel) h⟩
+
+/-- The walk back from the return of `g` after the `defer` gets to the entry of
+`g`, and goes on from where `g` runs. Taken for the entry of the function there,
+the read is a `no`. -/
+theorem nestedRuns_deferred_needed :
+    ({ Guards.real with nestedRuns := false }).FalseAlarm nestDeferWorld 9 ∧ nestDeferWorld.verdictAt 9 = yes :=
+  Guards.falseAlarm_of_silent (by decide +kernel) (by decide +kernel) (by decide +kernel)
+
 /-! ## Closures that are deferred
 
 A closure that is only deferred runs at each return after the `defer`

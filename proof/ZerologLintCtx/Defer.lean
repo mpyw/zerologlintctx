@@ -45,6 +45,65 @@ theorem Prog.pointOf_inj {p : Prog} {x y b i : Nat} {blk : Block} (hb : p.blocks
   rw [hy] at hx'
   exact (Option.some.inj hx').symm
 
+/-! ## Lists that `closeIter` keeps -/
+
+theorem foldl_addNew_mem {xs : List Nat} :
+    ∀ {l : List Nat} {x : Nat},
+      x ∈ xs.foldl (fun acc x => if x ∈ acc then acc else acc ++ [x]) l ↔ x ∈ l ∨ x ∈ xs := by
+  induction xs with
+  | nil => intro l x; simp
+  | cons y ys ih =>
+    intro l x
+    simp only [List.foldl_cons]
+    rw [ih]
+    by_cases hy : y ∈ l
+    · simp only [hy, ↓reduceIte, List.mem_cons]
+      constructor
+      · rintro (h | h)
+        · exact Or.inl h
+        · exact Or.inr (Or.inr h)
+      · rintro (h | h | h)
+        · exact Or.inl h
+        · subst h; exact Or.inl hy
+        · exact Or.inr h
+    · simp only [hy, ↓reduceIte, List.mem_append, List.mem_cons, List.not_mem_nil, or_false]
+      constructor
+      · rintro ((h | h) | h)
+        · exact Or.inl h
+        · exact Or.inr (Or.inl h)
+        · exact Or.inr (Or.inr h)
+      · rintro (h | h | h)
+        · exact Or.inl (Or.inl h)
+        · exact Or.inl (Or.inr h)
+        · exact Or.inr h
+
+theorem mem_addNew {l xs : List Nat} {x : Nat} : x ∈ addNew l xs ↔ x ∈ l ∨ x ∈ xs := by
+  unfold addNew
+  exact foldl_addNew_mem
+
+theorem mem_closeIter_of_mem {next : Nat → List Nat} :
+    ∀ (f : Nat) {l : List Nat} {x : Nat}, x ∈ l → x ∈ closeIter next f l
+  | 0, l, x, h => by simpa [closeIter] using h
+  | f + 1, l, x, h => by
+    simp only [closeIter]
+    split
+    · exact h
+    · exact mem_closeIter_of_mem f (mem_addNew.2 (Or.inl h))
+
+theorem closeIter_all {next : Nat → List Nat} {Q : Nat → Prop}
+    (hstep : ∀ x, Q x → ∀ y ∈ next x, Q y) :
+    ∀ (f : Nat) {l : List Nat}, (∀ x ∈ l, Q x) → ∀ y ∈ closeIter next f l, Q y
+  | 0, l, hl, y, hy => hl y (by simpa [closeIter] using hy)
+  | f + 1, l, hl, y, hy => by
+    simp only [closeIter] at hy
+    split at hy
+    · exact hl y hy
+    · refine closeIter_all hstep f (fun x hx => ?_) y hy
+      rcases mem_addNew.1 hx with hx | hx
+      · exact hl x hx
+      · obtain ⟨u, hu, hxu⟩ := List.mem_flatMap.1 hx
+        exact hstep u (hl u hu) x hxu
+
 /-! ## The blocks after a `defer` -/
 
 theorem Prog.afterClosed_self {p : Prog} {b : Nat} (h : p.afterClosed b = true) : b ∈ p.blocksAfter b := by
@@ -60,6 +119,34 @@ theorem Prog.afterClosed_succ {p : Prog} {bd b t : Nat} {blk : Block} (h : p.aft
   have := (List.all_eq_true.1 h.2) b hb
   simp only [hblk, Option.map_some, Option.getD_some] at this
   simpa using (List.all_eq_true.1 this) t ht
+
+/-- A block after `b` is in the function when `b` is, and in a body when `b` is. -/
+theorem Prog.cloOf_blocksAfter {p : Prog} (hwf : p.wf = true) {b c : Nat} (hc : c ∈ p.blocksAfter b) :
+    p.cloOf c = p.cloOf b := by
+  unfold Prog.blocksAfter at hc
+  refine closeIter_all (Q := fun x => p.cloOf x = p.cloOf b) ?_ _ ?_ c hc
+  · intro x hx y hy
+    cases hbx : p.blocks[x]? with
+    | none => simp [hbx] at hy
+    | some blk =>
+      simp only [hbx, Option.map_some, Option.getD_some] at hy
+      rw [Prog.wf_succ_clo hwf hbx hy, ← hx]
+      simp [Prog.cloOf, hbx]
+  · intro x hx
+    simp only [List.mem_singleton] at hx
+    subst hx
+    rfl
+
+/-- The top of a block of the function is what the blocks before it hold,
+whatever the walk from a call goes on from. -/
+theorem Prog.topOfW_main {gd : Guards} {p : Prog} {P : Place} {E : List (List Out)} {top : Nat → List Out}
+    {b : Nat} (hc : p.cloOf b = false) : p.topOfW gd P E top b = p.topMain gd E b := by
+  unfold Prog.cloOf at hc
+  cases hb : p.blocks[b]? with
+  | none => simp [Prog.topOfW, Prog.topMain, hb]
+  | some blk =>
+    simp only [hb, Option.any_some] at hc
+    simp [Prog.topOfW, hb, hc]
 
 /-! ## Cells and what a walk finds -/
 
@@ -170,18 +257,18 @@ theorem Cells.store {p : Prog} {s : St} (hwf : p.wf = true) {x a v : Nat}
 /-! ## The walk along the paths through a `defer` -/
 
 /-- What the walk along the paths through the `defer` at `(bd, id)` finds from
-the point `(b, i)`. Past the `defer` in its block, it is the walk of the
-function. -/
-def Prog.dOutAt (p : Prog) (P : Place) (E D : List (List Out)) (bd id b i : Nat) : List Out :=
+the point `(b, i)`, where `T` is what it finds at the top of `bd`. Past the
+`defer` in its block, it is the walk from the top of that block. -/
+def Prog.dOutAt (p : Prog) (P : Place) (D : List (List Out)) (T : List Out) (bd id b i : Nat) : List Out :=
   match p.blocks[b]? with
   | none => []
   | some blk =>
-    if b = bd ∧ id < i then p.walkFrom Guards.real P blk.instrs i (p.topMain Guards.real E b)
+    if b = bd ∧ id < i then p.walkFrom Guards.real P blk.instrs i T
     else p.walkFrom Guards.real P blk.instrs i (p.dTop (p.blocksAfter bd) D b)
 
-theorem Prog.dOutAt_succ {p : Prog} {P : Place} {E D : List (List Out)} {bd id b i x : Nat} {blk : Block}
-    (hb : p.blocks[b]? = some blk) (hx : blk.instrs[i]? = some x) (hne : ¬ (b = bd ∧ i = id)) :
-    p.dOutAt P E D bd id b (i + 1) = (p.effG Guards.real P x).apply (p.dOutAt P E D bd id b i) := by
+theorem Prog.dOutAt_succ {p : Prog} {P : Place} {D : List (List Out)} {T : List Out} {bd id b i x : Nat}
+    {blk : Block} (hb : p.blocks[b]? = some blk) (hx : blk.instrs[i]? = some x) (hne : ¬ (b = bd ∧ i = id)) :
+    p.dOutAt P D T bd id b (i + 1) = (p.effG Guards.real P x).apply (p.dOutAt P D T bd id b i) := by
   unfold Prog.dOutAt
   simp only [hb]
   by_cases h1 : b = bd ∧ id < i + 1
@@ -192,16 +279,16 @@ theorem Prog.dOutAt_succ {p : Prog} {P : Place} {E D : List (List Out)} {bd id b
     simp only [h1, h2, ↓reduceIte]
     exact Prog.walkFrom_succ _ hx
 
-theorem Prog.dFix_stable {p : Prog} {P : Place} {E : List (List Out)} {bd : Nat} {F : List Nat} :
-    ∀ (f : Nat) (D D' : List (List Out)), p.dFix Guards.real P E bd F f D = some D' →
-      p.dStable Guards.real P E bd F D' = true := by
+theorem Prog.dFix_stable {p : Prog} {P : Place} {T : List Out} {bd : Nat} {F : List Nat} :
+    ∀ (f : Nat) (D D' : List (List Out)), p.dFix Guards.real P bd T F f D = some D' →
+      p.dStable Guards.real P bd T F D' = true := by
   intro f
   induction f with
   | zero => intro D D' h; simp [Prog.dFix] at h
   | succ f ih =>
     intro D D' h
     unfold Prog.dFix at h
-    by_cases hs : p.dStable Guards.real P E bd F D = true
+    by_cases hs : p.dStable Guards.real P bd T F D = true
     · simp only [hs, ↓reduceIte, Option.some.injEq] at h
       subst h; exact hs
     · simp only [hs, Bool.false_eq_true, ↓reduceIte] at h
@@ -209,12 +296,13 @@ theorem Prog.dFix_stable {p : Prog} {P : Place} {E : List (List Out)} {bd : Nat}
 
 /-- What the walk from the end of a block finds is in the table, from any point
 at or past its end. -/
-theorem Prog.dOutAt_end {p : Prog} {P : Place} {E D : List (List Out)} {bd id b i : Nat} {blk : Block}
-    (hD : p.dTable Guards.real P E bd = some D) (hb : p.blocks[b]? = some blk) (hi : blk.instrs.length ≤ i)
-    (hid : b = bd → id < i) {o : Out} (ho : o ∈ p.dOutAt P E D bd id b i) : o ∈ D.getD b [] := by
+theorem Prog.dOutAt_end {p : Prog} {P : Place} {D : List (List Out)} {T : List Out} {bd id b i : Nat}
+    {blk : Block} (hD : p.dTable Guards.real P bd T = some D) (hb : p.blocks[b]? = some blk)
+    (hi : blk.instrs.length ≤ i) (hid : b = bd → id < i) {o : Out} (ho : o ∈ p.dOutAt P D T bd id b i) :
+    o ∈ D.getD b [] := by
   have hs := Prog.dFix_stable _ _ _ hD
   have hlt : b < p.blocks.length := (List.getElem?_eq_some_iff.1 hb).1
-  have hend : o ∈ p.dEnd Guards.real P E bd (p.blocksAfter bd) D b := by
+  have hend : o ∈ p.dEnd Guards.real P bd T (p.blocksAfter bd) D b := by
     unfold Prog.dOutAt at ho
     unfold Prog.dEnd
     simp only [hb] at ho ⊢
@@ -269,7 +357,8 @@ what each cell holds is among what that walk finds. -/
 def DAt (p : Prog) (s : St) (bd id b i : Nat) : Prop :=
   b ∈ p.blocksAfter bd ∧
   ∀ (P : Place) (E D : List (List Out)), P ∈ p.loadPlaces → p.table Guards.real P = some E →
-    p.dTable Guards.real P E bd = some D → Cells p s P (p.dOutAt P E D bd id b i)
+    p.dTable Guards.real P bd (p.topMain Guards.real E bd) = some D →
+      Cells p s P (p.dOutAt P D (p.topMain Guards.real E bd) bd id b i)
 
 /-- For each `defer` that ran, and that has not run its body yet. -/
 structure DeferInv (p : Prog) (s : St) : Prop where
@@ -380,7 +469,8 @@ theorem DeferInv.defer {p : Prog} {s : St} (hwf : p.wf = true) (hR : RunInv p s)
     intro y e' hy hpy
     refine ⟨Prog.afterClosed_self (Prog.wf_afterClosed hwf hy hpy), fun P E D hP hE hD => ?_⟩
     have hc := hR.mem.cell.cells (hR.einst hret) hP hE
-    have heq : p.dOutAt P E D s.blk s.idx s.blk (s.idx + 1) = p.outAt Guards.real P E s.blk (s.idx + 1) := by
+    have heq : p.dOutAt P D (p.topMain Guards.real E s.blk) s.blk s.idx s.blk (s.idx + 1) =
+        p.outAt Guards.real P E s.blk (s.idx + 1) := by
       simp [Prog.dOutAt, Prog.outAt, hb, Prog.topOf_main hb hbc]
     rw [heq, Prog.outAt_succ hb hi, hskip, Eff.apply]
     exact hc.congr rfl rfl rfl
@@ -399,19 +489,25 @@ theorem DeferInv.defer {p : Prog} {s : St} (hwf : p.wf = true) (hR : RunInv p s)
 
 /-! ## The body of a deferred closure runs at the return -/
 
-theorem Prog.mem_deferredOut {p : Prog} {P : Place} {E : List (List Out)} {x e bd id : Nat}
-    (hop : p.ops[x]? = some (.deferFn e)) (hpt : p.pointOf x = some (bd, id)) (hl : p.inLoop P.root = false)
-    {o : Out} (ho : o ∈ p.deferOut Guards.real P E (bd, id)) : o ∈ p.deferredOut Guards.real P E e := by
+theorem Prog.mem_deferredOut {p : Prog} {P : Place} {E : List (List Out)} {top : Nat → List Out}
+    {x e bd id : Nat} (hop : p.ops[x]? = some (.deferFn e)) (hpt : p.pointOf x = some (bd, id))
+    (hl : (p.inLoop P.root && (p.deferSites e).any (fun site => !p.cloOf site.1)) = false)
+    {o : Out} (ho : o ∈ p.deferOut Guards.real P E top (bd, id)) : o ∈ p.deferredOut Guards.real P E top e := by
   have hsite : (bd, id) ∈ p.deferSites e := by
     unfold Prog.deferSites
     refine List.mem_filterMap.2 ⟨x, List.mem_range.2 (List.getElem?_eq_some_iff.1 hop).1, ?_⟩
     simp [hop, hpt]
   unfold Prog.deferredOut
   have hda : Guards.real.deferAtReturns = true := rfl
-  simp only [hl, Bool.and_false, Bool.false_and, Bool.false_eq_true, ↓reduceIte]
+  have hcond : (Guards.real.loopDefer && p.inLoop P.root &&
+      (p.deferSites e).any (fun site => !p.cloOf site.1)) = false := by
+    have hld : Guards.real.loopDefer = true := rfl
+    rw [hld, Bool.true_and]
+    exact hl
+  simp only [hcond, Bool.false_eq_true, ↓reduceIte]
   have : ∀ (l : List (Nat × Nat)), (bd, id) ∈ l →
       o ∈ l.foldr (fun site acc => Out.union (if Guards.real.deferAtReturns then
-        p.deferOut Guards.real P E site else p.siteOut Guards.real P E site) acc) [] := by
+        p.deferOut Guards.real P E top site else p.siteOutW Guards.real P top site) acc) [] := by
     intro l
     induction l with
     | nil => intro h; simp at h

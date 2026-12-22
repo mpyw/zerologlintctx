@@ -110,6 +110,9 @@ type genOptions struct {
 	// events that the outer one captures, and call it there (see
 	// nestedClosure). It needs closures.
 	nested bool
+	// nestedDefer lets the body defer a nested closure in place of calling it,
+	// and return early after the defer. It needs nested.
+	nestedDefer bool
 	// discard lets a chain call be Event.Discard, which returns nil.
 	discard bool
 }
@@ -441,26 +444,37 @@ func (g *progGen) writeClosure(name string, captured []string, last string) {
 			g.line("%s = %s", x, g.source())
 		}
 	}
-	nested, called := "", false
+	// run is how the body runs the nested closure: a call, or a defer.
+	nested, run, ran := "", "%s()", false
 	if g.opts.nested && !g.nesting && g.rng.IntN(2) == 0 {
 		nested = g.nestedClosure()
+		if g.opts.nestedDefer && g.rng.IntN(2) == 0 {
+			run = "defer %s()"
+		}
 		if g.rng.IntN(2) == 0 {
-			g.line("%s()", nested)
-			called = true
+			g.line(run, nested)
+			ran = true
 		}
 	}
 	g.block(1, false, 1+g.rng.IntN(4))
-	if nested != "" && (!called || g.rng.IntN(3) == 0) {
+	if run != "%s()" && g.rng.IntN(3) == 0 {
+		// A return of the body after the first defer, if it ran, that skips
+		// the second.
+		g.line("if %s {", g.cond())
+		g.line("\treturn")
+		g.line("}")
+	}
+	if nested != "" && (!ran || g.rng.IntN(3) == 0) {
 		switch g.rng.IntN(3) {
 		case 0:
-			g.line("%s()", nested)
+			g.line(run, nested)
 		case 1:
 			g.line("if %s {", g.cond())
-			g.line("\t%s()", nested)
+			g.line("\t"+run, nested)
 			g.line("}")
 		default:
 			g.line("for %s {", g.cond())
-			g.line("\t%s()", nested)
+			g.line("\t"+run, nested)
 			g.line("}")
 		}
 	}
@@ -476,9 +490,11 @@ func (g *progGen) writeClosure(name string, captured []string, last string) {
 // which reads events that the outer one captures, and returns its name. The
 // outer one calls it: in the block that makes it, where a walk from the call
 // gets to the entry of the outer body and goes on from where that body runs
-// (Guards.nestedRuns), or after a branch or a loop, or in one. It never
-// captures a variable of the outer body, which would be one made in a body,
-// and it is only called, as the model has a nested closure (Prog.innerOk).
+// (Guards.nestedRuns), or after a branch or a loop, or in one. With
+// nestedDefer, the outer one may defer it there in place of calling it, and
+// return early. It never captures a variable of the outer body, which would be
+// one made in a body, and it is only called, or only deferred, as the model has
+// a nested closure (Prog.innerOk).
 func (g *progGen) nestedClosure() string {
 	outer, locals := g.captured, g.locals
 	var captured []string

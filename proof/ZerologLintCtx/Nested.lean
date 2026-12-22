@@ -4,7 +4,8 @@ import ZerologLintCtx.Loop
 # A nested closure
 
 A closure that is made and called in the body of another, and only called
-there, is nested (`Prog.innerOk`). A call of it runs its body, and comes back
+there, is nested (`Prog.innerOk`). One that is only deferred there is nested
+too, and `NestedDefer.lean` has it. A call of it runs its body, and comes back
 to the body that called it (`St.back`), while `ret` still says where that body
 returns to in the function. Its body reads the variables that the body that
 called it reads: the ones that body captured (`St.einst`).
@@ -25,51 +26,6 @@ namespace ZerologLintCtx
 
 open Verdict
 
-/-! ## Lists that `closeIter` keeps -/
-
-theorem foldl_addNew_mem {xs : List Nat} :
-    ∀ {l : List Nat} {x : Nat},
-      x ∈ xs.foldl (fun acc x => if x ∈ acc then acc else acc ++ [x]) l ↔ x ∈ l ∨ x ∈ xs := by
-  induction xs with
-  | nil => intro l x; simp
-  | cons y ys ih =>
-    intro l x
-    simp only [List.foldl_cons]
-    rw [ih]
-    by_cases hy : y ∈ l
-    · simp only [hy, ↓reduceIte, List.mem_cons]
-      constructor
-      · rintro (h | h)
-        · exact Or.inl h
-        · exact Or.inr (Or.inr h)
-      · rintro (h | h | h)
-        · exact Or.inl h
-        · subst h; exact Or.inl hy
-        · exact Or.inr h
-    · simp only [hy, ↓reduceIte, List.mem_append, List.mem_cons, List.not_mem_nil, or_false]
-      constructor
-      · rintro ((h | h) | h)
-        · exact Or.inl h
-        · exact Or.inr (Or.inl h)
-        · exact Or.inr (Or.inr h)
-      · rintro (h | h | h)
-        · exact Or.inl (Or.inl h)
-        · exact Or.inl (Or.inr h)
-        · exact Or.inr h
-
-theorem mem_addNew {l xs : List Nat} {x : Nat} : x ∈ addNew l xs ↔ x ∈ l ∨ x ∈ xs := by
-  unfold addNew
-  exact foldl_addNew_mem
-
-theorem mem_closeIter_of_mem {next : Nat → List Nat} :
-    ∀ (f : Nat) {l : List Nat} {x : Nat}, x ∈ l → x ∈ closeIter next f l
-  | 0, l, x, h => by simpa [closeIter] using h
-  | f + 1, l, x, h => by
-    simp only [closeIter]
-    split
-    · exact h
-    · exact mem_closeIter_of_mem f (mem_addNew.2 (Or.inl h))
-
 /-! ## What a well formed program says of a nested closure -/
 
 /-- The block of a call of a closure is in the function, or the closure is
@@ -86,10 +42,10 @@ theorem Prog.wf_callFn_inner {p : Prog} (h : p.wf = true) {blk : Block} {b i x e
   simp only [hop, Bool.or_eq_true, Bool.not_eq_true'] at h2
   exact h2
 
-/-- A closure whose body calls a closure is not nested. -/
+/-- A closure whose body calls or defers a closure is not nested. -/
 theorem Prog.innerOk_false {p : Prog} {b cb : Nat} {blk : Block} (hcb : p.blocks[cb]? = some blk)
     (hin : cb ∈ p.blocksAfter b) {i x e : Nat} (hi : blk.instrs[i]? = some x)
-    (hop : p.ops[x]? = some (.callFn e)) : p.innerOk b = false := by
+    (hop : p.ops[x]? = some (.callFn e) ∨ p.ops[x]? = some (.deferFn e)) : p.innerOk b = false := by
   cases hk : p.innerOk b with
   | false => rfl
   | true =>
@@ -98,14 +54,41 @@ theorem Prog.innerOk_false {p : Prog} {b cb : Nat} {blk : Block} (hcb : p.blocks
     have h1 := (List.all_eq_true.1 hk.2) cb hin
     simp only [hcb, Option.all_some] at h1
     have h2 := (List.all_eq_true.1 h1) x (List.mem_of_getElem? hi)
-    simp [hop] at h2
+    rcases hop with hop | hop <;> simp [hop] at h2
+
+/-- What the walk finds at the top of the body of a deferred closure is the same
+whether the walk goes on from `top` or `top'` of a block, when the two agree at
+the block of each `defer` of it. -/
+theorem Prog.deferredOut_congr {gd : Guards} {p : Prog} {P : Place} {E : List (List Out)}
+    {top top' : Nat → List Out} {b : Nat} (h : ∀ site ∈ p.deferSites b, top site.1 = top' site.1) :
+    p.deferredOut gd P E top b = p.deferredOut gd P E top' b := by
+  have hf : ∀ (l : List (Nat × Nat)), (∀ site ∈ l, top site.1 = top' site.1) →
+      l.foldr (fun site acc => Out.union (if gd.deferAtReturns then p.deferOut gd P E top site
+        else p.siteOutW gd P top site) acc) [] =
+      l.foldr (fun site acc => Out.union (if gd.deferAtReturns then p.deferOut gd P E top' site
+        else p.siteOutW gd P top' site) acc) [] := by
+    intro l
+    induction l with
+    | nil => intro _; rfl
+    | cons q l ih =>
+      intro hl
+      simp only [List.foldr_cons]
+      rw [ih fun site hs => hl site (List.mem_cons_of_mem _ hs)]
+      have hq := hl q (List.mem_cons_self ..)
+      simp only [Prog.deferOut, Prog.siteOutW, hq]
+  unfold Prog.deferredOut
+  split
+  · rfl
+  · exact hf _ h
 
 /-- The top of a block of a closure, where the walk goes on from the calls of
 the closure, is the same whether the walk from a call goes on from `top` or
-`top'` of its block, when the two agree at each call. -/
+`top'` of its block, when the two agree at each call, and at the block of each
+`defer`. -/
 theorem Prog.topOfW_congr {gd : Guards} {p : Prog} {P : Place} {E : List (List Out)}
     {top top' : Nat → List Out} {b : Nat}
-    (h : ∀ site ∈ p.runSites gd b, p.siteOutW gd P top site = p.siteOutW gd P top' site) :
+    (h : ∀ site ∈ p.runSites gd b, p.siteOutW gd P top site = p.siteOutW gd P top' site)
+    (hd : ∀ site ∈ p.deferSites b, top site.1 = top' site.1) :
     p.topOfW gd P E top b = p.topOfW gd P E top' b := by
   have hf : ∀ (l : List (Nat × Nat)), (∀ site ∈ l, p.siteOutW gd P top site = p.siteOutW gd P top' site) →
       l.foldr (fun (site : Nat × Nat) acc => Out.union (p.siteOutW gd P top site) acc) [] =
@@ -118,23 +101,11 @@ theorem Prog.topOfW_congr {gd : Guards} {p : Prog} {P : Place} {E : List (List O
       simp only [List.foldr_cons]
       rw [hl q (List.mem_cons_self ..), ih fun site hs => hl site (List.mem_cons_of_mem _ hs)]
   unfold Prog.topOfW
-  rw [hf _ h]
+  rw [hf _ h, Prog.deferredOut_congr hd]
 
-/-- The top of the block of a call of a closure, as `Prog.topOf` takes it, is
-what the walk from the calls in the function finds: a block whose body calls a
-closure is in a closure that is not nested, which is called in the function. -/
-theorem Prog.topOf_callBlock {p : Prog} (hwf : p.wf = true) {P : Place} {E : List (List Out)}
-    {b i x e : Nat} {cb : Block} (hcb : p.blocks[b]? = some cb) (hx : cb.instrs[i]? = some x)
-    (hop : p.ops[x]? = some (.callFn e)) :
-    p.topOf Guards.real P E b = p.topOfW Guards.real P E (p.topMain Guards.real E) b := by
-  have hnr : Guards.real.nestedRuns = true := rfl
-  unfold Prog.topOf
-  simp only [hnr, ↓reduceIte]
-  apply Prog.topOfW_congr
-  intro site hsite
-  have hat : Guards.real.atCalls = true := rfl
-  have hac : Guards.real.allCalls = true := rfl
-  simp only [Prog.runSites, hat, hac, ↓reduceIte] at hsite
+/-- The block of each call of a closure that is not nested is in the function. -/
+theorem Prog.callSites_main {p : Prog} (hwf : p.wf = true) {b : Nat} (hnot : p.innerOk b = false)
+    {site : Nat × Nat} (hsite : site ∈ p.callSites b) : p.cloOf site.1 = false := by
   unfold Prog.callSites at hsite
   obtain ⟨y, -, hy⟩ := List.mem_filterMap.1 hsite
   cases hopy : p.ops[y]? with
@@ -147,18 +118,61 @@ theorem Prog.topOf_callBlock {p : Prog} (hwf : p.wf = true) {P : Place} {E : Lis
       · rename_i he'
         subst e'
         obtain ⟨sb, hsb, hy'⟩ := Prog.pointOf_instr hy
-        have hnot : p.innerOk b = false :=
-          Prog.innerOk_false hcb (mem_closeIter_of_mem _ (List.mem_singleton_self b)) hx hop
-        have hsc : sb.clo = false := by
-          rcases Prog.wf_callFn_inner hwf hsb hy' hopy with h1 | h1
-          · exact h1
-          · rw [hnot] at h1; cases h1
-        simp only [Prog.siteOutW, hsb]
-        congr 1
-        unfold Prog.topOfW
-        simp [hsb, hsc]
+        rcases Prog.wf_callFn_inner hwf hsb hy' hopy with h1 | h1
+        · simp [Prog.cloOf, hsb, h1]
+        · rw [hnot] at h1; cases h1
       · simp at hy
     | _ => simp [hopy] at hy
+
+/-- The block of each `defer` of a closure that is not nested is in the
+function. -/
+theorem Prog.deferSites_main {p : Prog} (hwf : p.wf = true) {b : Nat} (hnot : p.innerOk b = false)
+    {site : Nat × Nat} (hsite : site ∈ p.deferSites b) : p.cloOf site.1 = false := by
+  unfold Prog.deferSites at hsite
+  obtain ⟨y, -, hy⟩ := List.mem_filterMap.1 hsite
+  cases hopy : p.ops[y]? with
+  | none => simp [hopy] at hy
+  | some op =>
+    cases op with
+    | deferFn e' =>
+      simp only [hopy] at hy
+      split at hy
+      · rename_i he'
+        subst e'
+        obtain ⟨sb, hsb, hy'⟩ := Prog.pointOf_instr hy
+        rcases Prog.wf_deferFn_inner hwf hsb hy' hopy with h1 | h1
+        · simp [Prog.cloOf, hsb, h1]
+        · rw [hnot] at h1; cases h1
+      · simp at hy
+    | _ => simp [hopy] at hy
+
+/-- The top of a block that is not the entry of a nested closure, as
+`Prog.topOf` takes it, is what the walk from the calls and `defer`s in the
+function finds: a closure that is not nested is called and deferred in the
+function. -/
+theorem Prog.topOf_notInner {p : Prog} (hwf : p.wf = true) {P : Place} {E : List (List Out)} {b : Nat}
+    (hnot : p.innerOk b = false) :
+    p.topOf Guards.real P E b = p.topOfW Guards.real P E (p.topMain Guards.real E) b := by
+  have hnr : Guards.real.nestedRuns = true := rfl
+  unfold Prog.topOf
+  simp only [hnr, ↓reduceIte]
+  apply Prog.topOfW_congr
+  · intro site hsite
+    have hat : Guards.real.atCalls = true := rfl
+    have hac : Guards.real.allCalls = true := rfl
+    simp only [Prog.runSites, hat, hac, ↓reduceIte] at hsite
+    simp only [Prog.siteOutW, Prog.topOfW_main (Prog.callSites_main hwf hnot hsite)]
+  · intro site hsite
+    exact Prog.topOfW_main (Prog.deferSites_main hwf hnot hsite)
+
+/-- The top of the block of a call or `defer` of a closure, as `Prog.topOf` takes
+it, is what the walk from the calls in the function finds: a block whose body
+calls or defers a closure is in a closure that is not nested. -/
+theorem Prog.topOf_callBlock {p : Prog} (hwf : p.wf = true) {P : Place} {E : List (List Out)}
+    {b i x e : Nat} {cb : Block} (hcb : p.blocks[b]? = some cb) (hx : cb.instrs[i]? = some x)
+    (hop : p.ops[x]? = some (.callFn e) ∨ p.ops[x]? = some (.deferFn e)) :
+    p.topOf Guards.real P E b = p.topOfW Guards.real P E (p.topMain Guards.real E) b :=
+  Prog.topOf_notInner hwf (Prog.innerOk_false hcb (mem_closeIter_of_mem _ (List.mem_singleton_self b)) hx hop)
 
 /-- A walk that gets to the entry of a nested closure goes on from each place in
 a body that calls it, and from the entry of that body, from where it runs. -/
@@ -172,13 +186,13 @@ theorem Prog.topOf_callIn {p : Prog} (hwf : p.wf = true) {P : Place} {E : List (
     simp [hop, hpt]
   obtain ⟨cb, hcb, hx⟩ := Prog.pointOf_instr hpt
   refine Prog.mem_topOf_site hbe hcl hpr hsite ?_
-  simp only [Prog.outAt, hcb, Prog.topOf_callBlock hwf hcb hx hop] at ho
+  simp only [Prog.outAt, hcb, Prog.topOf_callBlock hwf hcb hx (Or.inl hop)] at ho
   simpa [Prog.siteOutW, hcb] using ho
 
 /-! ## Where a nested closure returns to -/
 
-/-- A nested closure that runs returns to a point of the body that called it,
-and what each cell holds is among what the walk finds there. -/
+/-- A nested closure that runs returns to a point of the body that called or
+deferred it, and what each cell holds is among what the walk finds there. -/
 structure BackInv (p : Prog) (s : St) : Prop where
   back : ∀ g, s.back = some g → s.ret ≠ none ∧ p.cloOf g.blk = true ∧ MemAt p s g.blk g.idx
 
