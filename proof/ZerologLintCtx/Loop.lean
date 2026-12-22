@@ -9,7 +9,7 @@ A variable declared in a loop is a new one on each run of the loop, so a closure
 deferred on an earlier run reads its own variable, not the latest. The tracer
 reads such a variable as it reads one in a closure that escapes: what reaches
 where the closure is made, and the stores after that before the variable is
-made again (`Prog.deferredOut`, `walkToRuns`, `store.go:1891`). `EscInv` keeps
+made again (`Prog.deferredOut`, `walkToRuns`, `store.go:1926`). `EscInv` keeps
 that walk for the instances that each closure made captured.
 
 For a variable that is not declared in a loop, the tracer walks back from the
@@ -134,6 +134,26 @@ theorem LoopInv.closure {p : Prog} {s : St} (h : LoopInv p s) (x : Nat) (hret : 
   · obtain ⟨c, hc, hcd, hce⟩ := h.defers d hdm
     exact ⟨c, List.mem_cons_of_mem _ hc, hcd, hce⟩
 
+/-- A call of a closure from the function: the closures that escape that its body
+makes count as made, and capture the latest instances. -/
+theorem LoopInv.call {p : Prog} {s t : St} (h : LoopInv p s) (hret : s.ret = none) (hi : t.inst = s.inst)
+    (hf : t.fpt = (s.blk, s.idx + 1)) {new : List (Nat × List (Nat × Nat))} (he : t.esc = new ++ s.esc)
+    (hnew : ∀ c ∈ new, c.2 = s.inst) (hd : t.defers = s.defers) : LoopInv p t := by
+  have h' := h.instr (t := { t with esc := s.esc }) hi rfl hd (fun _ => hf)
+    (fun f hf' => by rw [hret] at hf'; cases hf')
+  refine ⟨h'.made, fun c hc => ?_, fun d hdm => ?_⟩
+  · rw [he] at hc
+    rcases List.mem_append.1 hc with hc | hc
+    · intro r o _ hsn
+      rw [hi, ← hnew c hc]
+      exact hsn
+    · intro r o hl hsn
+      rw [hi]
+      exact h.esc c hc r o hl hsn
+  · rw [hd] at hdm
+    obtain ⟨c, hc, hcd, hce⟩ := h.defers d hdm
+    exact ⟨c, by rw [he]; exact List.mem_append_right _ hc, hcd, hce⟩
+
 /-- A `defer`: it keeps what the latest closure made of its body captured. -/
 theorem LoopInv.defer {p : Prog} {s : St} (h : LoopInv p s) {x e : Nat} (hop : p.ops[x]? = some (.deferFn e))
     {c : Nat × List (Nat × Nat)} (hc : s.esc.find? (fun c => decide (p.ops[c.1]? = some (.mkClosure e))) = some c)
@@ -234,8 +254,7 @@ theorem Prog.mem_deferSites {p : Prog} {x e bd id : Nat} (hop : p.ops[x]? = some
 finds from where a deferred closure is made is among what the tracer takes at
 the entry of its body. -/
 theorem Prog.mem_deferredOut_loop {p : Prog} {P : Place} {E : List (List Out)} {top : Nat → List Out}
-    {xm xd e bm im bd id : Nat}
-    (hmk : p.ops[xm]? = some (.mkClosure e)) (hptm : p.pointOf xm = some (bm, im))
+    {xd e bm im bd id : Nat} (hm : (bm, im) ∈ p.makeSites e)
     (hop : p.ops[xd]? = some (.deferFn e)) (hpt : p.pointOf xd = some (bd, id)) (hbc : p.cloOf bd = false)
     (hl : p.inLoop P.root = true)
     {o : Out} (ho : o ∈ p.escSite Guards.real P E (bm, im)) : o ∈ p.deferredOut Guards.real P E top e := by
@@ -244,7 +263,46 @@ theorem Prog.mem_deferredOut_loop {p : Prog} {P : Place} {E : List (List Out)} {
   unfold Prog.deferredOut
   have hld : Guards.real.loopDefer = true := rfl
   simp only [hld, hl, hne, Bool.and_self, ↓reduceIte]
-  exact mem_foldr_union (Prog.mem_makeSites hmk hptm) ho
+  exact mem_foldr_union hm ho
+
+theorem Prog.innerOk_deferSites {p : Prog} {e : Nat} (h : p.innerOk e = true) {site : Nat × Nat}
+    (hs : site ∈ p.deferSites e) : p.cloOf site.1 = true := by
+  unfold Prog.innerOk at h
+  simp only [Bool.and_eq_true] at h
+  exact (List.all_eq_true.1 h.1.1.2) site hs
+
+/-- A closure made in a body is nested (`Prog.innerOk`). -/
+theorem Prog.makeSites_inner {p : Prog} (hwf : p.wf = true) {e : Nat} {m : Nat × Nat}
+    (hm : m ∈ p.makeSites e) (hc : p.cloOf m.1 = true) : p.innerOk e = true := by
+  unfold Prog.makeSites at hm
+  obtain ⟨y, -, hy⟩ := List.mem_filterMap.1 hm
+  cases hopy : p.ops[y]? with
+  | none => simp [hopy] at hy
+  | some op =>
+    cases op with
+    | mkClosure e' =>
+      simp only [hopy] at hy
+      split at hy
+      · rename_i he'
+        subst e'
+        obtain ⟨blk, hb, hx⟩ := Prog.pointOf_instr hy
+        rcases Prog.wf_mkClosure_inner hwf hb hx hopy with h1 | h1
+        · simp [Prog.cloOf, hb, h1] at hc
+        · exact h1
+      · simp at hy
+    | _ => simp [hopy] at hy
+
+/-- The walk for a closure that is deferred in the function starts where it is
+made, which is in the function: a closure made in a body is never deferred in
+the function. -/
+theorem Prog.escFrom_deferred {p : Prog} (hwf : p.wf = true) {e bm im xd bd id : Nat}
+    (hf : p.escFrom e (bm, im)) (hop : p.ops[xd]? = some (.deferFn e)) (hpt : p.pointOf xd = some (bd, id))
+    (hbc : p.cloOf bd = false) : (bm, im) ∈ p.makeSites e := by
+  rcases hf with ⟨hm, -⟩ | ⟨g, m, -, hm, hmc, -, -⟩
+  · exact hm
+  · have := Prog.innerOk_deferSites (Prog.makeSites_inner hwf hm hmc) (Prog.mem_deferSites hop hpt)
+    rw [hbc] at this
+    cases this
 
 /-- At a return, the body of the latest closure deferred runs, on the instances
 that the closure captured. For a variable declared in a loop, what the walk
@@ -306,7 +364,7 @@ theorem RunInv.pop {p : Prog} {s : St} (hwf : p.wf = true) (h : RunInv p s) (hd 
     | true =>
       have hc1 := (hEA P E hP hE).1
       rw [hcd] at hc1
-      exact (hc1.mono fun o ho => htop o (Prog.mem_deferredOut_loop hmk hptm hop hpt hbd hloop ho)) l hD
+      exact (hc1.mono fun o ho => htop o (Prog.mem_deferredOut_loop (Prog.escFrom_deferred hwf hptm hop hpt hbd) hop hpt hbd hloop ho)) l hD
     | false =>
       have hD' : P.Denotes s.iv s.inst l :=
         ⟨hD.1, hl.esc c hc P.root l.obj hloop (by rw [hcd]; exact hD.2.1), hD.2.2⟩

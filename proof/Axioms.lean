@@ -82,6 +82,7 @@ import ZerologLintCtx
 #print axioms ZerologLintCtx.entryUnknown_needed
 #print axioms ZerologLintCtx.escFineWorld_fine
 #print axioms ZerologLintCtx.EscInv.block
+#print axioms ZerologLintCtx.EscInv.call
 #print axioms ZerologLintCtx.EscInv.init
 #print axioms ZerologLintCtx.EscInv.instr
 #print axioms ZerologLintCtx.EscInv.made
@@ -132,6 +133,7 @@ import ZerologLintCtx
 #print axioms ZerologLintCtx.instOf_paramInst
 #print axioms ZerologLintCtx.keepForever_wrong
 #print axioms ZerologLintCtx.lastWrite_obj
+#print axioms ZerologLintCtx.lateRuns_needed
 #print axioms ZerologLintCtx.litArg_needed
 #print axioms ZerologLintCtx.litCall_prov
 #print axioms ZerologLintCtx.load_fits
@@ -142,6 +144,7 @@ import ZerologLintCtx
 #print axioms ZerologLintCtx.lookup_spec
 #print axioms ZerologLintCtx.loopDefer_needed
 #print axioms ZerologLintCtx.LoopInv.block
+#print axioms ZerologLintCtx.LoopInv.call
 #print axioms ZerologLintCtx.LoopInv.closure
 #print axioms ZerologLintCtx.LoopInv.defer
 #print axioms ZerologLintCtx.LoopInv.escRun
@@ -158,6 +161,8 @@ import ZerologLintCtx
 #print axioms ZerologLintCtx.mem_catalog
 #print axioms ZerologLintCtx.mem_closeIter_of_mem
 #print axioms ZerologLintCtx.mem_foldr_union
+#print axioms ZerologLintCtx.mem_foldr_union_acc
+#print axioms ZerologLintCtx.mem_foldr_union'
 #print axioms ZerologLintCtx.MemAt.cells
 #print axioms ZerologLintCtx.MemAt.congr
 #print axioms ZerologLintCtx.MemInv.congr
@@ -167,6 +172,7 @@ import ZerologLintCtx
 #print axioms ZerologLintCtx.nestDeferWorld_fine
 #print axioms ZerologLintCtx.nestedRuns_deferred_needed
 #print axioms ZerologLintCtx.nestedRuns_needed
+#print axioms ZerologLintCtx.nestEscFineWorld_fine
 #print axioms ZerologLintCtx.nil_is_discard
 #print axioms ZerologLintCtx.nilDirect_needed
 #print axioms ZerologLintCtx.nilNeutral_needed
@@ -242,6 +248,7 @@ import ZerologLintCtx
 #print axioms ZerologLintCtx.Prog.effG_real_skip_load
 #print axioms ZerologLintCtx.Prog.effG_skip
 #print axioms ZerologLintCtx.Prog.effG_sub
+#print axioms ZerologLintCtx.Prog.escFrom_deferred
 #print axioms ZerologLintCtx.Prog.escRuns_place
 #print axioms ZerologLintCtx.Prog.evalAddr_denotes
 #print axioms ZerologLintCtx.Prog.evReach_step
@@ -292,8 +299,11 @@ import ZerologLintCtx
 #print axioms ZerologLintCtx.Prog.leftOf_store
 #print axioms ZerologLintCtx.Prog.loadPlaces_root
 #print axioms ZerologLintCtx.Prog.lookup_phiEntries
+#print axioms ZerologLintCtx.Prog.lt_of_bodyEntry
+#print axioms ZerologLintCtx.Prog.lt_of_mem_makeSites
 #print axioms ZerologLintCtx.Prog.lt_of_ops
 #print axioms ZerologLintCtx.Prog.lt_of_phi
+#print axioms ZerologLintCtx.Prog.makeSites_inner
 #print axioms ZerologLintCtx.Prog.mayNil_self
 #print axioms ZerologLintCtx.Prog.mayNil_step
 #print axioms ZerologLintCtx.Prog.mem_deferredOut
@@ -303,6 +313,7 @@ import ZerologLintCtx
 #print axioms ZerologLintCtx.Prog.mem_escOut
 #print axioms ZerologLintCtx.Prog.mem_following
 #print axioms ZerologLintCtx.Prog.mem_fwdIn
+#print axioms ZerologLintCtx.Prog.mem_lateTop
 #print axioms ZerologLintCtx.Prog.mem_leftFwd
 #print axioms ZerologLintCtx.Prog.mem_loadPlaces
 #print axioms ZerologLintCtx.Prog.mem_makeSites
@@ -403,6 +414,7 @@ import ZerologLintCtx
 #print axioms ZerologLintCtx.Prog.wf_loop
 #print axioms ZerologLintCtx.Prog.wf_mem
 #print axioms ZerologLintCtx.Prog.wf_mk
+#print axioms ZerologLintCtx.Prog.wf_mkClosure_inner
 #print axioms ZerologLintCtx.Prog.wf_succ
 #print axioms ZerologLintCtx.Prog.wf_succ_clo
 #print axioms ZerologLintCtx.Prog.wfPlace_block

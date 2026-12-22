@@ -11,7 +11,7 @@ deferred it reads, which do not change while that body runs.
 
 The tracer reads a variable in its body by the walk back from the returns of the
 body after the `defer`, along the paths that pass it (`walkDeferred`,
-`storeReturnsAfter`, `store.go:1942`, `:1967`), as for a closure deferred in the
+`storeReturnsAfter`, `store.go:1980`, `:1967`), as for a closure deferred in the
 function. A walk that gets to the entry of the body goes on from where the body
 runs (`Guards.nestedRuns`), so the top of the block of the `defer` is
 `Prog.topOne`, what the walk from the calls and `defer`s in the function finds.
@@ -87,12 +87,6 @@ theorem BDeferInv.main {p : Prog} {s t : St} (h : BDeferInv p s) (hret : s.ret =
   BDeferInv.empty (hd.trans (h.fn hret))
 
 /-! ## The walk at the top of the block of a `defer` -/
-
-theorem Prog.innerOk_deferSites {p : Prog} {e : Nat} (h : p.innerOk e = true) {site : Nat × Nat}
-    (hs : site ∈ p.deferSites e) : p.cloOf site.1 = true := by
-  unfold Prog.innerOk at h
-  simp only [Bool.and_eq_true] at h
-  exact (List.all_eq_true.1 h.1.1.1.2) site hs
 
 /-- A closure deferred in a body is read at the returns after the `defer`, never as
 one that escapes: each of its `defer`s is in a body. -/

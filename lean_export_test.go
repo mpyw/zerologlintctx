@@ -133,6 +133,7 @@ type exporter struct {
 	closures   map[*ssa.Function]*ssa.MakeClosure
 	escapes    map[*ssa.Function]bool
 	nested     map[*ssa.Function]bool // made in the body of a closure
+	called     map[*ssa.Function]bool // only called where it is made
 	funcs      []*ssa.Function
 	firstBlock map[*ssa.Function]int
 	offChain   map[ssa.Value]bool
@@ -749,6 +750,7 @@ func (e *exporter) scanLiterals() error {
 	e.closures = map[*ssa.Function]*ssa.MakeClosure{}
 	e.escapes = map[*ssa.Function]bool{}
 	e.nested = map[*ssa.Function]bool{}
+	e.called = map[*ssa.Function]bool{}
 	e.funcs = []*ssa.Function{e.fn}
 	e.firstBlock = map[*ssa.Function]int{e.fn: 0}
 	next := len(e.fn.Blocks)
@@ -827,9 +829,11 @@ func (e *exporter) scanLiterals() error {
 // reaches where it is made, and the stores after that up to where the variable
 // is made again (walkToRuns, declaredInLoop, addStoresAfter), as the model
 // does (Prog.escOut, Prog.deferredOut). A closure nested in another, made in
-// its body, must be only called there, or only deferred there (Prog.innerOk):
-// one that is passed on, or both called and deferred, escapes, which the model
-// has in the function only.
+// its body, must be only called there, only deferred there, or only passed on
+// there, in the body of a closure that is only called (Prog.innerOk). One that
+// is both called and deferred, or passed on and run there too, is refused, and
+// so is one passed on in a body that is deferred or escapes, which the model
+// does not run (Prog.madeInCalled).
 func (e *exporter) checkRuns(mc *ssa.MakeClosure) error {
 	calls, defers := 0, 0
 	escapes := false
@@ -866,12 +870,18 @@ func (e *exporter) checkRuns(mc *ssa.MakeClosure) error {
 	if calls == 0 && defers == 0 && !escapes {
 		return fmt.Errorf("%w: closure %s is never run", errExportUnsupported, mc.Fn.Name())
 	}
-	if e.nested[mc.Fn.(*ssa.Function)] && (escapes || calls > 0 && defers > 0) {
-		return fmt.Errorf("%w: nested closure %s escapes", errExportUnsupported, mc.Fn.Name())
+	if e.nested[mc.Fn.(*ssa.Function)] {
+		switch {
+		case calls > 0 && defers > 0, escapes && (calls > 0 || defers > 0):
+			return fmt.Errorf("%w: nested closure %s is run in two ways", errExportUnsupported, mc.Fn.Name())
+		case escapes && !e.called[mc.Parent()]:
+			return fmt.Errorf("%w: nested closure %s escapes from a body that is not only called", errExportUnsupported, mc.Fn.Name())
+		}
 	}
 	if escapes {
 		e.escapes[mc.Fn.(*ssa.Function)] = true
 	}
+	e.called[mc.Fn.(*ssa.Function)] = calls > 0 && defers == 0 && !escapes
 	return nil
 }
 

@@ -85,6 +85,7 @@ run, with any loops.
 | A closure that is only deferred runs at each return after the `defer`, and a read in its body that no store of the body reaches sees what the walk back from the return finds, along the paths that pass the `defer`. A run owes that walk what each cell holds from the `defer` on | `DeferInv`, kept by `DeferInv.instr`, `DeferInv.block`, `DeferInv.defer`; `RunInv.pop` | `TestProgramAgreesWithLean` ("through deferred closures") |
 | A deferred closure reads the instances of the variables it captured. For a variable declared in a loop, a read in its body sees what the walk for a closure that escapes finds from where it is made. For any other variable, the captured instance is the latest, since a run makes such a variable once at most | `LoopInv`, kept by `LoopInv.instr`, `LoopInv.root`, `LoopInv.block`, `LoopInv.closure`, `LoopInv.defer`; `RunInv.pop` | `TestProgramAgreesWithLean` ("through closures that escape") |
 | A closure that escapes may run at any point after it is made, and reads the instances of the variables it captured. A read in its body that no store of the body reaches sees what the walk back from where it is made finds, or what a store after that point left before the variable was made again. A run owes that walk what each cell of those instances holds from the `mkClosure` on | `EscInv`, kept by `EscInv.instr` (`EAt.skip`, `EAt.store`, `EAt.root`), `EscInv.block`, `EscInv.made`; `RunInv.escRun` | `TestProgramAgreesWithLean` ("through closures that escape") |
+| A nested closure that escapes may run after the body that made it returns. A read in its body sees what the walk for a closure that escapes finds from each call of that body: what reaches the call, or what a store after it left. A run owes that walk what each cell holds from the call on | `EscInv` (`Prog.escFrom`), kept by `EscInv.call` and the rows above; `Prog.mem_lateTop`, `RunInv.escRun` | `TestProgramAgreesWithLean` ("through nested closures that escape") |
 | Every run keeps `Prov`, `MemInv`, where each cell came from, where the run is in a closure, what it owes each `defer`, and what it owes each closure it made | `RunInv.step`, `Reach.inv`, `Reach.prov` | |
 | **A silent terminator has context on every path**: when the trace of its receiver is `yes`, each value that any run gives it is nil or has a context, with events and Loggers held in fields, elements and behind pointers | `silent_sound` | `TestProgramAgreesWithLean` |
 
@@ -188,7 +189,7 @@ loop (`Prog.inLoop`, `declaredInLoop`) is a new one on each run of the loop,
 so a closure deferred on an earlier run reads its own variable, while the
 walk back from a return meets the stores of the last run first. The tracer
 reads such a variable as it reads one in a closure that escapes
-(`walkToRuns`, `store.go:1891`): what reaches where the closure is made, and
+(`walkToRuns`, `store.go:1926`): what reaches where the closure is made, and
 the stores after that before the variable is made again (`Prog.deferredOut`,
 `Prog.escSite`). `EscInv` keeps that walk for the captured instances.
 
@@ -274,7 +275,9 @@ the call.
 ### What a nested closure sees (`Nested.lean`)
 
 A closure that is made and called in the body of another, and only called
-there, is nested (`Prog.innerOk`). The variables it captures are ones that the
+there, is nested (`Prog.innerOk`). So is one only deferred there
+(`NestedDefer.lean`), or only passed on there (see "What a nested closure that
+escapes sees"). The variables it captures are ones that the
 outer closure captures in turn, so the model reads them by the same ids. A call
 of it from the body keeps the place after the call in `St.back` and leaves
 `St.ret`, so the run returns to the body and then to the function. Its body
@@ -297,11 +300,11 @@ function, and the top of the block of the call is the same either way
 (`Prog.topOf_callBlock`). `BackInv` keeps `MemAt` at the place after the call
 until the nested body returns there (`RunInv.retIn`), since no body stores.
 
-`wfClo` asks, of a nested closure, that it is made in a body, and only called
-or only deferred in that same body, and that its own body makes, calls and
-defers no closure. So a closure is one level deep at most, and two frames are
-enough. A nested closure that is both called and deferred, or passed on, is one
-that escapes to the tracer (`walkToRuns`), and the exporter refuses it.
+`wfClo` asks, of a nested closure, that it is made in a body, and only called,
+only deferred, or only passed on in that same body, and that its own body
+makes, calls and defers no closure. So a closure is one level deep at most, and
+two frames are enough. A nested closure that is both called and deferred, or
+passed on and run there too, is refused by the exporter.
 
 `wfClo` used to accept a nested closure that is made in one body and called in
 another. go/ssa never builds that, since a closure that is not passed on is
@@ -350,6 +353,53 @@ function. A run never enters it: no block leads to it, and the model has no
 panics. A block of a body that no block leads to is the entry of a closure
 (`Prog.wfClo`).
 
+
+### What a nested closure that escapes sees (`Escape.lean`)
+
+A nested closure may be only passed on in the body that makes it: started with
+`go`, passed to a call, or stored (`Prog.escapes`). It may run after that body
+returns, at any later point of the function. The model has it in the body of a
+closure that is only called (`Prog.madeInCalled`). A call of that body from the
+function counts each such closure that the body makes as made there
+(`Prog.escMadeIn`), with the instances made last, which are what the body
+reads. `Prog.escRuns` then runs its body at any point of the function, as for a
+closure made in the function. While the outer body runs, memory is what it was
+at the call, as a body stores nothing, so a run there reads what a run right
+after the call reads. On a path of the body that does not make it, the run of it
+is one that the program does not have, which only makes `silent_sound` say
+more.
+
+A read in the nested body walks back to where it is made, then to the entry of
+the outer body, and from there it goes on as for a closure that escapes in the
+function: from each call of the outer body, what reaches the call and what the
+stores after it left (`Prog.lateTop`, `Prog.escSiteAt`). That is what the
+analyzer does since #473: the walk from the `MakeClosure` is late
+(`storeWalk.late`), so the place it records at the entry of the outer body is
+late too (`storeCaptured`), and `walkToRuns` adds the stores after each call
+(`Guards.lateRuns`). Before the fix, it took the stores before each call only,
+and missed a store after it, which `lateRuns_needed` shows. A body stores
+nothing, so the walk from where the nested closure is made finds at the entry
+of the body what it finds at the top of its own block, and `Prog.lateTop` takes
+each body that has that block (`Prog.blocksAfter`).
+
+`EscInv` is why that is sound. Its entry for such a closure starts at the call
+(`Prog.escFrom`): there, what the walk of the function finds is `MemInv`
+(`EscInv.call`), and from there on each step keeps it as for a closure made in
+the function. `RunInv.escRun` turns it into `MemInv` at the entry of the nested
+body (`Prog.mem_lateTop`). `nestEscFineWorld_fine` shows that `wf` accepts such
+a program, and that `silent_sound` covers it.
+
+`wf` changes in two places. `innerOk` accepts a nested closure that is only
+passed on, when each body that has where it is made is only called
+(`Prog.madeInCalled`). No proof reads that: the model has no run of one made in
+a body that is deferred or escapes, and `madeInCalled` refuses such a program,
+which the exporter refuses too. `wfEsc` asks of each call of a body that makes a
+nested closure (`Prog.lateSites`) what it asked of each place a closure is
+made: the blocks after it are closed under the blocks
+they lead to. That holds of every program whose blocks lead only to blocks it
+has, since `closeIter` finds those sets in as many rounds as there are blocks.
+It excludes nothing, and saves a proof that `closeIter` converges. zlcmodel
+checks all of `wf` on every program.
 ### Each guard of the tracer is needed (`Guards.lean`, `Cycle.lean`)
 
 `Guards` (`Tracer.lean`) names the choices that the tracer makes on a program.
@@ -377,26 +427,27 @@ catch it.
 | A source counts only when the state accepts it (`tracing.go:46`) | `Unsound`, the same program | `accepts_needed` | "a source counts in any state" |
 | A call of a func literal is what that call passes (`traceLiteralSource`) | `FalseAlarm` for `id(ctxEvent)` when `id(plain)` is called too | `litArg_needed` | "a func literal call is its returned parameter only" |
 | A func literal parameter has context when every call passes it (`tracing.go:445`) | `Unsound` for a terminator on the parameter, when `id(plain)` and `id(ctxEvent)` are called | `argsAll_needed` | "a func literal parameter has context when one call passes it" |
-| A store that writes the place on every run ends the walk (`store.go:2337`) | `FalseAlarm` for `h.a = plain; h.a = ctx; h.a.Msg()` | `mustStop_needed` | "a store that writes the place on every run does not end the walk" |
-| A store that may write the place does not end it (`store.go:2334`) | `Unsound` for `arr[0] = plain; arr[n] = ctx; arr[0].Msg()`, with `n` 1 | `mayContinues_needed` | "a store that may write the place ends the walk" |
+| A store that writes the place on every run ends the walk (`store.go:2400`) | `FalseAlarm` for `h.a = plain; h.a = ctx; h.a.Msg()` | `mustStop_needed` | "a store that writes the place on every run does not end the walk" |
+| A store that may write the place does not end it (`store.go:2397`) | `Unsound` for `arr[0] = plain; arr[n] = ctx; arr[0].Msg()`, with `n` 1 | `mayContinues_needed` | "a store that may write the place ends the walk" |
 | A store to another field or element is not one of the values (`place.go:200`) | `FalseAlarm` for `h.a = ctx; h.b = plain; h.a.Msg()` | `disjoint_needed` | "a store to another field or element is one of the values the read sees" |
-| The walk ends where the variable is made (`store.go:2322`) | `FalseAlarm` for a struct made in a loop, read before the store that follows it | `allocStops_needed` | "the declaration of a variable does not end the walk" |
-| What a variable holds before a store is a nil event, `neutral` (`store.go:2322`) | `FalseAlarm` for `var h holder; if c { h.a = ctxEvent }; h.a.Msg()` | `zeroNeutral_needed` | "the zero value of a variable is not a nil event" |
-| A path to the entry of the function reads what the caller left, which is a `no` (`store.go:2276`) | `Unsound` for `if c { q.a = ctxEvent }; q.a.Msg()` with `q` a parameter | `entryUnknown_needed` | "a path to the entry of the function carries nothing" |
+| The walk ends where the variable is made (`store.go:2385`) | `FalseAlarm` for a struct made in a loop, read before the store that follows it | `allocStops_needed` | "the declaration of a variable does not end the walk" |
+| What a variable holds before a store is a nil event, `neutral` (`store.go:2385`) | `FalseAlarm` for `var h holder; if c { h.a = ctxEvent }; h.a.Msg()` | `zeroNeutral_needed` | "the zero value of a variable is not a nil event" |
+| A path to the entry of the function reads what the caller left, which is a `no` (`store.go:2338`) | `Unsound` for `if c { q.a = ctxEvent }; q.a.Msg()` with `q` a parameter | `entryUnknown_needed` | "a path to the entry of the function carries nothing" |
 | Every value that a read sees must have context (`tracing.go:379`) | `Unsound` for a field that holds a ctx event on one branch and a plain one on the other | `storesAll_needed` | "the stores that reach a read merge with some" |
 | A nil event that is stored is `neutral` (`tracing.go:397`) | `FalseAlarm` for `if c { h.a = nil } else { h.a = ctxEvent }` | `nilStore_needed` | "a nil event that is stored is a no" |
-| An element at a parameter is the same element wherever it is met (`store.go:2577`) | `FalseAlarm` for `arr[1] = plain; arr[n] = ctx; arr[n].Msg()` | `onceSame_needed` | "an index that is a parameter is not one value" |
-| An element at a counter of a loop is not one value (`store.go:2577`) | `Unsound` for `arr[0] = plain; arr[i] = ctx; arr[j].Msg()`, with `i` 1 and `j` 0 | `manyNotOnce_needed` | "an index that a loop computes again is one value" |
-| A variable that a closure captures holds what reaches its calls (`resolve.go:247`) | `FalseAlarm` for `e = ctxEvent; g := func() { e.Msg("x") }; g()` | `capturedKnown_needed` | "a variable that a closure captures is unknown to it" |
-| A closure that is only called reads what reaches each call, not where it is made (`store.go:1897`) | `Unsound` for `e = ctxEvent; g := func() { e.Msg("x") }; e = plain; g()` | `atCalls_needed` | "a closure that is only called reads what reaches where it is made" |
-| A closure that is called twice reads what reaches both calls (`store.go:1898`) | `Unsound` for `e = plain; g(); e = ctxEvent; g()` | `allCalls_needed` | "a closure that is called twice reads what reaches the last call only" |
-| A closure that is only deferred reads what reaches the returns after the `defer` (`store.go:1893`) | `FalseAlarm` for `e = plain; defer g(); e = ctxEvent` | `deferAtReturns_needed` | "a closure that is only deferred reads what reaches the defer" |
-| The walk back from a return keeps to the paths that pass the `defer` (`store.go:1955`) | `FalseAlarm` for `e = plain; if c { defer g(); e = ctxEvent }` | `deferThrough_needed` | "the walk back from a return after a defer takes every path" |
-| A closure that escapes reads every store after it is made (`store.go:1843`, `addStoresAfter`) | `Unsound` for `e = ctxEvent; g := func() { e.Msg("x") }; go g(); e = plain` | `storesAfter_needed` | "a closure that escapes reads what reaches where it is made only" |
-| The stores after a closure that escapes stop where its variable is made again (`store.go:2748`, `addStoresAfter`) | `FalseAlarm` for `for c { var e; e = plain; e = ctxEvent; go func() { e.Msg("x") }() }` | `loopStops_needed` | "the stores after a closure that escapes go on past where its variable is made again" |
-| A deferred closure reads a variable declared in a loop as a closure that escapes does (`store.go:1891`, `walkToRuns`) | `Unsound` for `for { var e; e = plain; defer func() { e.Msg("x") }(); if c { e = ctxEvent; return } }`: the closure deferred on the first run reads its own `e` | `loopDefer_needed` | "a deferred closure reads a variable declared in a loop at the returns" |
-| A walk for a nested closure goes on from where the body that calls it runs (`store.go:2263`, `resolve.go:227`) | `FalseAlarm` for `e = ctxEvent; g := func() { h := func() { e.Msg("x") }; h() }; g()` | `nestedRuns_needed` | "a variable that a nested closure captures is unknown to it" |
+| An element at a parameter is the same element wherever it is met (`store.go:2640`) | `FalseAlarm` for `arr[1] = plain; arr[n] = ctx; arr[n].Msg()` | `onceSame_needed` | "an index that is a parameter is not one value" |
+| An element at a counter of a loop is not one value (`store.go:2640`) | `Unsound` for `arr[0] = plain; arr[i] = ctx; arr[j].Msg()`, with `i` 1 and `j` 0 | `manyNotOnce_needed` | "an index that a loop computes again is one value" |
+| A variable that a closure captures holds what reaches its calls (`resolve.go:248`) | `FalseAlarm` for `e = ctxEvent; g := func() { e.Msg("x") }; g()` | `capturedKnown_needed` | "a variable that a closure captures is unknown to it" |
+| A closure that is only called reads what reaches each call, not where it is made (`store.go:1932`) | `Unsound` for `e = ctxEvent; g := func() { e.Msg("x") }; e = plain; g()` | `atCalls_needed` | "a closure that is only called reads what reaches where it is made" |
+| A closure that is called twice reads what reaches both calls (`store.go:1933`) | `Unsound` for `e = plain; g(); e = ctxEvent; g()` | `allCalls_needed` | "a closure that is called twice reads what reaches the last call only" |
+| A closure that is only deferred reads what reaches the returns after the `defer` (`store.go:1928`) | `FalseAlarm` for `e = plain; defer g(); e = ctxEvent` | `deferAtReturns_needed` | "a closure that is only deferred reads what reaches the defer" |
+| The walk back from a return keeps to the paths that pass the `defer` (`store.go:1993`) | `FalseAlarm` for `e = plain; if c { defer g(); e = ctxEvent }` | `deferThrough_needed` | "the walk back from a return after a defer takes every path" |
+| A closure that escapes reads every store after it is made (`store.go:1856`, `addStoresAfter`) | `Unsound` for `e = ctxEvent; g := func() { e.Msg("x") }; go g(); e = plain` | `storesAfter_needed` | "a closure that escapes reads what reaches where it is made only" |
+| The stores after a closure that escapes stop where its variable is made again (`store.go:2811`, `addStoresAfter`) | `FalseAlarm` for `for c { var e; e = plain; e = ctxEvent; go func() { e.Msg("x") }() }` | `loopStops_needed` | "the stores after a closure that escapes go on past where its variable is made again" |
+| A deferred closure reads a variable declared in a loop as a closure that escapes does (`store.go:1926`, `walkToRuns`) | `Unsound` for `for { var e; e = plain; defer func() { e.Msg("x") }(); if c { e = ctxEvent; return } }`: the closure deferred on the first run reads its own `e` | `loopDefer_needed` | "a deferred closure reads a variable declared in a loop at the returns" |
+| A walk for a nested closure goes on from where the body that calls it runs (`store.go:2325`, `resolve.go:227`) | `FalseAlarm` for `e = ctxEvent; g := func() { h := func() { e.Msg("x") }; h() }; g()` | `nestedRuns_needed` | "a variable that a nested closure captures is unknown to it" |
 | The same, for a nested closure that is deferred: the walk back from the returns of the body goes on from where the body runs | `FalseAlarm` for `e = ctxEvent; g := func() { h := func() { e.Msg("x") }; defer h() }; g(); e = plain` | `nestedRuns_deferred_needed` | (the control above) |
+| A walk for a nested closure that escapes goes on from each call of the body that made it with the stores after the call too (`store.go:1936`, `walkToRuns` with `late`) | `Unsound` for `e = ctxEvent; g := func() { go func() { e.Msg("x") }() }; g(); e = plain` | `lateRuns_needed` | "a closure passed on in a body leaves out the stores after a call of the body", "the entry of a body that a closure passed on there walks to is read as for a call" |
 
 The cycle section's hypothesis, that no `some` is on a cycle, is not a guard
 of the tracer. `alt_cycle_entry_matters` shows what it costs when it fails.
@@ -416,10 +467,13 @@ of the tracer. `alt_cycle_entry_matters` shows what it costs when it fails.
   nothing else. The exporter refuses the rest.
 * The model has no nested closure more than one level deep. The exporter
   refuses one.
-* The model has no nested closure that escapes: one that is started with
-  `go`, passed to a call, stored, or both called and deferred in its body. The
-  exporter refuses one. The analyzer misses a store after a call of the outer
-  closure, which such a closure may run after (#473).
+* The model has a nested closure that escapes only in the body of a closure
+  that is only called (`Prog.madeInCalled`). The exporter refuses one in a body
+  that is deferred or escapes. The analyzer reads one there as it reads the
+  outer closure: the walk from its `defer` or from where it is made, which the
+  fixtures `goodNestedGoInDeferredOuter` and `goodNestedGoInEscapingOuter` hold.
+  The exporter also refuses a nested closure that is both called and deferred,
+  or passed on and run there too.
 * The model has no nested closure that captures a variable of the body it is
   in. That is a variable made in a body, which the model does not have. The
   exporter refuses one.

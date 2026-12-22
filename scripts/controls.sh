@@ -414,6 +414,16 @@ control "a variable that a nested closure captures is unknown to it" internal/ss
 control "the walk to the returns after a defer in a closure finds none" internal/ssaflow/store.go \
     's/(\tfn := d\.Parent\(\)\n)/$1\tif fn.Parent() != nil {\n\t\treturn nil\n\t}\n/' \
     go test -tags leanmodel -count=1 -timeout 20m -run 'TestProgramAgreesWithLean/^through_nested_deferred_closures$' .
+# A nested closure that escapes: store.go against Prog.lateTop
+# (Guards.lateRuns). It may run after the body that made it returns, so the
+# walk goes on from each call of that body with the stores after the call too
+# (#473).
+control "a closure passed on in a body leaves out the stores after a call of the body" internal/ssaflow/store.go \
+    's/(\t\t\tif w\.late) \{\n(\t\t\t\tw\.addStoresAfter\(call\))/$1 \&\& false {\n$2/' \
+    go test -tags leanmodel -count=1 -timeout 20m -run 'TestProgramAgreesWithLean/^through_nested_closures_that_escape$' .
+control "the entry of a body that a closure passed on there walks to is read as for a call" internal/ssaflow/store.go \
+    's/(slices\.Clone\(w\.at\.path\)\}), w\.late\)/$1, false)/' \
+    go test -tags leanmodel -count=1 -timeout 20m -run 'TestProgramAgreesWithLean/^through_nested_closures_that_escape$' .
 
 # The walk for a Ctx call in place: event.go against InPlace.lean, both ways.
 # The test stops at its first failing case, and shrinks it for a second at

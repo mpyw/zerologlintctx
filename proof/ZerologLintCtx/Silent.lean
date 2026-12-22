@@ -63,10 +63,10 @@ theorem RunInv.step {p : Prog} {s t : St} (hwf : p.wf = true) (h : RunInv p s) (
               (fun hh => by rw [hop] at hh; cases hh)) rfl rfl rfl
             refine ⟨h.call hwf hb hi hop hpt hr, hd.instr hb hi (fun e' hh => by rw [hop] at hh; cases hh) rfl
               (fun _ => by simp [St.fpt]) (fun f hf => by rw [hr] at hf; cases hf) htr,
-              he.instr rfl (Nat.le_refl _) ⟨[], by simp⟩ (fun _ => by simp [St.fpt])
-              (fun f hf => by rw [hr] at hf; cases hf)
-              (fun _ _ _ _ _ hA => hA.skip hb hi (fun k hh => by rw [hop] at hh; cases hh) rfl rfl rfl),
-              hl.instr rfl rfl rfl (fun _ => by simp [St.fpt]) (fun f hf => by rw [hr] at hf; cases hf),
+              EscInv.call hwf h he hb hi hop hpt hr,
+              hl.call hr rfl (by simp [St.fpt]) rfl (fun c hc => by
+                obtain ⟨y, -, rfl⟩ := List.mem_map.1 hc
+                rfl) rfl,
               hk.step_of (Or.inl (hk.none_of hr)), hq.main hr rfl⟩
           · rename_i f hr hbk
             simp only [List.mem_singleton] at ht

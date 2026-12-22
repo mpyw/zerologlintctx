@@ -54,20 +54,20 @@ structure Guards where
   /-- `sel.same`, `place.go:48`: how much of the element `b` a store at the
   element `a` writes. -/
   ixCover : Ix → Ix → Cover
-  /-- `stepAt`, `store.go:2324-2337`: what the walk does at a store, given how much
+  /-- `stepAt`, `store.go:2387-2400`: what the walk does at a store, given how much
   of the place that the read is of the store writes. A `must` store is the one
   value that the read sees, so the walk ends there. A `may` store is one of
   them, and the walk goes on. A `none` store is not of the place. -/
   coverOf : Cover → Cover
-  /-- `stepAt`, `store.go:2322`: a path ends at the declaration of the
+  /-- `stepAt`, `store.go:2385`: a path ends at the declaration of the
   variable. A store before it, which a loop may run again, was to another
   variable. When false, it goes on past it. -/
   allocStops : Bool
-  /-- `stepAt`, `store.go:2322`: what the declaration carries is the zero
+  /-- `stepAt`, `store.go:2385`: what the declaration carries is the zero
   value, a nil event, which has nothing to trace: `neutral`. When false, a
   `no`. -/
   zeroNeutral : Bool
-  /-- `reachEntry`, `store.go:2275`: a path that gets to the entry of the
+  /-- `reachEntry`, `store.go:2337`: a path that gets to the entry of the
   function carries the value the caller passed, which is not known: `no`.
   When false, nothing. -/
   entryUnknown : Bool
@@ -75,42 +75,42 @@ structure Guards where
   must have context, so the stores that reach a read merge with `all`. When
   false, with `some`. -/
   storesAll : Bool
-  /-- `yieldFreeVar`, `resolve.go:247`: a variable that a closure captures holds
+  /-- `yieldFreeVar`, `resolve.go:248`: a variable that a closure captures holds
   what the walk finds from where the closure runs. When false, nothing is known
   of it, as for a closure that is made where it cannot be seen. -/
   capturedKnown : Bool
-  /-- `walkToRuns`, `store.go:1897`: a closure that is only called reads what
+  /-- `walkToRuns`, `store.go:1932`: a closure that is only called reads what
   reaches each call, where it runs. When false, what reaches where it is made. -/
   atCalls : Bool
-  /-- `walkToRuns`, `store.go:1898`: every call counts. When false, the last
+  /-- `walkToRuns`, `store.go:1933`: every call counts. When false, the last
   one does. -/
   allCalls : Bool
-  /-- `walkToRuns`, `store.go:1893`: a closure that is only deferred reads what
+  /-- `walkToRuns`, `store.go:1928`: a closure that is only deferred reads what
   reaches the returns after each `defer`, where it runs. When false, what
   reaches the `defer`, as for a call there. -/
   deferAtReturns : Bool
-  /-- `walkDeferred`, `store.go:1956`: the walk back from a return keeps to the
+  /-- `walkDeferred`, `store.go:1994`: the walk back from a return keeps to the
   paths that pass the `defer`. On a path that skips it, nothing is deferred.
   When false, it takes every path back from the return. -/
   deferThrough : Bool
-  /-- `walkEscape` and `addStoresAfter`, `store.go:1828`, `:2736`: a closure that
+  /-- `walkEscape` and `addStoresAfter`, `store.go:1839`, `:2736`: a closure that
   escapes reads what reaches where it is made, and every store after that
   point that may write the place. When false, only what reaches where it is
   made. -/
   storesAfter : Bool
-  /-- `addStoresAfter`, `store.go:2737`: the stores after a closure that escapes
+  /-- `addStoresAfter`, `store.go:2800`: the stores after a closure that escapes
   are those that a run reaches from it before the variable is made again. A
   store after that is to another variable, which a loop declares again, and
   not the one that the closure captured. When false, every store after it. -/
   loopStops : Bool
-  /-- `walkToRuns`, `store.go:1891`: a closure that is deferred reads a variable
+  /-- `walkToRuns`, `store.go:1926`: a closure that is deferred reads a variable
   declared in a loop as a closure that escapes does: what reaches where it is
   made, and the stores after that before the variable is made again. Each run
   of the loop defers a closure of its own, which reads the variable of that
   run. When false, it reads it at the returns after the `defer`, as it reads
   any other variable. -/
   loopDefer : Bool
-  /-- `reachEntry` and `yieldStored`, `store.go:2263`, `resolve.go:227`: a walk
+  /-- `reachEntry` and `yieldStored`, `store.go:2325`, `resolve.go:227`: a walk
   for a nested closure (`Prog.innerOk`) that gets back from a call of it, or
   from a return of the body after a `defer` of it, to the entry of the body,
   where the variable is one that body captures in turn, goes on from where
@@ -118,6 +118,12 @@ structure Guards where
   `defer` as the top of a block of the function, where the caller left what
   the variable holds. -/
   nestedRuns : Bool
+  /-- `walkToRuns` with `late`, `store.go:1936`: a walk for a nested closure that
+  escapes (`Prog.innerOk`), which may run after the body that made it returns,
+  goes on from each call of that body with the stores after the call too, as
+  for a closure that escapes there (#473). When false, it goes on from each
+  call only, as for a read in that body. -/
+  lateRuns : Bool
 
 /-- The tracer. -/
 def Guards.real : Guards where
@@ -143,6 +149,7 @@ def Guards.real : Guards where
   loopStops := true
   loopDefer := true
   nestedRuns := true
+  lateRuns := true
 
 /-! ## Naming the nodes
 
@@ -232,7 +239,7 @@ def Prog.edgeNode (p : Prog) (x : Nat) (st : TraceState) : Nat := p.edgeNodeG Gu
 
 `storesReaching`, `store.go:73`, walks the control flow back from a read, and
 stops each path at the first store that writes the place (`stepAt`,
-`store.go:2318`). What it found is a set, so it is the least solution of one
+`store.go:2381`). What it found is a set, so it is the least solution of one
 equation for each block: the stores that a walk from the end of the block finds
 are those in the block, as far back as a store that stops it, and then those
 that the walks from the ends of the blocks before it find. `Prog.table` is
@@ -359,7 +366,7 @@ def Prog.siteOut (gd : Guards) (p : Prog) (P : Place) (E : List (List Out)) (sit
 
 A closure that is only deferred runs at each return after the `defer`, and a
 read in its body sees what the walk back from the return finds, along the paths
-that pass the `defer` (`walkDeferred`, `store.go:1942`). Back from the `defer`,
+that pass the `defer` (`walkDeferred`, `store.go:1980`). Back from the `defer`,
 the walk is the walk of the function. `D` holds, for each block, what the walk
 from its end finds along such paths: from the end of the block of the `defer`,
 the walk of the function, and from any other block, the walk over it from what
@@ -417,13 +424,13 @@ def Prog.deferOut (gd : Guards) (p : Prog) (P : Place) (E : List (List Out)) (to
 
 A closure that escapes may run at any point after it is made. A read in its
 body sees what reaches where it is made, or what a store after that point
-left (`walkEscape`, `addStoresAfter`, `store.go:1828`, `:2736`). A deferred
+left (`walkEscape`, `addStoresAfter`, `store.go:1839`, `:2736`). A deferred
 closure reads a variable declared in a loop the same way (`walkToRuns`,
-`store.go:1891`). -/
+`store.go:1926`). -/
 
 /-- What the instruction `x` may leave in the place `P`, when it runs after a
 closure that escapes is made: the value of a store that may write it
-(`addStoreAfter`, `store.go:2761`), or the zero value of the variable when it
+(`addStoreAfter`, `store.go:2824`), or the zero value of the variable when it
 is made again. Without `loopStops`, it is what the walk takes after a closure
 that escapes. -/
 def Prog.leftOf (gd : Guards) (p : Prog) (P : Place) (x : Nat) : List Out :=
@@ -452,7 +459,7 @@ def Prog.leftAfter (gd : Guards) (p : Prog) (P : Place) (m : Nat × Nat) : List 
   (List.range p.blocks.length).foldr (fun b acc => Out.union (p.leftIn gd P m b) acc) []
 
 /-- What the store `x` may leave in the place `P` (`addStoreAfter`,
-`store.go:2761`). -/
+`store.go:2824`). -/
 def Prog.leftStore (gd : Guards) (p : Prog) (P : Place) (x : Nat) : List Out :=
   match p.ops[x]? with
   | some (.store a v) =>
@@ -534,17 +541,38 @@ def Prog.deferredOut (gd : Guards) (p : Prog) (P : Place) (E : List (List Out)) 
     (p.deferSites e).foldr (fun site acc =>
       Out.union (if gd.deferAtReturns then p.deferOut gd P E top site else p.siteOutW gd P top site) acc) []
 
+/-- What a walk for a nested closure that escapes finds when it gets to the top
+of the block `b` of the body that made it, from where that body runs: from each
+body `g` that has `b` (`Prog.blocksAfter`), what the walk for a closure that
+escapes finds from each call of `g` (`lateRuns`): what reaches the call, and
+what the stores after it left. The walk from where the nested closure is made
+gets to the entry of its body with what it finds there, as a body stores
+nothing (`Prog.wfClo`) (`walkEscape`, `reachEntry`, and `walkToRuns` with
+`late`, `store.go:1839`, `:2325`, `:1936`). -/
+def Prog.lateTop (gd : Guards) (p : Prog) (P : Place) (E : List (List Out)) (b : Nat) : List Out :=
+  (List.range p.blocks.length).foldr (fun g acc =>
+    if p.bodyEntry g && (p.blocksAfter g).contains b then
+      (p.callSites g).foldr (fun cs acc =>
+        Out.union (if gd.lateRuns then p.escSite gd P E cs else p.siteOut gd P E cs) acc) acc
+    else acc) []
+
+/-- What a read in the body of a closure that escapes sees, from the place `m`
+where it is made: in the function, `Prog.escSite`; in a body, `Prog.lateTop`
+(`nestedRuns`). -/
+def Prog.escSiteAt (gd : Guards) (p : Prog) (P : Place) (E : List (List Out)) (m : Nat × Nat) : List Out :=
+  if gd.nestedRuns && p.cloOf m.1 then p.lateTop gd P E m.1 else p.escSite gd P E m
+
 /-- What a walk finds at the top of the body of the closure `e`, when it escapes,
 from each place it is made. -/
 def Prog.escOut (gd : Guards) (p : Prog) (P : Place) (E : List (List Out)) (e : Nat) : List Out :=
-  if p.escaping e then (p.makeSites e).foldr (fun m acc => Out.union (p.escSite gd P E m) acc) []
+  if p.escaping e then (p.makeSites e).foldr (fun m acc => Out.union (p.escSiteAt gd P E m) acc) []
   else []
 
 /-- What a walk finds at the top of the block `b`, given what the walks from the
 ends of the blocks `E` find, where a walk from a call of a closure goes on from
 `top` of the block of the call. At the entry of a closure, a variable that it
 reads is the one it captures, which holds what the walk from where the closure
-runs finds (`yieldFreeVar`, `resolve.go:247`), from the top of the block that
+runs finds (`yieldFreeVar`, `resolve.go:248`), from the top of the block that
 runs it. -/
 def Prog.topOfW (gd : Guards) (p : Prog) (P : Place) (E : List (List Out)) (top : Nat → List Out)
     (b : Nat) : List Out :=

@@ -964,3 +964,113 @@ func badCapturedStructCopiedInClosure(ctx context.Context, h monHolder, logger z
 		c.m.log.Info().Msg("pointer in a copy of a captured struct") // want `zerolog call chain missing .Ctx\(ctx\)`
 	}()
 }
+
+// ===== A CLOSURE THAT ESCAPES FROM THE BODY OF ANOTHER (#473) =====
+
+// The goroutine may run after g returns, so it may read the event stored after
+// the call.
+func badNestedGoStoreAfterOuterCall(ctx context.Context, logger zerolog.Logger) {
+	e := logger.Info().Ctx(ctx)
+	g := func() {
+		go func() {
+			e.Msg("nested goroutine") // want `zerolog call chain missing .Ctx\(ctx\)`
+		}()
+	}
+	g()
+	e = logger.Info()
+}
+
+// A closure passed to a call may also run later.
+func badNestedPassedStoreAfterOuterCall(ctx context.Context, logger zerolog.Logger) {
+	e := logger.Info().Ctx(ctx)
+	g := func() {
+		doSomething(func() {
+			e.Msg("nested callback") // want `zerolog call chain missing .Ctx\(ctx\)`
+		})
+	}
+	g()
+	e = logger.Info()
+}
+
+// One level deeper: h is only called in g, and its goroutine may still run
+// after g returns.
+func badNestedTwoLevelsGoStoreAfterOuterCall(ctx context.Context, logger zerolog.Logger) {
+	e := logger.Info().Ctx(ctx)
+	g := func() {
+		h := func() {
+			go func() {
+				e.Msg("nested two levels") // want `zerolog call chain missing .Ctx\(ctx\)`
+			}()
+		}
+		h()
+	}
+	g()
+	e = logger.Info()
+}
+
+// A go statement of a method with a pointer receiver reads the logger when it
+// runs, which may be after g returns.
+func badGoMethodInClosureStoreAfterCall(ctx context.Context, logger zerolog.Logger) {
+	l := logger.With().Ctx(ctx).Logger()
+	g := func() {
+		go l.Print("go method in closure") // want `zerolog direct logging bypasses context`
+	}
+	g()
+	l = logger
+}
+
+// Every store reaches the goroutine before g is called.
+func goodNestedGoStoreBeforeOuterCall(ctx context.Context, logger zerolog.Logger) {
+	e := logger.Info()
+	g := func() {
+		go func() {
+			e.Msg("nested goroutine, store before the call") // OK
+		}()
+	}
+	e = logger.Info().Ctx(ctx)
+	g()
+}
+
+// The outer closure escapes itself, after the last store.
+func goodNestedGoInEscapingOuter(ctx context.Context, logger zerolog.Logger) {
+	e := logger.Info()
+	e = logger.Info().Ctx(ctx)
+	go func() {
+		go func() {
+			e.Msg("nested goroutine in a goroutine") // OK
+		}()
+	}()
+}
+
+// A nested closure that is only called runs before g returns.
+func goodNestedCalledStoreAfterOuterCall(ctx context.Context, logger zerolog.Logger) {
+	e := logger.Info().Ctx(ctx)
+	g := func() {
+		h := func() { e.Msg("nested call") } // OK
+		h()
+	}
+	g()
+	e = logger.Info()
+}
+
+// A nested closure that is only deferred runs when g returns.
+func goodNestedDeferredStoreAfterOuterCall(ctx context.Context, logger zerolog.Logger) {
+	e := logger.Info().Ctx(ctx)
+	g := func() {
+		defer func() { e.Msg("nested defer") }() // OK
+	}
+	g()
+	e = logger.Info()
+}
+
+// A nested goroutine in a deferred closure starts at the return, after the
+// last store.
+func goodNestedGoInDeferredOuter(ctx context.Context, logger zerolog.Logger) {
+	e := logger.Info()
+	defer func() {
+		go func() {
+			e.Msg("nested goroutine in a deferred closure") // OK
+		}()
+	}()
+	e = logger.Info().Ctx(ctx)
+}

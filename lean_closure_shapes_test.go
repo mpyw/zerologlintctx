@@ -228,6 +228,9 @@ func programClosureShapes(shapes map[string]int, res *programResult) {
 			if o.capturesLoopEvent(loopEvents) && c.capturesLoopEvent(loopEvents) {
 				has["nested closure reads a variable declared in a loop"] = true
 			}
+			if escapes[c.name] {
+				programNestedEscapeShapes(has, lines, c, *o, callsOf[o.name], inBody)
+			}
 		}
 		for i := c.firstLine; i < c.endLine; i++ {
 			if programLoggerRead.MatchString(lines[i]) {
@@ -288,6 +291,9 @@ func programClosureShapes(shapes map[string]int, res *programResult) {
 				if escapes[o.name] || len(defersOf[o.name]) > 0 {
 					shapes["terminator on a captured event in a nested closure in one that escapes or is deferred, "+v]++
 				}
+				if escapes[b.name] {
+					shapes["terminator on a captured event in a nested closure that escapes, "+v]++
+				}
 			}
 			continue
 		}
@@ -301,6 +307,41 @@ func programClosureShapes(shapes map[string]int, res *programResult) {
 	}
 	for name := range has {
 		shapes[name]++
+	}
+}
+
+// programNestedEscapeShapes adds the shapes of c, a closure nested in o that
+// escapes: how o passes it on, whether o is called twice, and whether an event
+// that c captures is written after a call of o, which c may run after (#473).
+func programNestedEscapeShapes(
+	has map[string]bool,
+	lines []string,
+	c, o programClosureBody,
+	calls []int,
+	inBody func(int) *programClosureBody,
+) {
+	has["nested closure that escapes"] = true
+	for i := o.firstLine; i < o.endLine; i++ {
+		for shape, re := range map[string]*regexp.Regexp{
+			"nested closure started with go": programClosureGo, "nested closure passed to a call": programClosurePass,
+			"nested closure stored": programClosureStore,
+		} {
+			if m := re.FindStringSubmatch(lines[i]); m != nil && m[1] == c.name {
+				has[shape] = true
+			}
+		}
+	}
+	if len(calls) >= 2 {
+		has["body that passes a nested closure on called twice"] = true
+	}
+	if len(calls) == 0 {
+		return
+	}
+	for i := calls[0] + 1; i < len(lines); i++ {
+		if m := programEventWrite.FindStringSubmatch(lines[i]); m != nil && c.captured[m[1]] && inBody(i) == nil {
+			has["captured event written after a call of a body that passes a nested closure on"] = true
+			return
+		}
 	}
 }
 
@@ -364,6 +405,7 @@ func programNestedShapes(has map[string]bool, ir *exportedProgram, onCycle func(
 			switch op := ir.Ops[x]; op.Op {
 			case "mkClosure":
 				has["nested closure"] = true
+				has["nested closure made in "+where] = true
 			case "callFn":
 				nestedCalls[op.ClosureEntry]++
 				has["nested closure called in "+where+" that calls it"] = true

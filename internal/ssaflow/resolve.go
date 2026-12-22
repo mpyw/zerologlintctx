@@ -180,7 +180,7 @@ func (r Resolver) yieldEmbedded(
 // MakeClosure (see Closures.makersOf). With none, the source is unknown.
 func (r Resolver) ResolveFreeVar(fv *ssa.FreeVar, path []sel) iter.Seq[Resolved] {
 	return func(yield func(Resolved) bool) {
-		r.yieldFreeVar(fv, path, yield)
+		r.yieldFreeVar(fv, path, false, yield)
 	}
 }
 
@@ -225,7 +225,7 @@ func (r Resolver) yieldStored(stored storeReaching, yield func(Resolved) bool) b
 		}
 	}
 	for _, c := range stored.captured {
-		if !r.yieldFreeVar(c.root.(*ssa.FreeVar), c.path, yield) {
+		if !r.yieldFreeVar(c.root.(*ssa.FreeVar), c.path, c.late, yield) {
 			return false
 		}
 	}
@@ -243,8 +243,9 @@ func (r Resolver) yieldStored(stored storeReaching, yield func(Resolved) bool) b
 }
 
 // yieldFreeVar yields what ResolveFreeVar does, and reports whether yield
-// asked for more.
-func (r Resolver) yieldFreeVar(fv *ssa.FreeVar, path []sel, yield func(Resolved) bool) bool {
+// asked for more. late is as storeCaptured has it: what reads the variable
+// may run after the closure returns.
+func (r Resolver) yieldFreeVar(fv *ssa.FreeVar, path []sel, late bool, yield func(Resolved) bool) bool {
 	fn := fv.Parent()
 	idx := slices.Index(fn.FreeVars, fv)
 	makers := r.Closures.makersOf(fn)
@@ -252,7 +253,7 @@ func (r Resolver) yieldFreeVar(fv *ssa.FreeVar, path []sel, yield func(Resolved)
 		return yield(Resolved{}) // A wrapper, such as a method value, made where it cannot be seen
 	}
 	for _, mc := range makers {
-		stored := storesReachingClosure(mc.Bindings[idx], path, mc, r.Positions)
+		stored := storesReachingClosure(mc.Bindings[idx], path, mc, late, r.Positions)
 		if !r.yieldWalked(Place{root: mc.Bindings[idx], path: path}, mc.Parent(), nil, stored, yield) {
 			return false
 		}

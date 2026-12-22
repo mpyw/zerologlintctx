@@ -302,6 +302,20 @@ func TestProgramAgreesWithLean(t *testing.T) {
 			"terminator on a captured event in a nested deferred closure, no":          100,
 		})
 	})
+	t.Run("through nested closures that escape", func(t *testing.T) {
+		shapes := checkPrograms(t, 400, 61,
+			genOptions{closures: true, deferred: true, escapes: true, nested: true, nestedEscape: true}, false)
+		requireProgramFloors(t, shapes, map[string]int{
+			"programs": 400, "terminators": 3150,
+			"nested closure that escapes": 55, "nested closure made in another block of the body": 18,
+			"nested closure started with go": 18, "nested closure passed to a call": 18, "nested closure stored": 20,
+			"body that passes a nested closure on called twice":                             15,
+			"captured event written after a call of a body that passes a nested closure on": 15,
+			"terminator on a captured event in a nested closure that escapes, yes":          18,
+			"terminator on a captured event in a nested closure that escapes, neutral":      17,
+			"terminator on a captured event in a nested closure that escapes, no":           45,
+		})
+	})
 	t.Run("with Ctx calls on events", func(t *testing.T) {
 		shapes := checkPrograms(t, 1000, 13, genOptions{ctxCalls: true}, true)
 		requireProgramFloors(t, shapes, map[string]int{
