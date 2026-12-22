@@ -393,22 +393,22 @@ control "the walk back from a return after a defer takes every path" internal/ss
 # loopStops).
 control "a closure that escapes reads what reaches where it is made only" internal/ssaflow/store.go \
     's/^\tw\.addStoresAfter\(esc\)$//m' \
-    go test -tags leanmodel -count=1 -run 'TestProgramAgreesWithLean/^through_closures_that_escape$' .
+    go test -tags leanmodel -count=1 -timeout 20m -run 'TestProgramAgreesWithLean/^through_closures_that_escape$' .
 control "the stores after a closure that escapes go on past where its variable is made again" internal/ssaflow/store.go \
     's/(case \*ssa\.Alloc:\n\t\t\tif in == w\.at\.root \{\n\t\t\t\treturn )WalkStop/$1WalkOn/' \
-    go test -tags leanmodel -count=1 -run 'TestProgramAgreesWithLean/^through_closures_that_escape$' .
+    go test -tags leanmodel -count=1 -timeout 20m -run 'TestProgramAgreesWithLean/^through_closures_that_escape$' .
 # A deferred closure that captures a variable declared in a loop: store.go
 # against Prog.deferredOut (Guards.loopDefer). The generator makes such a
 # closure only where closures escape (loopClosure).
 control "a deferred closure reads a variable declared in a loop at the returns" internal/ssaflow/store.go \
     's/deferred && !w\.declaredInLoop\(\) \{/deferred {/' \
-    go test -tags leanmodel -count=1 -run 'TestProgramAgreesWithLean/^through_closures_that_escape$' .
+    go test -tags leanmodel -count=1 -timeout 20m -run 'TestProgramAgreesWithLean/^through_closures_that_escape$' .
 # A nested closure: resolve.go against Prog.topOf (Guards.nestedRuns). The
 # walk for it gets back to the entry of the body that calls it, and goes on
 # from where that body runs through the variable that body captures.
 control "a variable that a nested closure captures is unknown to it" internal/ssaflow/resolve.go \
     's/(\tfor _, mc := range makers \{\n)/$1\t\tif mc.Parent().Parent() != nil {\n\t\t\treturn yield(Resolved{})\n\t\t}\n/' \
-    go test -tags leanmodel -count=1 -run 'TestProgramAgreesWithLean/^through_nested_closures$' .
+    go test -tags leanmodel -count=1 -timeout 20m -run 'TestProgramAgreesWithLean/^through_nested_closures$' .
 
 # The walk for a Ctx call in place: event.go against InPlace.lean, both ways.
 # The test stops at its first failing case, and shrinks it for a second at
