@@ -103,8 +103,8 @@ type genOptions struct {
 	// escapes lets a closure escape where it is called: be started with go,
 	// passed to a call, stored, or both called and deferred. It needs
 	// closures. A loop body may then make a closure of its own that captures
-	// an event declared in the body, and that escapes where it is made (see
-	// loopClosure).
+	// an event declared in the body, and that escapes or is deferred where it
+	// is made (see loopClosure).
 	escapes bool
 	// discard lets a chain call be Event.Discard, which returns nil.
 	discard bool
@@ -446,15 +446,15 @@ func (g *progGen) writeClosure(name string, captured []string, last string) {
 }
 
 // loopClosure declares an event in a loop body, and a closure that captures
-// it, and maybe events of f, and that escapes: started with go, passed to a
-// call, or stored. Each iteration has an event of its own, which the closure
-// made on it reads, with what is stored to it after the closure is made, up
-// to where the next iteration makes the event again (addStoresAfter). The
-// event may be written before the closure is made, between where it is made
-// and where it escapes, and after that. The closure is run only where it is
-// made, since it is out of scope after the loop body, and it is never called
-// or deferred: the exporter refuses a deferred closure that captures a
-// variable declared in a loop.
+// it, and maybe events of f, and that escapes or is deferred: started with go,
+// passed to a call, stored, or deferred. Each iteration has an event of its
+// own, which the closure made on it reads, with what is stored to it after the
+// closure is made, up to where the next iteration makes the event again
+// (addStoresAfter). The analyzer reads a deferred one so too, not at the
+// returns (walkToRuns, declaredInLoop). The event may be written before the
+// closure is made, between where it is made and where it runs, and after
+// that. The closure is run only where it is made, since it is out of scope
+// after the loop body, and it is never called.
 func (g *progGen) loopClosure() {
 	e := fmt.Sprintf("e%d", g.events+g.loopEvents)
 	g.loopEvents++
@@ -485,7 +485,8 @@ func (g *progGen) loopClosure() {
 	if g.rng.IntN(3) == 0 {
 		g.loopEventWrite(e)
 	}
-	g.callClosure(&genClosure{name: name, run: genRun(int(genRunGo) + g.rng.IntN(3))})
+	runs := []genRun{genRunGo, genRunPass, genRunStore, genRunDefer}
+	g.callClosure(&genClosure{name: name, run: runs[g.rng.IntN(len(runs))]})
 	if g.rng.IntN(2) == 0 {
 		g.loopEventWrite(e)
 	}

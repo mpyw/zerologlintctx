@@ -288,6 +288,14 @@ block, or in a block that follows it (`Positions.after`, `value.go:111`). -/
 def Prog.afterPt (p : Prog) (m : Nat × Nat) (b i : Nat) : Bool :=
   (b == m.1 && decide (m.2 < i)) || (p.following m.1).contains b
 
+/-- The variable `r` is declared in a loop: the instruction that makes it can
+run after itself (`declaredInLoop`, `store.go:1910`, `Positions.Reaches`).
+Each run of the loop makes another variable. -/
+def Prog.inLoop (p : Prog) (r : Nat) : Bool :=
+  match p.pointOf r with
+  | some m => p.afterPt m m.1 m.2
+  | none => false
+
 /-- `Prog.following b` has the successors of `b`, and every block that a block
 of it leads to. -/
 def Prog.followClosed (p : Prog) (b : Nat) : Bool :=
@@ -424,7 +432,17 @@ def Prog.wfEsc (p : Prog) : Bool :=
   (List.range p.blocks.length).all fun e => (p.makeSites e).all fun site =>
     p.followClosed site.1 && (List.range p.ops.length).all fun r => p.fwdClosed site r
 
-def Prog.wf (p : Prog) : Bool := p.wfCore && p.wfMem && p.wfClo && p.wfEsc
+/-- What the variables must be, for a run to make one that is not declared in a
+loop once at most: the blocks that follow the block of each are closed under
+the blocks they lead to (`Prog.followClosed`), so a run that has made it is
+after it from then on. -/
+def Prog.wfLoop (p : Prog) : Bool :=
+  (List.range p.ops.length).all fun r =>
+    match p.ops[r]?, p.pointOf r with
+    | some (.root true), some m => p.followClosed m.1
+    | _, _ => true
+
+def Prog.wf (p : Prog) : Bool := p.wfCore && p.wfMem && p.wfClo && p.wfEsc && p.wfLoop
 
 /-! ## Running it -/
 
@@ -507,23 +525,25 @@ structure St where
   /-- Where the run goes on after the closure that it is in, which is none in
   the function. A closure does not call one, so there is one at most. -/
   ret : Option Frame
-  /-- The `defer` instructions that ran, the latest first: at the return, the
-  body of each runs in turn, as Go runs deferred calls. -/
-  defers : List Nat := []
+  /-- The `defer` instructions that ran, the latest first, each with the
+  instances that the closure it defers captured: at the return, the body of
+  each runs in turn, as Go runs deferred calls, and reads those. -/
+  defers : List (Nat × List (Nat × Nat)) := []
   /-- The closures made, by their `mkClosure` instruction, the latest first,
   each with the instance of each variable that was made last when it was made.
   A closure captures those: a variable that a loop declares is a new one on
   each run of the loop, and a closure made on an earlier run reads its own.
-  The body of one that escapes may run at any point of the function after it. -/
+  The body of one that escapes may run at any point of the function after it,
+  and a `defer` keeps what the latest closure of its body captured. -/
   esc : List (Nat × List (Nat × Nat)) := []
-  /-- The instances that the body of a closure that escaped reads, while it
-  runs: the ones it captured. None in the function, and in a body that a call
-  or a `defer` runs, which reads the variables as they are. -/
+  /-- The instances that the body of a closure that escaped or was deferred
+  reads, while it runs: the ones it captured. None in the function, and in a
+  body that a call runs, which reads the variables as they are. -/
   cap : Option (List (Nat × Nat)) := none
   deriving DecidableEq, Repr
 
 /-- The instances that a load reads: the captured ones, in the body of a
-closure that escaped, or else the latest. -/
+closure that escaped or was deferred, or else the latest. -/
 def St.einst (s : St) : List (Nat × Nat) := s.cap.getD s.inst
 
 /-- The pointer parameters of a program are there from the start, each in an
@@ -626,7 +646,8 @@ def Prog.exec (p : Prog) (x : Nat) (log : Log Val) : List (Log Val) :=
 /-- The states that an instruction of memory can leave, from `s`.
 
 * A variable that is made (`root true`) is a new instance, and gives a nil
-  event, its zero value, which nothing in it has overwritten yet.
+  event, its zero value, which nothing in it has overwritten yet. It is made
+  where the graph has it (`Prog.pointOf`), and nowhere else.
 * A store writes the value, in the place that its address names.
 * A load gives what the last store to the place left there. A place that
   nothing wrote has the zero value of a variable that is made, and any value
@@ -635,7 +656,9 @@ def Prog.exec (p : Prog) (x : Nat) (log : Log Val) : List (Log Val) :=
 def Prog.execMem (p : Prog) (x : Nat) (s : St) : List St :=
   match p.ops[x]? with
   | some (.root true) =>
-    [{ s with log := s.log ++ [(x, .nil)], inst := (x, s.fresh) :: s.inst, fresh := s.fresh + 1 }]
+    if p.pointOf x = some (s.blk, s.idx) then
+      [{ s with log := s.log ++ [(x, .nil)], inst := (x, s.fresh) :: s.inst, fresh := s.fresh + 1 }]
+    else []
   | some (.store a v) =>
     match p.evalAddr s.iv s.inst p.ops.length a s.orc, lookup s.log v with
     | some (l, orc'), some w => [{ s with mem := ⟨l, w, v⟩ :: s.mem, orc := orc' }]
@@ -662,9 +685,11 @@ def Op.isMem : Op → Bool
 /-- One step of a run: the next instruction of the block, or, at the end of
 it, any block it leads to that it may enter (`Block.admits`), with that
 block's Phis. A call of a closure goes to its body, and `ret` keeps the place after the call. A block of a body that has
-no successor returns to that place. A `defer` keeps the closure in `defers`.
-At the end of a block of the function that returns, the body of the latest
-runs, and comes back to the same place, where the next one runs. A run in the
+no successor returns to that place. A `defer` keeps the closure in `defers`,
+with the instances that the latest closure made of that body captured: a
+`defer` takes the closure that its `mkClosure` made last. At the end of a block
+of the function that returns, the body of the latest runs on those instances,
+and comes back to the same place, where the next one runs. A run in the
 model returns from each call it makes: a panic, which runs the deferred bodies
 where it happens, is not a step (`deferredClosure_returns_needed`). -/
 def Prog.stepIn (p : Prog) (s : St) : List St :=
@@ -678,9 +703,11 @@ def Prog.stepIn (p : Prog) (s : St) : List St :=
         if p.pointOf x = some (s.blk, s.idx) ∧ s.ret = none then
           [{ s with blk := e, idx := 0, prev := s.blk, ret := some ⟨s.blk, s.idx + 1, s.prev⟩ }]
         else []
-      | some (.deferFn _) =>
+      | some (.deferFn e) =>
         if p.pointOf x = some (s.blk, s.idx) ∧ s.ret = none then
-          [{ s with idx := s.idx + 1, defers := x :: s.defers }]
+          match s.esc.find? (fun c => decide (p.ops[c.1]? = some (.mkClosure e))) with
+          | some c => [{ s with idx := s.idx + 1, defers := (x, c.2) :: s.defers }]
+          | none => []
         else []
       | some (.mkClosure _) =>
         if p.pointOf x = some (s.blk, s.idx) ∧ s.ret = none then
@@ -697,10 +724,11 @@ def Prog.stepIn (p : Prog) (s : St) : List St :=
         | some f => [{ s with blk := f.blk, idx := f.idx, prev := f.prev, ret := none, cap := none }]
         | none =>
           match s.defers with
-          | x :: rest =>
-            match p.ops[x]? with
+          | d :: rest =>
+            match p.ops[d.1]? with
             | some (.deferFn e) =>
-              [{ s with blk := e, idx := 0, prev := s.blk, ret := some ⟨s.blk, s.idx, s.prev⟩, defers := rest }]
+              [{ s with blk := e, idx := 0, prev := s.blk, ret := some ⟨s.blk, s.idx, s.prev⟩,
+                        defers := rest, cap := some d.2 }]
             | _ => []
           | [] => []
       else

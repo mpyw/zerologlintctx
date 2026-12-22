@@ -397,6 +397,12 @@ control "a closure that escapes reads what reaches where it is made only" intern
 control "the stores after a closure that escapes go on past where its variable is made again" internal/ssaflow/store.go \
     's/(case \*ssa\.Alloc:\n\t\t\tif in == w\.at\.root \{\n\t\t\t\treturn )WalkStop/$1WalkOn/' \
     go test -tags leanmodel -count=1 -run 'TestProgramAgreesWithLean/^through_closures_that_escape$' .
+# A deferred closure that captures a variable declared in a loop: store.go
+# against Prog.deferredOut (Guards.loopDefer). The generator makes such a
+# closure only where closures escape (loopClosure).
+control "a deferred closure reads a variable declared in a loop at the returns" internal/ssaflow/store.go \
+    's/deferred && !w\.declaredInLoop\(\) \{/deferred {/' \
+    go test -tags leanmodel -count=1 -run 'TestProgramAgreesWithLean/^through_closures_that_escape$' .
 
 # The walk for a Ctx call in place: event.go against InPlace.lean, both ways.
 # The test stops at its first failing case, and shrinks it for a second at
