@@ -1,4 +1,4 @@
-import ZerologLintCtx.Loop
+import ZerologLintCtx.Nested
 
 /-!
 # A silent terminator has context on every path
@@ -15,14 +15,18 @@ namespace ZerologLintCtx
 open Verdict
 
 /-- One step of a run keeps the invariant, what it owes each `defer` that ran
-and each closure it made, and what it keeps of the variables they captured. -/
+and each closure it made, what it keeps of the variables they captured, and
+where a nested closure returns to. -/
 theorem RunInv.step {p : Prog} {s t : St} (hwf : p.wf = true) (h : RunInv p s) (hd : DeferInv p s)
-    (he : EscInv p s) (hl : LoopInv p s) (ht : t ∈ p.step s) :
-    RunInv p t ∧ DeferInv p t ∧ EscInv p t ∧ LoopInv p t := by
+    (he : EscInv p s) (hl : LoopInv p s) (hk : BackInv p s) (ht : t ∈ p.step s) :
+    RunInv p t ∧ DeferInv p t ∧ EscInv p t ∧ LoopInv p t ∧ BackInv p t := by
   rcases List.mem_append.1 ht with ht | ht
   rotate_left
   · obtain ⟨h1, h2, h3⟩ := RunInv.escRun hwf h hd he ht
-    exact ⟨h1, h2, h3, hl.escRun ht⟩
+    exact ⟨h1, h2, h3, hl.escRun ht, hk.escRun ht⟩
+  -- A step that leaves what a nested closure returns to as it is.
+  have kSame : ∀ (t : St), t.back = s.back → t.ret = s.ret → t.mem = s.mem → t.einst = s.einst →
+      t.iv = s.iv → BackInv p t := fun t h1 h2 h3 h4 h5 => hk.step_of (Or.inr ⟨h1, h2, h3, h4, h5⟩)
   -- An instruction that leaves memory as it is and that the walk passes.
   have skipTr : ∀ (t : St) (x : Nat), (∀ P, p.effG Guards.real P x = .skip) → t.mem = s.mem →
       t.inst = s.inst → t.iv = s.iv → ∀ P outs, P ∈ p.loadPlaces → Cells p s P outs →
@@ -50,17 +54,28 @@ theorem RunInv.step {p : Prog} {s t : St} (hwf : p.wf = true) (h : RunInv p s) (
       split at ht
       · rename_i e hop
         split at ht
-        · rename_i hc
-          simp only [List.mem_singleton] at ht
-          subst ht
-          have htr := skipTr _ x (fun P => Prog.effG_skip (fun a v hh => by rw [hop] at hh; cases hh)
-            (fun hh => by rw [hop] at hh; cases hh)) rfl rfl rfl
-          refine ⟨h.call hwf hb hi hop hc.1 hc.2, hd.instr hb hi (fun e' hh => by rw [hop] at hh; cases hh) rfl
-            (fun _ => by simp [St.fpt]) (fun f hf => by rw [hc.2] at hf; cases hf) htr,
-            he.instr rfl (Nat.le_refl _) ⟨[], by simp⟩ (fun _ => by simp [St.fpt])
-            (fun f hf => by rw [hc.2] at hf; cases hf)
-            (fun _ _ _ _ _ hA => hA.skip hb hi (fun k hh => by rw [hop] at hh; cases hh) rfl rfl rfl),
-            hl.instr rfl rfl rfl (fun _ => by simp [St.fpt]) (fun f hf => by rw [hc.2] at hf; cases hf)⟩
+        · rename_i hpt
+          split at ht
+          · rename_i hr
+            simp only [List.mem_singleton] at ht
+            subst ht
+            have htr := skipTr _ x (fun P => Prog.effG_skip (fun a v hh => by rw [hop] at hh; cases hh)
+              (fun hh => by rw [hop] at hh; cases hh)) rfl rfl rfl
+            refine ⟨h.call hwf hb hi hop hpt hr, hd.instr hb hi (fun e' hh => by rw [hop] at hh; cases hh) rfl
+              (fun _ => by simp [St.fpt]) (fun f hf => by rw [hr] at hf; cases hf) htr,
+              he.instr rfl (Nat.le_refl _) ⟨[], by simp⟩ (fun _ => by simp [St.fpt])
+              (fun f hf => by rw [hr] at hf; cases hf)
+              (fun _ _ _ _ _ hA => hA.skip hb hi (fun k hh => by rw [hop] at hh; cases hh) rfl rfl rfl),
+              hl.instr rfl rfl rfl (fun _ => by simp [St.fpt]) (fun f hf => by rw [hr] at hf; cases hf),
+              hk.step_of (Or.inl (hk.none_of hr))⟩
+          · rename_i f hr _
+            simp only [List.mem_singleton] at ht
+            subst ht
+            obtain ⟨h1, h2⟩ := h.callIn hwf hb hi hop hpt hr
+            exact ⟨h1, hd.same rfl rfl rfl (by simp [St.fpt, hr]) rfl,
+              he.same rfl rfl rfl (by simp [St.fpt, hr]) rfl (Nat.le_refl _) ⟨[], by simp⟩,
+              hl.sub rfl (by simp [St.fpt, hr]) rfl (fun d hd => hd), h2⟩
+          · simp at ht
         · simp at ht
       · rename_i e hop
         split at ht
@@ -74,7 +89,7 @@ theorem RunInv.step {p : Prog} {s t : St} (hwf : p.wf = true) (h : RunInv p s) (
             refine ⟨?_, hd.defer hwf h hb hi hop hc.1 hc.2 c.2, he.instr rfl (Nat.le_refl _) ⟨[], by simp⟩
               (fun hn => by simp [St.fpt, hn]) (fun f hf => by rw [hc.2] at hf; cases hf)
               (fun _ _ _ _ _ hA => hA.skip hb hi (fun k hh => by rw [hop] at hh; cases hh) rfl rfl rfl),
-              hl.defer hop hfind hc.2⟩
+              hl.defer hop hfind hc.2, hk.step_of (Or.inl (hk.none_of hc.2))⟩
             refine ⟨h.prov, h.mem.congr rfl rfl rfl fun P E => ?_, h.log.of_ext rfl rfl rfl (new := []) (by simp),
               h.clo, h.frame_keep rfl rfl rfl rfl, h.cap.keep rfl rfl (new := []) (by simp)⟩
             show p.outAt Guards.real P E s.blk (s.idx + 1) = _
@@ -84,19 +99,34 @@ theorem RunInv.step {p : Prog} {s t : St} (hwf : p.wf = true) (h : RunInv p s) (
         · simp at ht
       · rename_i e hop
         split at ht
-        · rename_i hc
-          simp only [List.mem_singleton] at ht
-          subst ht
+        · rename_i hpt
           have hskip : ∀ P, p.effG Guards.real P x = .skip := fun P =>
             Prog.effG_skip (fun a v hh => by rw [hop] at hh; cases hh) (fun hh => by rw [hop] at hh; cases hh)
-          refine ⟨?_, hd.instr hb hi (fun e' hh => by rw [hop] at hh; cases hh) rfl
-            (fun hn => by simp [St.fpt, hn]) (fun f hf => by rw [hc.2] at hf; cases hf)
-            (skipTr _ x hskip rfl rfl rfl), he.made h hb hi hop hc.1 hc.2, hl.closure x hc.2⟩
-          refine ⟨h.prov, h.mem.congr rfl rfl rfl fun P E => ?_, h.log.of_ext rfl rfl rfl (new := []) (by simp),
-            h.clo, h.frame_keep rfl rfl rfl rfl, h.cap.keep rfl rfl (new := []) (by simp)⟩
-          show p.outAt Guards.real P E s.blk (s.idx + 1) = _
-          rw [Prog.outAt_succ hb hi, hskip]
-          rfl
+          split at ht
+          · rename_i hr
+            simp only [List.mem_singleton] at ht
+            subst ht
+            refine ⟨?_, hd.instr hb hi (fun e' hh => by rw [hop] at hh; cases hh) rfl
+              (fun hn => by simp [St.fpt, hn]) (fun f hf => by rw [hr] at hf; cases hf)
+              (skipTr _ x hskip rfl rfl rfl), he.made h hb hi hop hpt hr, hl.closure x hr,
+              hk.step_of (Or.inl (hk.none_of hr))⟩
+            refine ⟨h.prov, h.mem.congr rfl rfl rfl fun P E => ?_, h.log.of_ext rfl rfl rfl (new := []) (by simp),
+              h.clo, h.frame_keep rfl rfl rfl rfl, h.cap.keep rfl rfl (new := []) (by simp)⟩
+            show p.outAt Guards.real P E s.blk (s.idx + 1) = _
+            rw [Prog.outAt_succ hb hi, hskip]
+            rfl
+          · -- A nested closure made in a body: the run only goes on.
+            rename_i f hr
+            simp only [List.mem_singleton] at ht
+            subst ht
+            refine ⟨?_, hd.same rfl rfl rfl (by simp [St.fpt, hr]) rfl,
+              he.same rfl rfl rfl (by simp [St.fpt, hr]) rfl (Nat.le_refl _) ⟨[], by simp⟩,
+              hl.sub rfl (by simp [St.fpt, hr]) rfl (fun d hd => hd), kSame _ rfl rfl rfl rfl rfl⟩
+            refine ⟨h.prov, h.mem.congr rfl rfl rfl fun P E => ?_, h.log.of_ext rfl rfl rfl (new := []) (by simp),
+              h.clo, h.frame_keep rfl rfl rfl rfl, h.cap.keep rfl rfl (new := []) (by simp)⟩
+            show p.outAt Guards.real P E s.blk (s.idx + 1) = _
+            rw [Prog.outAt_succ hb hi, hskip]
+            rfl
         · simp at ht
       · rename_i hnc hnd hnk
         have hnd' : ∀ e, p.ops[x]? ≠ some (.deferFn e) := fun e hh => hnd e hh
@@ -118,12 +148,12 @@ theorem RunInv.step {p : Prog} {s t : St} (hwf : p.wf = true) (h : RunInv p s) (
                   simp only [List.mem_singleton] at ht0
                   subst ht0
                   have hret : s.ret = none :=
-                    h.clo.2 (Prog.wf_instr_main hwf hb hi (Or.inr (Or.inl hop)))
+                    h.clo.2 (Prog.wf_instr_main hwf hb hi (Or.inr hop))
                   exact ⟨h.root hwf hb hi hop, hd.instr hb hi hnd' rfl (mainNext _ rfl rfl rfl)
                     (fun f hf => by rw [hret] at hf; cases hf) (fun P outs _ hc => Cells.root h hop hc),
                     he.instr rfl (by simp) ⟨[(x, .nil)], rfl⟩ (mainNext _ rfl rfl rfl)
                     (fun f hf => by rw [hret] at hf; cases hf) (fun _ _ _ _ hS hA => hA.root hS hb hi),
-                    hl.root hop hpt hret⟩
+                    hl.root hop hpt hret, hk.step_of (Or.inl (hk.none_of hret))⟩
                 · simp at ht0
               | false => simp at ht0
             | store a v =>
@@ -138,7 +168,8 @@ theorem RunInv.step {p : Prog} {s t : St} (hwf : p.wf = true) (h : RunInv p s) (
                   (fun f hf => by rw [hret] at hf; cases hf) (fun P outs hP hc => Cells.store hwf hop hev hP hc),
                   he.instr rfl (Nat.le_refl _) ⟨[], by simp⟩ (mainNext _ rfl rfl rfl)
                   (fun f hf => by rw [hret] at hf; cases hf) (fun _ _ _ _ _ hA => hA.store hwf hb hi hop hev),
-                  hl.instr rfl rfl rfl (mainNext _ rfl rfl rfl) (fun f hf => by rw [hret] at hf; cases hf)⟩
+                  hl.instr rfl rfl rfl (mainNext _ rfl rfl rfl) (fun f hf => by rw [hret] at hf; cases hf),
+                  hk.step_of (Or.inl (hk.none_of hret))⟩
               · simp at ht0
             | load a =>
               have hsk : ∀ P, p.effG Guards.real P x = .skip := fun P => Prog.effG_real_skip_load hop
@@ -157,7 +188,8 @@ theorem RunInv.step {p : Prog} {s t : St} (hwf : p.wf = true) (h : RunInv p s) (
                       (mainNext _ rfl rfl rfl) (bodySame _ rfl rfl rfl rfl) (skipTr _ x hsk rfl rfl rfl),
                         he.instr rfl (Nat.le_refl _) ⟨_, rfl⟩ (mainNext _ rfl rfl rfl) (bodySame _ rfl rfl rfl rfl)
                         (fun _ _ _ _ _ hA => hA.skip hb hi hnrl rfl rfl rfl),
-                        hl.instr rfl rfl rfl (mainNext _ rfl rfl rfl) (fun f hf => by simp [St.fpt, hf])⟩
+                        hl.instr rfl rfl rfl (mainNext _ rfl rfl rfl) (fun f hf => by simp [St.fpt, hf]),
+                        kSame _ rfl rfl rfl rfl rfl⟩
                   · rename_i hnone
                     split at ht0
                     · simp only [List.mem_singleton] at ht0
@@ -166,7 +198,8 @@ theorem RunInv.step {p : Prog} {s t : St} (hwf : p.wf = true) (h : RunInv p s) (
                         (mainNext _ rfl rfl rfl) (bodySame _ rfl rfl rfl rfl) (skipTr _ x hsk rfl rfl rfl),
                         he.instr rfl (Nat.le_refl _) ⟨_, rfl⟩ (mainNext _ rfl rfl rfl) (bodySame _ rfl rfl rfl rfl)
                         (fun _ _ _ _ _ hA => hA.skip hb hi hnrl rfl rfl rfl),
-                        hl.instr rfl rfl rfl (mainNext _ rfl rfl rfl) (fun f hf => by simp [St.fpt, hf])⟩
+                        hl.instr rfl rfl rfl (mainNext _ rfl rfl rfl) (fun f hf => by simp [St.fpt, hf]),
+                        kSame _ rfl rfl rfl rfl rfl⟩
                     · rename_i hnr
                       simp only [List.mem_map] at ht0
                       obtain ⟨v, _, rfl⟩ := ht0
@@ -175,7 +208,8 @@ theorem RunInv.step {p : Prog} {s t : St} (hwf : p.wf = true) (h : RunInv p s) (
                         (skipTr _ x hsk rfl rfl rfl),
                         he.instr rfl (Nat.le_refl _) ⟨_, rfl⟩ (mainNext _ rfl rfl rfl) (bodySame _ rfl rfl rfl rfl)
                         (fun _ _ _ _ _ hA => hA.skip hb hi hnrl rfl rfl rfl),
-                        hl.instr rfl rfl rfl (mainNext _ rfl rfl rfl) (fun f hf => by simp [St.fpt, hf])⟩
+                        hl.instr rfl rfl rfl (mainNext _ rfl rfl rfl) (fun f hf => by simp [St.fpt, hf]),
+                        kSame _ rfl rfl rfl rfl rfl⟩
               · simp at ht0
             | _ => simp [hop, Op.isMem] at hm
         · have hm' : (p.ops[x]?).any Op.isMem = false := by simpa using hm
@@ -191,18 +225,27 @@ theorem RunInv.step {p : Prog} {s t : St} (hwf : p.wf = true) (h : RunInv p s) (
             (bodySame _ rfl rfl rfl rfl) (skipTr _ x (fun P => Prog.effG_real_skip hm') rfl rfl rfl),
             he.instr rfl (Nat.le_refl _) ⟨new, hnew⟩ (mainNext _ rfl rfl rfl)
             (bodySame _ rfl rfl rfl rfl) (fun _ _ _ _ _ hA => hA.skip hb hi hnrx rfl rfl rfl),
-            hl.instr rfl rfl rfl (mainNext _ rfl rfl rfl) (fun f hf => by simp [St.fpt, hf])⟩
+            hl.instr rfl rfl rfl (mainNext _ rfl rfl rfl) (fun f hf => by simp [St.fpt, hf]),
+                        kSame _ rfl rfl rfl rfl rfl⟩
     | none =>
       simp only [hi] at ht
       split at ht
       · rename_i hse
         split at ht
         · rename_i f hf
-          simp only [List.mem_singleton] at ht
-          subst ht
-          exact ⟨h.ret hf, hd.same rfl rfl rfl (by simp [St.fpt, hf]) rfl,
-            he.same rfl rfl rfl (by simp [St.fpt, hf]) rfl (Nat.le_refl _) ⟨[], by simp⟩,
-            hl.sub rfl (by simp [St.fpt, hf]) rfl (fun d hd => hd)⟩
+          split at ht
+          · rename_i g hbk
+            simp only [List.mem_singleton] at ht
+            subst ht
+            exact ⟨h.retIn hk hbk, hd.same rfl rfl rfl (by simp [St.fpt, hf]) rfl,
+              he.same rfl rfl rfl (by simp [St.fpt, hf]) rfl (Nat.le_refl _) ⟨[], by simp⟩,
+              hl.sub rfl (by simp [St.fpt, hf]) rfl (fun d hd => hd), hk.step_of (Or.inl rfl)⟩
+          · rename_i hbk
+            simp only [List.mem_singleton] at ht
+            subst ht
+            exact ⟨h.ret hf, hd.same rfl rfl rfl (by simp [St.fpt, hf]) rfl,
+              he.same rfl rfl rfl (by simp [St.fpt, hf]) rfl (Nat.le_refl _) ⟨[], by simp⟩,
+              hl.sub rfl (by simp [St.fpt, hf]) rfl (fun d hd => hd), hk.step_of (Or.inl hbk)⟩
         · rename_i hret
           split at ht
           · rename_i y rest hdf
@@ -210,7 +253,8 @@ theorem RunInv.step {p : Prog} {s t : St} (hwf : p.wf = true) (h : RunInv p s) (
             · rename_i e hop
               simp only [List.mem_singleton] at ht
               subst ht
-              exact RunInv.pop hwf h hd he hl hb hi (by simpa using hse) hret hdf hop
+              obtain ⟨a1, a2, a3, a4⟩ := RunInv.pop hwf h hd he hl hb hi (by simpa using hse) hret hdf hop
+              exact ⟨a1, a2, a3, a4, hk.step_of (Or.inl (hk.none_of hret))⟩
             · simp at ht
           · simp at ht
       · simp only [List.mem_filterMap] at ht
@@ -228,18 +272,19 @@ theorem RunInv.step {p : Prog} {s t : St} (hwf : p.wf = true) (h : RunInv p s) (
           cases hret : s.ret with
           | some f => exact ⟨hd.same rfl rfl rfl (by simp [St.fpt, hret]) rfl,
               he.same rfl rfl rfl (by simp [St.fpt, hret]) rfl (Nat.le_refl _) ⟨_, rfl⟩,
-              hl.sub rfl (by simp [St.fpt, hret]) rfl (fun d hd => hd)⟩
+              hl.sub rfl (by simp [St.fpt, hret]) rfl (fun d hd => hd), kSame _ rfl (by simp [hret]) rfl rfl rfl⟩
           | none => exact ⟨hd.block hwf hb hi ht' hbt rfl rfl rfl rfl hret (by simp [St.fpt]),
               he.block hwf hb (List.getElem?_eq_none_iff.1 hi) ht' rfl rfl rfl rfl (Nat.le_refl _) ⟨_, rfl⟩ hret
                 (by simp [St.fpt]),
-              hl.block hwf hb ht' rfl rfl rfl hret (by simp [St.fpt])⟩
+              hl.block hwf hb ht' rfl rfl rfl hret (by simp [St.fpt]), kSame _ rfl (by simp [hret]) rfl rfl rfl⟩
 
 /-- Every run keeps the invariant. -/
 theorem Reach.inv {p : Prog} (hwf : p.wf = true) {s : St} (h : Reach p s) :
-    RunInv p s ∧ DeferInv p s ∧ EscInv p s ∧ LoopInv p s := by
+    RunInv p s ∧ DeferInv p s ∧ EscInv p s ∧ LoopInv p s ∧ BackInv p s := by
   induction h with
-  | init iv orc => exact ⟨RunInv.init hwf iv orc, DeferInv.init p iv orc, EscInv.init p iv orc, LoopInv.init p iv orc⟩
-  | step _ ht ih => exact ih.1.step hwf ih.2.1 ih.2.2.1 ih.2.2.2 ht
+  | init iv orc => exact ⟨RunInv.init hwf iv orc, DeferInv.init p iv orc, EscInv.init p iv orc, LoopInv.init p iv orc,
+      BackInv.init p iv orc⟩
+  | step _ ht ih => exact ih.1.step hwf ih.2.1 ih.2.2.1 ih.2.2.2.1 ih.2.2.2.2 ht
 
 /-- Every run owes the graph what it asks. -/
 theorem Reach.prov {p : Prog} (hwf : p.wf = true) {s : St} (h : Reach p s) :

@@ -12,6 +12,7 @@ import ZerologLintCtx.Memory
 import ZerologLintCtx.Defer
 import ZerologLintCtx.Escape
 import ZerologLintCtx.Loop
+import ZerologLintCtx.Nested
 import ZerologLintCtx.Silent
 import ZerologLintCtx.Guards
 import ZerologLintCtx.InPlace

@@ -110,6 +110,13 @@ structure Guards where
   run. When false, it reads it at the returns after the `defer`, as it reads
   any other variable. -/
   loopDefer : Bool
+  /-- `reachEntry` and `yieldStored`, `store.go:2263`, `resolve.go:227`: a walk
+  for a nested closure (`Prog.innerOk`) that gets back from a call of it to the
+  entry of the body that called it, where the variable is one that body
+  captures in turn, goes on from where that body runs. When false, it takes
+  the top of the block of the call as the top of a block of the function,
+  where the caller left what the variable holds. -/
+  nestedRuns : Bool
 
 /-- The tracer. -/
 def Guards.real : Guards where
@@ -134,6 +141,7 @@ def Guards.real : Guards where
   storesAfter := true
   loopStops := true
   loopDefer := true
+  nestedRuns := true
 
 /-! ## Naming the nodes
 
@@ -520,21 +528,39 @@ def Prog.escOut (gd : Guards) (p : Prog) (P : Place) (E : List (List Out)) (e : 
   if p.escaping e then (p.makeSites e).foldr (fun m acc => Out.union (p.escSite gd P E m) acc) []
   else []
 
+/-- What a walk finds that goes on from the call at `site`, from `top` of its
+block. -/
+def Prog.siteOutW (gd : Guards) (p : Prog) (P : Place) (top : Nat → List Out) (site : Nat × Nat) :
+    List Out :=
+  match p.blocks[site.1]? with
+  | none => []
+  | some cb => p.walkFrom gd P cb.instrs site.2 (top site.1)
+
 /-- What a walk finds at the top of the block `b`, given what the walks from the
-ends of the blocks `E` find. At the entry of a closure, a variable that it reads
-is the one it captures, which holds what the walk from where the closure runs
-finds (`yieldFreeVar`, `resolve.go:247`), from the top of the block that
+ends of the blocks `E` find, where a walk from a call of a closure goes on from
+`top` of the block of the call. At the entry of a closure, a variable that it
+reads is the one it captures, which holds what the walk from where the closure
+runs finds (`yieldFreeVar`, `resolve.go:247`), from the top of the block that
 runs it. -/
-def Prog.topOf (gd : Guards) (p : Prog) (P : Place) (E : List (List Out)) (b : Nat) : List Out :=
+def Prog.topOfW (gd : Guards) (p : Prog) (P : Place) (E : List (List Out)) (top : Nat → List Out)
+    (b : Nat) : List Out :=
   match p.blocks[b]? with
   | none => []
   | some blk =>
     if blk.clo && blk.preds.isEmpty then
       if gd.capturedKnown then
-        Out.union ((p.runSites gd b).foldr (fun (site : Nat × Nat) acc => Out.union (p.siteOut gd P E site) acc) [])
+        Out.union ((p.runSites gd b).foldr (fun (site : Nat × Nat) acc => Out.union (p.siteOutW gd P top site) acc) [])
           (Out.union (p.deferredOut gd P E b) (p.escOut gd P E b))
       else [.unknown]
     else p.topMain gd E b
+
+/-- What a walk finds at the top of the block `b`. The call of a closure is in
+the function, or, for a nested closure (`Prog.innerOk`), in the body of a
+closure that the function runs: there, the top of the block of the call is
+`topOfW` with the calls in the function (`nestedRuns`). That is as deep as
+`Prog.wfClo` lets a closure be. -/
+def Prog.topOf (gd : Guards) (p : Prog) (P : Place) (E : List (List Out)) (b : Nat) : List Out :=
+  p.topOfW gd P E (if gd.nestedRuns then p.topOfW gd P E (p.topMain gd E) else p.topMain gd E) b
 
 /-- What a walk finds from the end of `b`. -/
 def Prog.endOut (gd : Guards) (p : Prog) (P : Place) (E : List (List Out)) (b : Nat) : List Out :=

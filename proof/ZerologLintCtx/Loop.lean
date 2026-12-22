@@ -293,7 +293,7 @@ theorem RunInv.pop {p : Prog} {s : St} (hwf : p.wf = true) (h : RunInv p s) (hd 
     have htop : ∀ o, o ∈ p.deferredOut Guards.real P E e → o ∈ p.outAt Guards.real P E e 0 := by
       intro o h1
       have hck : Guards.real.capturedKnown = true := rfl
-      simp only [Prog.outAt, hbe, Prog.walkFrom, Prog.topOf, hcl, hpr, List.isEmpty_nil, Bool.and_self,
+      simp only [Prog.outAt, hbe, Prog.walkFrom, Prog.topOf, Prog.topOfW, hcl, hpr, List.isEmpty_nil, Bool.and_self,
         ↓reduceIte, hck]
       exact Out.mem_union.2 (Or.inr (Out.mem_union.2 (Or.inl h1)))
     cases hloop : p.inLoop P.root with

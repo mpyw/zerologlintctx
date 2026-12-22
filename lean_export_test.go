@@ -132,6 +132,7 @@ type exporter struct {
 
 	closures   map[*ssa.Function]*ssa.MakeClosure
 	escapes    map[*ssa.Function]bool
+	nested     map[*ssa.Function]bool // made in the body of a closure
 	funcs      []*ssa.Function
 	firstBlock map[*ssa.Function]int
 	offChain   map[ssa.Value]bool
@@ -724,7 +725,7 @@ func (e *exporter) addRecvLoad(in ssa.CallInstruction) {
 }
 
 func (e *exporter) isCapturingClosure(g *ssa.Function) bool {
-	return len(g.Params) == 0 && g.Signature.Results().Len() == 0 && len(g.FreeVars) > 0 && len(g.AnonFuncs) == 0
+	return len(g.Params) == 0 && g.Signature.Results().Len() == 0 && len(g.FreeVars) > 0
 }
 
 func (e *exporter) returnsItsParameter(g *ssa.Function) bool {
@@ -739,15 +740,28 @@ func (e *exporter) scanLiterals() error {
 	e.lits = map[*ssa.Function]*int{}
 	e.closures = map[*ssa.Function]*ssa.MakeClosure{}
 	e.escapes = map[*ssa.Function]bool{}
+	e.nested = map[*ssa.Function]bool{}
 	e.funcs = []*ssa.Function{e.fn}
 	e.firstBlock = map[*ssa.Function]int{e.fn: 0}
 	next := len(e.fn.Blocks)
+	add := func(g *ssa.Function) {
+		e.closures[g] = nil
+		e.funcs = append(e.funcs, g)
+		e.firstBlock[g] = next
+		next += len(g.Blocks)
+	}
 	for _, g := range e.fn.AnonFuncs {
 		if e.isCapturingClosure(g) {
-			e.closures[g] = nil
-			e.funcs = append(e.funcs, g)
-			e.firstBlock[g] = next
-			next += len(g.Blocks)
+			add(g)
+			// A closure nested in g, one level deep, that the model has
+			// (Prog.innerOk). It comes after g, which binds what it captures.
+			for _, h := range g.AnonFuncs {
+				if !e.isCapturingClosure(h) || len(h.AnonFuncs) > 0 {
+					return fmt.Errorf("%w: func literal %s in a closure", errExportUnsupported, h.Name())
+				}
+				add(h)
+				e.nested[h] = true
+			}
 			continue
 		}
 		if !e.returnsItsParameter(g) {
@@ -756,7 +770,13 @@ func (e *exporter) scanLiterals() error {
 		id := -1
 		e.lits[g] = &id
 	}
-	for _, b := range e.fn.Blocks {
+	var blocks []*ssa.BasicBlock
+	for _, fn := range e.funcs {
+		if !e.nested[fn] {
+			blocks = append(blocks, fn.Blocks...)
+		}
+	}
+	for _, b := range blocks {
 		for _, in := range b.Instrs {
 			if mc, isMake := in.(*ssa.MakeClosure); isMake {
 				g := mc.Fn.(*ssa.Function)
@@ -798,7 +818,8 @@ func (e *exporter) scanLiterals() error {
 // declared in a loop as the variable of the iteration that made it: what
 // reaches where it is made, and the stores after that up to where the variable
 // is made again (walkToRuns, declaredInLoop, addStoresAfter), as the model
-// does (Prog.escOut, Prog.deferredOut).
+// does (Prog.escOut, Prog.deferredOut). A closure nested in another, made in
+// its body, must be only called there (Prog.innerOk).
 func (e *exporter) checkRuns(mc *ssa.MakeClosure) error {
 	calls, defers := 0, 0
 	escapes := false
@@ -834,6 +855,9 @@ func (e *exporter) checkRuns(mc *ssa.MakeClosure) error {
 	}
 	if calls == 0 && defers == 0 && !escapes {
 		return fmt.Errorf("%w: closure %s is never run", errExportUnsupported, mc.Fn.Name())
+	}
+	if e.nested[mc.Fn.(*ssa.Function)] && (defers > 0 || escapes) {
+		return fmt.Errorf("%w: nested closure %s is run but by a call", errExportUnsupported, mc.Fn.Name())
 	}
 	if escapes {
 		e.escapes[mc.Fn.(*ssa.Function)] = true

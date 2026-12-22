@@ -142,7 +142,8 @@ control "a slice from make that escapes holds nil events" seeds that, and the
 
 A closure is blocks of its own, flagged `clo`, whose entry has no predecessor.
 `mkClosure` makes it, and `callFn` calls it, which runs the body and comes
-back to the next instruction (`St.ret`, one frame deep). go/ssa gives the
+back to the next instruction (`St.ret`, and `St.back` for a nested closure, see
+"What a nested closure sees"). go/ssa gives the
 closure the address of each variable it captures (a `FreeVar`), and the body
 reads it by the id of the variable in the function that makes it. A read in the
 body walks back to the entry of the body as in a function, and from there to
@@ -152,8 +153,8 @@ at the call and goes on from the block the call is in (`Prog.runSites`,
 among what the walk finds at the entry of the body, so `MemInv` holds there.
 
 `wfClo` is what the exporter must give. A closure has no parameter and no
-result, nothing makes or stores in its body, and it is not made in another
-closure. It is called where it is written, by name, at least once, and every
+result, nothing makes or stores in its body, and it is made in another closure
+only as a nested closure (`Prog.innerOk`). It is called where it is written, by name, at least once, and every
 use of it is a call (`closureRunsOf`). A variable that it captures may be
 written before it is made, between its calls, and after, which is what the
 guards below are about. The body writes none, since the tracer ignores what a
@@ -205,6 +206,16 @@ blocks that follow the block of each variable are closed under the blocks they
 lead to (`Prog.followClosed`). A run makes a variable only where the graph has
 it (`Prog.pointOf`), as it reads one.
 
+A `defer` runs the body of the closure that its `mkClosure` made last
+(`St.esc`). A run that gets to a `defer` with none made gets stuck there
+(`Prog.stepIn`), and its later steps are not in `Reach`, so `silent_sound` would
+say nothing of them. go/ssa never builds such a program, since the `MakeClosure`
+dominates the `defer` that uses it. `wfDefer` says so: every path from the
+entry to a `defer` makes its closure first (`Prog.unmadeBlocks`). No proof
+reads it, and it excludes only programs that go/ssa does not build. zlcmodel
+checks it, with the rest of `wf`, on every program the differential test gives
+it.
+
 | Hypothesis | Without it | Theorem | Go check |
 | --- | --- | --- | --- |
 | A run returns from each call it makes, so a deferred body runs at a return | `e = l.Info(); defer g(); e.Object("k", obj); e = l.Info().Ctx(ctx)` is silent, and a panic in the marshaler runs `g` with `e` holding an event with no context | `deferredClosure_returns_needed` | `limitationDeferredClosurePanicInCall`, under `// ===== PANICS =====` in `testdata/src/zerolog/deferred` (the known limitation "Panics") |
@@ -251,13 +262,44 @@ too, which add nothing in SSA, where the `mkClosure` dominates each call.
 
 A closure that is deferred, or both called and deferred, reads a variable
 declared in a loop as the one it captured (see "What a deferred closure
-sees"). A closure that is only called reads the variables as they are at the
+sees"). `loopClosure` makes both kinds, so the differential test holds the
+analyzer to each. A closure that is only called reads the variables as they are at the
 call, which in SSA are the ones it captured, since the `mkClosure` dominates
 the call.
 
 | Hypothesis | Without it | Theorem | Go check |
 | --- | --- | --- | --- |
 | A body stores nothing (`Prog.wfClo`) | `e = l.Info().Ctx(ctx); g := func() { e = l.Info() }; g(); e.Msg("x")` is silent, and logs the event with no context that `g` stored | `closureStore_needed` | The known limitation "Stores by a closure", in `testdata/src/zerolog/closures` |
+
+### What a nested closure sees (`Nested.lean`)
+
+A closure that is made and called in the body of another, and only called
+there, is nested (`Prog.innerOk`). The variables it captures are ones that the
+outer closure captures in turn, so the model reads them by the same ids. A call
+of it from the body keeps the place after the call in `St.back` and leaves
+`St.ret`, so the run returns to the body and then to the function. Its body
+reads the instances that the outer body reads (`St.einst`): those the outer
+closure captured, when it escaped or was deferred.
+
+A read in the nested body walks back to its entry, and from there to each call
+in the outer body (`Prog.runSites`). A walk that gets from a call to the entry
+of the outer body goes on from where the outer body runs: its calls, the
+returns after its `defer`, or where it is made when it escapes
+(`Prog.topOf`, `Prog.topOfW`). That is what the analyzer does: the walk in the
+outer body reaches its entry (`reachEntry`) with the variable the outer
+closure captures, and `yieldStored` resolves that by `yieldFreeVar`, for the
+outer closure (`Guards.nestedRuns`).
+
+`RunInv.callIn` is why that is sound: the walk from the call is among what the
+walk finds at the entry of the nested body (`Prog.topOf_callIn`). A block that
+calls a closure is in a closure that is not nested, so its calls are in the
+function, and the top of the block of the call is the same either way
+(`Prog.topOf_callBlock`). `BackInv` keeps `MemAt` at the place after the call
+until the nested body returns there (`RunInv.retIn`), since no body stores.
+
+`wfClo` asks, of a nested closure, that it is made and called in a body, only
+called, and that its own body makes, calls and defers no closure. So a closure
+is one level deep at most, and two frames are enough.
 
 ### Each guard of the tracer is needed (`Guards.lean`, `Cycle.lean`)
 
@@ -304,6 +346,7 @@ catch it.
 | A closure that escapes reads every store after it is made (`store.go:1843`, `addStoresAfter`) | `Unsound` for `e = ctxEvent; g := func() { e.Msg("x") }; go g(); e = plain` | `storesAfter_needed` | "a closure that escapes reads what reaches where it is made only" |
 | The stores after a closure that escapes stop where its variable is made again (`store.go:2748`, `addStoresAfter`) | `FalseAlarm` for `for c { var e; e = plain; e = ctxEvent; go func() { e.Msg("x") }() }` | `loopStops_needed` | "the stores after a closure that escapes go on past where its variable is made again" |
 | A deferred closure reads a variable declared in a loop as a closure that escapes does (`store.go:1891`, `walkToRuns`) | `Unsound` for `for { var e; e = plain; defer func() { e.Msg("x") }(); if c { e = ctxEvent; return } }`: the closure deferred on the first run reads its own `e` | `loopDefer_needed` | "a deferred closure reads a variable declared in a loop at the returns" |
+| A walk for a nested closure goes on from where the body that calls it runs (`store.go:2263`, `resolve.go:227`) | `FalseAlarm` for `e = ctxEvent; g := func() { h := func() { e.Msg("x") }; h() }; g()` | `nestedRuns_needed` | "a variable that a nested closure captures is unknown to it" |
 
 The cycle section's hypothesis, that no `some` is on a cycle, is not a guard
 of the tracer. `alt_cycle_entry_matters` shows what it costs when it fails.
@@ -318,8 +361,10 @@ of the tracer. `alt_cycle_entry_matters` shows what it costs when it fails.
   anything that writes memory but a store: a call, a closure, or a callee
   (#115). A program that has one is refused by the exporter.
 * Closures that are called by a variable, that have parameters or results,
-  that write what they capture (`closureStore_needed`), or that are nested,
-  and func literals that return more than their parameter. The exporter
+  or that write what they capture (`closureStore_needed`). Nested closures
+  past one level, a nested closure that is deferred or escapes, and one that
+  captures a variable of the body it is in, which is a variable made in a body.
+  Func literals that return more than their parameter. The exporter
   refuses them. So the summary of a func literal (`summarizeLiteral`) is in
   the model only for one that returns its parameter: a chain on it, a Phi, a
   read back from memory, a call of another func literal, and recursion are

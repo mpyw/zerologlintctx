@@ -350,7 +350,7 @@ theorem Prog.mem_topOf {p : Prog} {P : Place} {E : List (List Out)} {t b : Nat} 
     cases h : blk.preds with
     | nil => simp [h] at hp
     | cons => rfl
-  unfold Prog.topOf Prog.topMain
+  unfold Prog.topOf Prog.topOfW Prog.topMain
   simp only [hb, hne, Bool.and_false, Bool.false_eq_true, ↓reduceIte]
   have : ∀ (l : List Nat), b ∈ l →
       o ∈ l.foldr (fun q acc => Out.union (E.getD q []) acc) [] := by
@@ -370,14 +370,43 @@ value that the caller passed. -/
 theorem Prog.topOf_entry {p : Prog} {P : Place} {E : List (List Out)} {blk : Block}
     (hb : p.blocks[0]? = some blk) (hp : blk.preds = []) (hc : blk.clo = false) :
     p.topOf Guards.real P E 0 = [.unknown] := by
-  simp [Prog.topOf, Prog.topMain, hb, hp, hc, Guards.real]
+  simp [Prog.topOf, Prog.topOfW, Prog.topMain, hb, hp, hc, Guards.real]
 
 /-- In a block that is not in a closure, the top is what the blocks before it
 lead to (`Prog.topMain`). -/
 theorem Prog.topOf_main {p : Prog} {P : Place} {E : List (List Out)} {b : Nat} {blk : Block}
     (hb : p.blocks[b]? = some blk) (hc : blk.clo = false) :
     p.topOf Guards.real P E b = p.topMain Guards.real E b := by
-  simp [Prog.topOf, hb, hc]
+  simp [Prog.topOf, Prog.topOfW, hb, hc]
+
+/-- What the walk from a call of a closure finds, from the top of the block of
+the call as the tracer takes it there (`Prog.topOf`), is found at the entry of
+the closure. -/
+theorem Prog.mem_topOf_site {p : Prog} {P : Place} {E : List (List Out)} {e : Nat} {blk : Block}
+    (hb : p.blocks[e]? = some blk) (hc : blk.clo = true) (hp : blk.preds = []) {site : Nat × Nat}
+    (hsite : site ∈ p.callSites e) {o : Out}
+    (ho : o ∈ p.siteOutW Guards.real P (p.topOfW Guards.real P E (p.topMain Guards.real E)) site) :
+    o ∈ p.topOf Guards.real P E e := by
+  have hck : Guards.real.capturedKnown = true := rfl
+  have hat : Guards.real.atCalls = true := rfl
+  have hac : Guards.real.allCalls = true := rfl
+  have hnr : Guards.real.nestedRuns = true := rfl
+  unfold Prog.topOf Prog.topOfW
+  simp only [hb, hc, hp, List.isEmpty_nil, Bool.and_self, ↓reduceIte, hck, hat, hac, hnr, Prog.runSites]
+  refine Out.mem_union.2 (Or.inl ?_)
+  have : ∀ (l : List (Nat × Nat)), site ∈ l →
+      o ∈ l.foldr (fun (site : Nat × Nat) acc =>
+        Out.union (p.siteOutW Guards.real P (p.topOfW Guards.real P E (p.topMain Guards.real E)) site) acc) [] := by
+    intro l
+    induction l with
+    | nil => intro h; simp at h
+    | cons q l ih =>
+      intro h
+      simp only [List.foldr_cons, Out.mem_union]
+      rcases List.mem_cons.1 h with rfl | h
+      · exact Or.inl ho
+      · exact Or.inr (ih h)
+  exact this _ hsite
 
 /-- A walk that gets to the entry of a closure goes on from each place that
 calls it: what a walk finds from there is found from the entry. -/
@@ -397,24 +426,8 @@ theorem Prog.topOf_call {p : Prog} {P : Place} {E : List (List Out)} {e x b i : 
   obtain ⟨cb, hcb, hcbc⟩ := hcb
   have hout : o ∈ p.walkFrom Guards.real P cb.instrs i (p.topMain Guards.real E b) := by
     simpa [Prog.outAt, hcb, Prog.topOf_main hcb hcbc] using ho
-  have hck : Guards.real.capturedKnown = true := rfl
-  have hat : Guards.real.atCalls = true := rfl
-  have hac : Guards.real.allCalls = true := rfl
-  unfold Prog.topOf
-  simp only [hb, hc, hp, List.isEmpty_nil, Bool.and_self, ↓reduceIte, hck, hat, hac, Prog.runSites]
-  refine Out.mem_union.2 (Or.inl ?_)
-  have : ∀ (l : List (Nat × Nat)), (b, i) ∈ l →
-      o ∈ l.foldr (fun (site : Nat × Nat) acc => Out.union (p.siteOut Guards.real P E site) acc) [] := by
-    intro l
-    induction l with
-    | nil => intro h; simp at h
-    | cons q l ih =>
-      intro h
-      simp only [List.foldr_cons, Out.mem_union]
-      rcases List.mem_cons.1 h with rfl | h
-      · exact Or.inl (by simpa [Prog.siteOut, hcb] using hout)
-      · exact Or.inr (ih h)
-  exact this _ hsite
+  refine Prog.mem_topOf_site hb hc hp hsite ?_
+  simpa [Prog.siteOutW, hcb, Prog.topOfW, hcbc] using hout
 
 /-! ## What a run owes the walk -/
 
@@ -588,12 +601,10 @@ theorem Prog.wf_succ_clo {p : Prog} (h : p.wf = true) {b t : Nat} {blk : Block}
   | none => simp [hbt] at h2
   | some bt => simpa [hbt] using h2
 
-/-- A store, a variable that is made, and a call of a closure are in the
-function, not in a closure. -/
+/-- A store and a variable that is made are in the function, not in a closure. -/
 theorem Prog.wf_instr_main {p : Prog} (h : p.wf = true) {blk : Block} {b i x : Nat}
     (hb : p.blocks[b]? = some blk) (hi : blk.instrs[i]? = some x)
-    (hx : (∃ a v, p.ops[x]? = some (.store a v)) ∨ p.ops[x]? = some (.root true) ∨
-      (∃ e, p.ops[x]? = some (.callFn e))) : p.cloOf b = false := by
+    (hx : (∃ a v, p.ops[x]? = some (.store a v)) ∨ p.ops[x]? = some (.root true)) : p.cloOf b = false := by
   have h := Prog.wf_clo h
   unfold Prog.wfClo at h
   simp only [Bool.and_eq_true] at h
@@ -602,7 +613,7 @@ theorem Prog.wf_instr_main {p : Prog} (h : p.wf = true) {blk : Block} {b i x : N
   have h2 := (List.all_eq_true.1 h1.2) x (List.mem_of_getElem? hi)
   unfold Prog.cloOf
   simp only [hb, Option.any_some]
-  rcases hx with ⟨a, v, hx⟩ | hx | ⟨e, hx⟩ <;> simp only [hx] at h2 <;> simpa using h2
+  rcases hx with ⟨a, v, hx⟩ | hx <;> simp only [hx] at h2 <;> simpa using h2
 
 theorem Prog.wf_call {p : Prog} (h : p.wf = true) {x e : Nat} (hop : p.ops[x]? = some (.callFn e)) :
     ∃ blk, p.blocks[e]? = some blk ∧ blk.clo = true ∧ blk.preds = [] := by
@@ -966,7 +977,7 @@ theorem RunInv.root {p : Prog} {s : St} (hwf : p.wf = true) (h : RunInv p s) {b 
     (hop : p.ops[x]? = some (.root true)) :
     RunInv p { s with log := s.log ++ [(x, .nil)], inst := (x, s.fresh) :: s.inst, fresh := s.fresh + 1, idx := s.idx + 1 } := by
   have hret : s.ret = none :=
-    h.clo.2 (Prog.wf_instr_main hwf hb hi (Or.inr (Or.inl hop)))
+    h.clo.2 (Prog.wf_instr_main hwf hb hi (Or.inr hop))
   have hcap : s.cap = none := h.cap.fn hret
   refine ⟨?_, ?_, ?_, h.clo, fun f hf => by simp [hret] at hf, ⟨fun _ => hcap, fun c hc => by simp [hcap] at hc⟩⟩
   · refine h.prov.append ?_
