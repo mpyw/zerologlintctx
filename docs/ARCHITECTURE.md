@@ -1016,7 +1016,10 @@ a variable declared in a loop, the deferred closure is read as an escape:
 each iteration defers a closure of its own, which reads the variable of that
 iteration, while the walk back from a return meets the stores of the last
 iteration first. A closure that is only called runs at each call, and the
-stores that reach the calls count. A Phi passes the address on only from the edges that are the
+stores that reach the calls count. For a closure nested in another, the walk
+from its calls gets back to the entry of the outer body, where the variable is
+one the outer closure captures, and goes on from where the outer closure runs
+(`reachEntry`, `yieldStored`, `yieldFreeVar`). A Phi passes the address on only from the edges that are the
 address, so the walk starts at the ends of those predecessors. On another
 edge the Phi points elsewhere, and that edge may not even run the declaration
 of a variable declared in a branch or a loop. For a variable declared in a

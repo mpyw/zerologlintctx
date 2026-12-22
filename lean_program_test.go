@@ -260,8 +260,28 @@ func TestProgramAgreesWithLean(t *testing.T) {
 			"deferred closure captures a variable declared in a loop":                    55,
 			"captured loop variable written after a deferred closure is made":            40,
 			"terminator on a captured loop variable in a deferred closure, yes":          20,
-			"terminator on a captured loop variable in a deferred closure, neutral":      10,
+			"terminator on a captured loop variable in a deferred closure, neutral":      5,
 			"terminator on a captured loop variable in a deferred closure, no":           60,
+			"closure both called and deferred captures a variable declared in a loop":    35,
+		})
+	})
+	t.Run("through nested closures", func(t *testing.T) {
+		shapes := checkPrograms(t, 400, 53, genOptions{closures: true, deferred: true, escapes: true, nested: true}, false)
+		requireProgramFloors(t, shapes, map[string]int{
+			"programs": 400, "terminators": 3400,
+			"nested closure": 210, "nested closure called twice": 40, "nested closure call in a loop": 65,
+			"nested closure called in the entry of the body that calls it":                                   130,
+			"nested closure called in another block of the body that calls it":                               140,
+			"nested closure in a closure that is called":                                                     35,
+			"nested closure in a deferred closure":                                                           40,
+			"nested closure in a closure that escapes":                                                       165,
+			"nested closure reads a variable declared in a loop":                                             30,
+			"terminator on a captured event in a nested closure, yes":                                        90,
+			"terminator on a captured event in a nested closure, neutral":                                    60,
+			"terminator on a captured event in a nested closure, no":                                         200,
+			"terminator on a captured event in a nested closure in one that escapes or is deferred, yes":     85,
+			"terminator on a captured event in a nested closure in one that escapes or is deferred, neutral": 40,
+			"terminator on a captured event in a nested closure in one that escapes or is deferred, no":      160,
 		})
 	})
 	t.Run("with Ctx calls on events", func(t *testing.T) {

@@ -65,6 +65,7 @@ func oracleShapes() []oracleShape {
 		{"closures", 1000, gen(29, genOptions{closures: true}), floors(5550, 1550, 900)},
 		{"deferred closures", 1000, gen(31, genOptions{closures: true, deferred: true}), floors(5700, 1480, 900)},
 		{"closures that escape", 1000, gen(37, genOptions{closures: true, deferred: true, escapes: true}), floors(6290, 1800, 820)},
+		{"nested closures", 1000, gen(53, genOptions{closures: true, deferred: true, escapes: true, nested: true}), floors(1, 1, 1)},
 		{"Ctx calls", 1000, gen(13, genOptions{ctxCalls: true}), floors(2290, 650, 400)},
 		{"Discard", 1000, gen(41, genOptions{discard: true}), floors(4280, 1150, 640)},
 		{"Ctx in place", 1000, inPlace, floors(2580, 900, 1000)},

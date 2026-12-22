@@ -516,7 +516,7 @@ theorem RunInv.escRun {p : Prog} {s : St} (hwf : p.wf = true) (h : RunInv p s) (
             intro o ho
             have h1 := Prog.mem_escOut hop hpt hesc ho
             have hck : Guards.real.capturedKnown = true := rfl
-            simp only [Prog.outAt, hbe, Prog.walkFrom, Prog.topOf, hcl, hpr, List.isEmpty_nil, Bool.and_self,
+            simp only [Prog.outAt, hbe, Prog.walkFrom, Prog.topOf, Prog.topOfW, hcl, hpr, List.isEmpty_nil, Bool.and_self,
               ↓reduceIte, hck]
             exact Out.mem_union.2 (Or.inr (Out.mem_union.2 (Or.inr h1)))
           exact (((hA P E hP hE).1.congr rfl rfl).mono hin) l hD

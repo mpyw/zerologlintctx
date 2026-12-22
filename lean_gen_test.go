@@ -106,6 +106,10 @@ type genOptions struct {
 	// an event declared in the body, and that escapes or is deferred where it
 	// is made (see loopClosure).
 	escapes bool
+	// nested lets the body of a closure make a closure of its own, which reads
+	// events that the outer one captures, and call it there (see
+	// nestedClosure). It needs closures.
+	nested bool
 	// discard lets a chain call be Event.Discard, which returns nil.
 	discard bool
 }
@@ -146,6 +150,7 @@ type progGen struct {
 	closures  []*genClosure
 	named     int
 	inClosure bool
+	nesting   bool // writing a closure nested in another
 	captured  []string
 	locals    []string
 
@@ -436,13 +441,61 @@ func (g *progGen) writeClosure(name string, captured []string, last string) {
 			g.line("%s = %s", x, g.source())
 		}
 	}
+	nested, called := "", false
+	if g.opts.nested && !g.nesting && g.rng.IntN(2) == 0 {
+		nested = g.nestedClosure()
+		if g.rng.IntN(2) == 0 {
+			g.line("%s()", nested)
+			called = true
+		}
+	}
 	g.block(1, false, 1+g.rng.IntN(4))
+	if nested != "" && (!called || g.rng.IntN(3) == 0) {
+		switch g.rng.IntN(3) {
+		case 0:
+			g.line("%s()", nested)
+		case 1:
+			g.line("if %s {", g.cond())
+			g.line("\t%s()", nested)
+			g.line("}")
+		default:
+			g.line("for %s {", g.cond())
+			g.line("\t%s()", nested)
+			g.line("}")
+		}
+	}
 	if last != "" {
 		g.line("%s.%s", last, g.pick("Msg(\"m\")", "Send()"))
 	}
 	g.inClosure = false
 	g.indent--
 	g.line("}")
+}
+
+// nestedClosure writes a closure in the body of the closure being written,
+// which reads events that the outer one captures, and returns its name. The
+// outer one calls it: in the block that makes it, where a walk from the call
+// gets to the entry of the outer body and goes on from where that body runs
+// (Guards.nestedRuns), or after a branch or a loop, or in one. It never
+// captures a variable of the outer body, which would be one made in a body,
+// and it is only called, as the model has a nested closure (Prog.innerOk).
+func (g *progGen) nestedClosure() string {
+	outer, locals := g.captured, g.locals
+	var captured []string
+	for _, e := range outer {
+		if g.rng.IntN(2) == 0 {
+			captured = append(captured, e)
+		}
+	}
+	if len(captured) == 0 {
+		captured = []string{outer[g.rng.IntN(len(outer))]}
+	}
+	name := g.closureName()
+	g.nesting = true
+	g.writeClosure(name, captured, "")
+	g.nesting = false
+	g.captured, g.locals, g.inClosure = outer, locals, true
+	return name
 }
 
 // loopClosure declares an event in a loop body, and a closure that captures
@@ -454,7 +507,8 @@ func (g *progGen) writeClosure(name string, captured []string, last string) {
 // returns (walkToRuns, declaredInLoop). The event may be written before the
 // closure is made, between where it is made and where it runs, and after
 // that. The closure is run only where it is made, since it is out of scope
-// after the loop body, and it is never called.
+// after the loop body: it escapes, is deferred, or is both called and deferred,
+// which escapes too (Prog.escaping).
 func (g *progGen) loopClosure() {
 	e := fmt.Sprintf("e%d", g.events+g.loopEvents)
 	g.loopEvents++
@@ -485,8 +539,12 @@ func (g *progGen) loopClosure() {
 	if g.rng.IntN(3) == 0 {
 		g.loopEventWrite(e)
 	}
-	runs := []genRun{genRunGo, genRunPass, genRunStore, genRunDefer}
-	g.callClosure(&genClosure{name: name, run: runs[g.rng.IntN(len(runs))]})
+	runs := []genRun{genRunGo, genRunPass, genRunStore, genRunDefer, genRunBoth}
+	c := &genClosure{name: name, run: runs[g.rng.IntN(len(runs))]}
+	g.callClosure(c)
+	if c.run == genRunBoth {
+		g.callClosure(c)
+	}
 	if g.rng.IntN(2) == 0 {
 		g.loopEventWrite(e)
 	}

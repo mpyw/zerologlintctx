@@ -40,49 +40,6 @@ theorem Steps.trans {next : Nat → List Nat} {x y z : Nat} (h1 : Steps next x y
 theorem Steps.single {next : Nat → List Nat} {x y : Nat} (h : y ∈ next x) : Steps next x y :=
   Steps.tail (Steps.refl x) h
 
-theorem foldl_addNew_mem {xs : List Nat} :
-    ∀ {l : List Nat} {x : Nat},
-      x ∈ xs.foldl (fun acc x => if x ∈ acc then acc else acc ++ [x]) l ↔ x ∈ l ∨ x ∈ xs := by
-  induction xs with
-  | nil => intro l x; simp
-  | cons y ys ih =>
-    intro l x
-    simp only [List.foldl_cons]
-    rw [ih]
-    by_cases hy : y ∈ l
-    · simp only [hy, ↓reduceIte, List.mem_cons]
-      constructor
-      · rintro (h | h)
-        · exact Or.inl h
-        · exact Or.inr (Or.inr h)
-      · rintro (h | h | h)
-        · exact Or.inl h
-        · subst h; exact Or.inl hy
-        · exact Or.inr h
-    · simp only [hy, ↓reduceIte, List.mem_append, List.mem_cons, List.not_mem_nil, or_false]
-      constructor
-      · rintro ((h | h) | h)
-        · exact Or.inl h
-        · exact Or.inr (Or.inl h)
-        · exact Or.inr (Or.inr h)
-      · rintro (h | h | h)
-        · exact Or.inl (Or.inl h)
-        · exact Or.inl (Or.inr h)
-        · exact Or.inr h
-
-theorem mem_addNew {l xs : List Nat} {x : Nat} : x ∈ addNew l xs ↔ x ∈ l ∨ x ∈ xs := by
-  unfold addNew
-  exact foldl_addNew_mem
-
-theorem mem_closeIter_of_mem {next : Nat → List Nat} :
-    ∀ (f : Nat) {l : List Nat} {x : Nat}, x ∈ l → x ∈ closeIter next f l
-  | 0, l, x, h => by simpa [closeIter] using h
-  | f + 1, l, x, h => by
-    simp only [closeIter]
-    split
-    · exact h
-    · exact mem_closeIter_of_mem f (mem_addNew.2 (Or.inl h))
-
 /-- What `closeIter` adds is got to from what it starts with. -/
 theorem closeIter_steps {next : Nat → List Nat} :
     ∀ (f : Nat) {l : List Nat} {y : Nat}, y ∈ closeIter next f l → ∃ x ∈ l, Steps next x y

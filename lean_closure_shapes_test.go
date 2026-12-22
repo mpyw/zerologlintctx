@@ -139,16 +139,29 @@ func programClosureShapes(shapes map[string]int, res *programResult) {
 			}
 		}
 	}
+	programNestedShapes(has, ir, onCycle)
 
 	lines := strings.Split(res.source, "\n")
 	bodies := programClosuresOf(lines)
+	// inBody is the innermost body that has the line.
 	inBody := func(line int) *programClosureBody {
+		var in *programClosureBody
 		for i := range bodies {
 			if line >= bodies[i].firstLine && line < bodies[i].endLine {
-				return &bodies[i]
+				in = &bodies[i]
 			}
 		}
-		return nil
+		return in
+	}
+	// outerOf is the body that a nested body is in.
+	outerOf := func(c *programClosureBody) *programClosureBody {
+		var in *programClosureBody
+		for i := range bodies {
+			if bodies[i].firstLine != c.firstLine && c.firstLine >= bodies[i].firstLine && c.firstLine < bodies[i].endLine {
+				in = &bodies[i]
+			}
+		}
+		return in
 	}
 	callsOf := map[string][]int{}
 	defersOf := map[string][]int{}
@@ -189,6 +202,22 @@ func programClosureShapes(shapes map[string]int, res *programResult) {
 		}
 		if !escapes[c.name] && len(defersOf[c.name]) > 0 && c.capturesLoopEvent(loopEvents) {
 			has["deferred closure captures a variable declared in a loop"] = true
+		}
+		if len(callsOf[c.name]) > 0 && len(defersOf[c.name]) > 0 && c.capturesLoopEvent(loopEvents) {
+			has["closure both called and deferred captures a variable declared in a loop"] = true
+		}
+		if o := outerOf(&c); o != nil {
+			switch {
+			case escapes[o.name]:
+				has["nested closure in a closure that escapes"] = true
+			case len(defersOf[o.name]) > 0:
+				has["nested closure in a deferred closure"] = true
+			default:
+				has["nested closure in a closure that is called"] = true
+			}
+			if o.capturesLoopEvent(loopEvents) && c.capturesLoopEvent(loopEvents) {
+				has["nested closure reads a variable declared in a loop"] = true
+			}
 		}
 		for i := c.firstLine; i < c.endLine; i++ {
 			if programLoggerRead.MatchString(lines[i]) {
@@ -240,6 +269,12 @@ func programClosureShapes(shapes map[string]int, res *programResult) {
 			}
 			if strings.HasPrefix(text, "e") {
 				shapes["terminator on a captured event in a closure, "+v]++
+			}
+			if o := outerOf(b); o != nil && b.captured[event] {
+				shapes["terminator on a captured event in a nested closure, "+v]++
+				if escapes[o.name] || len(defersOf[o.name]) > 0 {
+					shapes["terminator on a captured event in a nested closure in one that escapes or is deferred, "+v]++
+				}
 			}
 			continue
 		}
@@ -294,4 +329,37 @@ func programReturnsSkipping(ir *exportedProgram, d int) bool {
 		}
 	}
 	return false
+}
+
+// programNestedShapes adds the shapes of the closures nested in a body: made
+// there, and called there, in the entry block of the body, in another block of
+// it, in a loop, or twice.
+func programNestedShapes(has map[string]bool, ir *exportedProgram, onCycle func(int) bool) {
+	nestedCalls := map[int]int{}
+	for b, blk := range ir.Blocks {
+		if !blk.InClosure {
+			continue
+		}
+		for _, x := range blk.Instrs {
+			switch op := ir.Ops[x]; op.Op {
+			case "mkClosure":
+				has["nested closure"] = true
+			case "callFn":
+				nestedCalls[op.ClosureEntry]++
+				if len(blk.Preds) == 0 {
+					has["nested closure called in the entry of the body that calls it"] = true
+				} else {
+					has["nested closure called in another block of the body that calls it"] = true
+				}
+				if onCycle(b) {
+					has["nested closure call in a loop"] = true
+				}
+			}
+		}
+	}
+	for _, n := range nestedCalls {
+		if n >= 2 {
+			has["nested closure called twice"] = true
+		}
+	}
 }

@@ -562,6 +562,28 @@ theorem allCalls_needed :
   Guards.unsound_of_badRun [0, 0, 0, 0, 0, 0, 0] (by decide +kernel) (by decide +kernel)
     (by decide +kernel)
 
+/-- ```go
+var e *zerolog.Event
+e = l.Info().Ctx(ctx)
+g := func() {
+	h := func() { e.Msg("x") }
+	h()
+}
+g()
+```
+`h` is nested in `g`, and `e` is the variable that `g` captures. -/
+def nestWorld : Prog where
+  ops := [.root true, opNew, opOn .logger "Info" 1, opOn .event "Ctx" 2, .store 0 3, .mkClosure 1,
+          .callFn 1, .mkClosure 2, .callFn 2, .load 0]
+  blocks := [blk [] [] [0, 1, 2, 3, 4, 5, 6] [], blk [] [] [7, 8] [] true, blk [] [] [9] [] true]
+
+/-- A walk for a nested closure that gets back from its call to the entry of the
+body that called it goes on from where that body runs. Taken for the entry of
+the function there, the read is a `no`. -/
+theorem nestedRuns_needed :
+    ({ Guards.real with nestedRuns := false }).FalseAlarm nestWorld 9 ∧ nestWorld.verdictAt 9 = yes :=
+  Guards.falseAlarm_of_silent (by decide +kernel) (by decide +kernel) (by decide +kernel)
+
 /-! ## Closures that are deferred
 
 A closure that is only deferred runs at each return after the `defer`

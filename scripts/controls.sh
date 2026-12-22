@@ -403,6 +403,12 @@ control "the stores after a closure that escapes go on past where its variable i
 control "a deferred closure reads a variable declared in a loop at the returns" internal/ssaflow/store.go \
     's/deferred && !w\.declaredInLoop\(\) \{/deferred {/' \
     go test -tags leanmodel -count=1 -run 'TestProgramAgreesWithLean/^through_closures_that_escape$' .
+# A nested closure: resolve.go against Prog.topOf (Guards.nestedRuns). The
+# walk for it gets back to the entry of the body that calls it, and goes on
+# from where that body runs through the variable that body captures.
+control "a variable that a nested closure captures is unknown to it" internal/ssaflow/resolve.go \
+    's/(\tfor _, mc := range makers \{\n)/$1\t\tif mc.Parent().Parent() != nil {\n\t\t\treturn yield(Resolved{})\n\t\t}\n/' \
+    go test -tags leanmodel -count=1 -run 'TestProgramAgreesWithLean/^through_nested_closures$' .
 
 # The walk for a Ctx call in place: event.go against InPlace.lean, both ways.
 # The test stops at its first failing case, and shrinks it for a second at
