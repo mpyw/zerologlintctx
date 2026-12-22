@@ -22,7 +22,8 @@ var (
 	programClosureStore = regexp.MustCompile(`^\t+sink = (g\d+)$`)
 	programCapturedRead = regexp.MustCompile(`^(\t+)_ = (e\d+)$`)
 	// An event declared deeper than the body of f is declared in a loop body,
-	// where genProgram declares one for a closure that escapes (loopClosure).
+	// where genProgram declares one for a closure that escapes or is deferred
+	// (loopClosure).
 	programLoopEvent  = regexp.MustCompile(`^\t\t+var (e\d+) \*zerolog\.Event$`)
 	programEventWrite = regexp.MustCompile(`^\t+(e\d+) = `)
 	programLoggerRead = regexp.MustCompile(`\bl\d+\.(Info|Warn|Debug)\(\)`)
@@ -186,6 +187,9 @@ func programClosureShapes(shapes map[string]int, res *programResult) {
 				has["captured loop variable written twice before a closure that escapes is made"] = true
 			}
 		}
+		if !escapes[c.name] && len(defersOf[c.name]) > 0 && c.capturesLoopEvent(loopEvents) {
+			has["deferred closure captures a variable declared in a loop"] = true
+		}
 		for i := c.firstLine; i < c.endLine; i++ {
 			if programLoggerRead.MatchString(lines[i]) {
 				has["closure reads a captured logger"] = true
@@ -203,6 +207,9 @@ func programClosureShapes(shapes map[string]int, res *programResult) {
 					has["captured loop variable written after a closure that escapes is made"] = true
 				}
 			}
+			if loopEvents[m[1]] && !escapes[c.name] && len(defersOf[c.name]) > 0 {
+				has["captured loop variable written after a deferred closure is made"] = true
+			}
 			if defers := defersOf[c.name]; len(defers) > 0 && i > defers[0] {
 				has["captured event written after a defer"] = true
 			}
@@ -218,12 +225,16 @@ func programClosureShapes(shapes map[string]int, res *programResult) {
 		if b := inBody(line - 1); b != nil {
 			shapes["terminator in a closure"]++
 			shapes["terminator in a closure, "+v]++
+			event, _, _ := strings.Cut(text, ".")
 			if len(defersOf[b.name]) > 0 {
 				shapes["terminator in a deferred closure, "+v]++
+				if !escapes[b.name] && loopEvents[event] {
+					shapes["terminator on a captured loop variable in a deferred closure, "+v]++
+				}
 			}
 			if escapes[b.name] {
 				shapes["terminator in a closure that escapes, "+v]++
-				if event, _, _ := strings.Cut(text, "."); loopEvents[event] {
+				if loopEvents[event] {
 					shapes["terminator on a captured loop variable in a closure that escapes, "+v]++
 				}
 			}

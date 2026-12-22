@@ -1011,9 +1011,12 @@ When the read is not known, such as for an address that a Phi picks, every
 read of the address counts. An instruction that passes the address on, such
 as a closure that captures it, may read it later, so every store after it
 counts too. A closure that is only deferred runs at the returns after the
-`defer` statement, so the stores that reach those returns count instead. A
-closure that is only called runs at each call, and the stores that reach the
-calls count. A Phi passes the address on only from the edges that are the
+`defer` statement, so the stores that reach those returns count instead. For
+a variable declared in a loop, the deferred closure is read as an escape:
+each iteration defers a closure of its own, which reads the variable of that
+iteration, while the walk back from a return meets the stores of the last
+iteration first. A closure that is only called runs at each call, and the
+stores that reach the calls count. A Phi passes the address on only from the edges that are the
 address, so the walk starts at the ends of those predecessors. On another
 edge the Phi points elsewhere, and that edge may not even run the declaration
 of a variable declared in a branch or a loop. For a variable declared in a

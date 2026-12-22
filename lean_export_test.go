@@ -794,13 +794,11 @@ func (e *exporter) scanLiterals() error {
 // one that escapes (walkEscape): started with go, passed to a call of the
 // package, or stored in a global. One that is both called and deferred
 // escapes too, and the model says so of it (Prog.escaping). It refuses a
-// closure that is not run, and a deferred one, escaping or not, that captures
-// a variable declared in a loop: the tracer reads that as it reads one that
-// escapes, not at the returns after the defer (walkToRuns, declaredInLoop),
-// and the model does not hold that yet. One that escapes and is not deferred
-// reads the variable of the iteration that made it: what reaches where it is
-// made, and the stores after that up to where the variable is made again
-// (addStoresAfter), as the model does.
+// closure that is not run. One that escapes, or is deferred, reads a variable
+// declared in a loop as the variable of the iteration that made it: what
+// reaches where it is made, and the stores after that up to where the variable
+// is made again (walkToRuns, declaredInLoop, addStoresAfter), as the model
+// does (Prog.escOut, Prog.deferredOut).
 func (e *exporter) checkRuns(mc *ssa.MakeClosure) error {
 	calls, defers := 0, 0
 	escapes := false
@@ -839,14 +837,6 @@ func (e *exporter) checkRuns(mc *ssa.MakeClosure) error {
 	}
 	if escapes {
 		e.escapes[mc.Fn.(*ssa.Function)] = true
-	}
-	if defers > 0 {
-		for _, bound := range mc.Bindings {
-			if alloc, ok := bound.(*ssa.Alloc); ok && e.inLoop(alloc.Block()) {
-				return fmt.Errorf("%w: closure %s that is deferred captures a variable declared in a loop",
-					errExportUnsupported, mc.Fn.Name())
-			}
-		}
 	}
 	return nil
 }

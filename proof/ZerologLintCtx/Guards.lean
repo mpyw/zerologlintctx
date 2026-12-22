@@ -751,6 +751,63 @@ theorem loopStops_needed :
     ({ Guards.real with loopStops := false }).FalseAlarm escLoopWorld 8 ∧ escLoopWorld.verdictAt 8 = yes :=
   Guards.falseAlarm_of_silent (by decide +kernel) (by decide +kernel) (by decide +kernel)
 
+/-! ## A deferred closure that captures a variable declared in a loop
+
+Each run of the loop defers a closure of its own, and at the return each body
+reads the variable that its closure captured (`St.defers`). The tracer reads
+such a variable as it reads one in a closure that escapes (`walkToRuns`,
+`store.go:1891`). -/
+
+/-- ```go
+for {
+    var e *zerolog.Event
+    e = l.Info()
+    defer func() { e.Msg("x") }()
+    if c {
+        e = l.Info().Ctx(ctx)
+        return
+    }
+}
+```
+-/
+def deferLoopWorld : Prog where
+  ops := [opNew, .root true, opOn .logger "Info" 0, .store 1 2, .mkClosure 3, .deferFn 3,
+          opOn .logger "Info" 0, opOn .event "Ctx" 6, .store 1 7, .load 1]
+  blocks := [blk [] [] [0] [1], blk [0, 1] [] [1, 2, 3, 4, 5] [2, 1], blk [1] [] [6, 7, 8] [],
+             blk [] [] [9] [] true]
+
+/-- A deferred closure reads the variable declared in a loop that it captured,
+as a closure that escapes does. The walk back from the return finds only
+`e = l.Info().Ctx(ctx)`, which writes the variable of the last run of the loop.
+The closure deferred on the first run reads its own variable, which holds
+`l.Info()`: the run that goes round the loop once logs it with no context. -/
+theorem loopDefer_needed :
+    ({ Guards.real with loopDefer := false }).Unsound deferLoopWorld 9 ∧ deferLoopWorld.verdictAt 9 ≠ yes :=
+  Guards.unsound_of_badRun [0, 0, 0, 0, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]
+    (by decide +kernel) (by decide +kernel) (by decide +kernel)
+
+/-- ```go
+for c {
+    var e *zerolog.Event
+    e = l.Info()
+    e = l.Info().Ctx(ctx)
+    defer func() { e.Msg("x") }()
+}
+```
+-/
+def deferLoopFineWorld : Prog where
+  ops := [opNew, .root true, opOn .logger "Info" 0, .store 1 2, opOn .logger "Info" 0, opOn .event "Ctx" 4,
+          .store 1 5, .mkClosure 4, .deferFn 4, .load 1]
+  blocks := [blk [] [] [0] [1], blk [0, 2] [] [] [2, 3], blk [1] [] [1, 2, 3, 4, 5, 6, 7, 8] [1],
+             blk [1] [] [] [], blk [] [] [9] [] true]
+
+/-- The tracer is silent on the terminator in a closure deferred on each run of
+a loop, and `silent_sound` says that each body, at the return, reads a
+variable that holds an event with context. -/
+theorem deferLoopFineWorld_fine : deferLoopFineWorld.verdictAt 9 = yes ∧ deferLoopFineWorld.AllFine 9 :=
+  have h : deferLoopFineWorld.verdictAt 9 = yes := by decide +kernel
+  ⟨h, silent_sound deferLoopFineWorld (by decide +kernel) h⟩
+
 /-- ```go
 var e *zerolog.Event
 e = l.Info().Ctx(ctx)

@@ -103,6 +103,13 @@ structure Guards where
   store after that is to another variable, which a loop declares again, and
   not the one that the closure captured. When false, every store after it. -/
   loopStops : Bool
+  /-- `walkToRuns`, `store.go:1891`: a closure that is deferred reads a variable
+  declared in a loop as a closure that escapes does: what reaches where it is
+  made, and the stores after that before the variable is made again. Each run
+  of the loop defers a closure of its own, which reads the variable of that
+  run. When false, it reads it at the returns after the `defer`, as it reads
+  any other variable. -/
+  loopDefer : Bool
 
 /-- The tracer. -/
 def Guards.real : Guards where
@@ -126,6 +133,7 @@ def Guards.real : Guards where
   deferThrough := true
   storesAfter := true
   loopStops := true
+  loopDefer := true
 
 /-! ## Naming the nodes
 
@@ -395,19 +403,13 @@ def Prog.deferOut (gd : Guards) (p : Prog) (P : Place) (E : List (List Out)) (si
     | none => (p.returnsAfter site.1).foldr (fun r acc => Out.union (E.getD r []) acc) []
   else (p.returnsAfter site.1).foldr (fun r acc => Out.union (E.getD r []) acc) []
 
-/-- What a walk finds at the top of the body of a closure that is deferred: at the
-returns after each `defer` of it, or, without `deferAtReturns`, where it is
-deferred. -/
-def Prog.deferredOut (gd : Guards) (p : Prog) (P : Place) (E : List (List Out)) (e : Nat) :
-    List Out :=
-  (p.deferSites e).foldr (fun site acc =>
-    Out.union (if gd.deferAtReturns then p.deferOut gd P E site else p.siteOut gd P E site) acc) []
-
 /-! ### A closure that escapes
 
 A closure that escapes may run at any point after it is made. A read in its
 body sees what reaches where it is made, or what a store after that point
-left (`walkEscape`, `addStoresAfter`, `store.go:1828`, `:2736`). -/
+left (`walkEscape`, `addStoresAfter`, `store.go:1828`, `:2736`). A deferred
+closure reads a variable declared in a loop the same way (`walkToRuns`,
+`store.go:1891`). -/
 
 /-- What the instruction `x` may leave in the place `P`, when it runs after a
 closure that escapes is made: the value of a store that may write it
@@ -498,6 +500,19 @@ def Prog.escSite (gd : Guards) (p : Prog) (P : Place) (E : List (List Out)) (m :
     List Out :=
   Out.union (p.siteOut gd P E m)
     (if gd.storesAfter then (if gd.loopStops then p.leftFwd gd P m else p.leftAfter gd P m) else [])
+
+/-- What a walk finds at the top of the body of a closure that is deferred: at the
+returns after each `defer` of it, or, without `deferAtReturns`, where it is
+deferred. For a variable declared in a loop (`loopDefer`), it is what the walk
+for a closure that escapes finds from where the closure is made
+(`Prog.escSite`). -/
+def Prog.deferredOut (gd : Guards) (p : Prog) (P : Place) (E : List (List Out)) (e : Nat) :
+    List Out :=
+  if gd.loopDefer && p.inLoop P.root && !(p.deferSites e).isEmpty then
+    (p.makeSites e).foldr (fun m acc => Out.union (p.escSite gd P E m) acc) []
+  else
+    (p.deferSites e).foldr (fun site acc =>
+      Out.union (if gd.deferAtReturns then p.deferOut gd P E site else p.siteOut gd P E site) acc) []
 
 /-- What a walk finds at the top of the body of the closure `e`, when it escapes,
 from each place it is made. -/
