@@ -393,8 +393,9 @@ a program, and that `silent_sound` covers it.
 passed on, when each body that has where it is made is only called
 (`Prog.madeInCalled`). No proof reads that: the model has no run of one made in
 a body that is deferred or escapes, and `madeInCalled` refuses such a program,
-which the exporter refuses too. `wfEsc` asks of each call site what it asked of
-each place a closure is made: the blocks after it are closed under the blocks
+which the exporter refuses too. `wfEsc` asks of each call of a body that makes a
+nested closure (`Prog.lateSites`) what it asked of each place a closure is
+made: the blocks after it are closed under the blocks
 they lead to. That holds of every program whose blocks lead only to blocks it
 has, since `closeIter` finds those sets in as many rounds as there are blocks.
 It excludes nothing, and saves a proof that `closeIter` converges. zlcmodel

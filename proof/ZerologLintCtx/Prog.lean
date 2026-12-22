@@ -469,16 +469,27 @@ def Prog.fwdClosed (p : Prog) (m : Nat × Nat) (r : Nat) : Bool :=
   (p.makesAfter m r || (p.succsOf m.1).all (p.fwdBlocks m r).contains) &&
     (p.fwdBlocks m r).all fun c => p.blockMakes c r || (p.succsOf c).all (p.fwdBlocks m r).contains
 
+/-- The calls of the body that starts at `g`, when it makes a nested closure:
+where the walk for one that escapes starts (`Prog.escFrom`). The calls of
+other bodies are left out, as `Prog.wfEsc` checks each site against every
+variable, which costs zlcmodel time on each program it is given. -/
+def Prog.lateSites (p : Prog) (g : Nat) : List (Nat × Nat) :=
+  if p.bodyEntry g && (List.range p.blocks.length).any (fun e =>
+      (p.makeSites e).any fun m => p.cloOf m.1 && (p.blocksAfter g).contains m.1) then
+    p.callSites g
+  else []
+
 /-- What the closures that escape must be, for the walk of the tracer to find
 what each store after one is made leaves: the blocks that follow where it is
 made are closed under the blocks they lead to (`Prog.followClosed`), and so
 are those it reaches before each variable is made again (`Prog.fwdClosed`). The
-same holds after each call of a closure, where the walk for a nested closure
-that escapes starts (`Prog.lateTop`). Each of these is a set that
-`closeIter` finds in as many rounds as there are blocks, which a program
-whose blocks lead only to blocks it has always meets. -/
+same holds after each call of a body that makes a nested closure, where the
+walk for a nested closure that escapes starts (`Prog.lateSites`,
+`Prog.lateTop`). Each of these is a set that `closeIter` finds in as many
+rounds as there are blocks, which a program whose blocks lead only to blocks
+it has always meets. -/
 def Prog.wfEsc (p : Prog) : Bool :=
-  (List.range p.blocks.length).all fun e => (p.makeSites e ++ p.callSites e).all fun site =>
+  (List.range p.blocks.length).all fun e => (p.makeSites e ++ p.lateSites e).all fun site =>
     p.followClosed site.1 && (List.range p.ops.length).all fun r => p.fwdClosed site r
 
 /-- What the variables must be, for a run to make one that is not declared in a

@@ -451,10 +451,16 @@ theorem Prog.wf_fwdClosed {p : Prog} (h : p.wf = true) {e : Nat} {m : Nat × Nat
   have hr : P.root < p.ops.length := (List.getElem?_eq_some_iff.1 hk).1
   have h' := Prog.wf_esc h
   unfold Prog.wfEsc at h'
-  have hsite : ∃ g < p.blocks.length, m ∈ p.makeSites g ++ p.callSites g := by
-    rcases hf with ⟨hm, -⟩ | ⟨g, -, hg, -, -, -, hcs⟩
+  have hsite : ∃ g < p.blocks.length, m ∈ p.makeSites g ++ p.lateSites g := by
+    rcases hf with ⟨hm, -⟩ | ⟨g, m', hg, hm', hclo, hin, hcs⟩
     · exact ⟨e, Prog.lt_of_mem_makeSites h hm, List.mem_append_left _ hm⟩
-    · exact ⟨g, Prog.lt_of_bodyEntry hg, List.mem_append_right _ hcs⟩
+    · refine ⟨g, Prog.lt_of_bodyEntry hg, List.mem_append_right _ ?_⟩
+      have hany : (List.range p.blocks.length).any (fun e =>
+          (p.makeSites e).any fun m => p.cloOf m.1 && (p.blocksAfter g).contains m.1) = true :=
+        List.any_eq_true.2 ⟨e, List.mem_range.2 (Prog.lt_of_mem_makeSites h hm'),
+          List.any_eq_true.2 ⟨m', hm', by rw [hclo, hin]; rfl⟩⟩
+      simp only [Prog.lateSites, hg, hany, Bool.and_self, ite_true]
+      exact hcs
   obtain ⟨g, hlt, hin⟩ := hsite
   have h1 := (List.all_eq_true.1 ((List.all_eq_true.1 h') g (List.mem_range.2 hlt))) m hin
   simp only [Bool.and_eq_true] at h1
