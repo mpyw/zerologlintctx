@@ -5,6 +5,7 @@ Event.Discard returns nil (#406).
 Check: go test -tags leanmodel -count=1 -failfast -run TestDiscardAgreesWithLean .
 
 diff --git a/proof/ZerologLintCtx/Tracer.lean b/proof/ZerologLintCtx/Tracer.lean
+index fb8770efac89..ac5de9b33ffc 100644
 --- a/proof/ZerologLintCtx/Tracer.lean
 +++ b/proof/ZerologLintCtx/Tracer.lean
 @@ -229,7 +229,7 @@

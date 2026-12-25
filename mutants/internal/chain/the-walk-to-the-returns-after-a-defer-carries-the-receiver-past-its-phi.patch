@@ -6,6 +6,7 @@ the check (eventQuery.carriedOn).
 Check: go test -count=1 -run TestZerolog/deferred .
 
 diff --git a/internal/chain/event.go b/internal/chain/event.go
+index 6203450a9c47..48366e4e2f7b 100644
 --- a/internal/chain/event.go
 +++ b/internal/chain/event.go
 @@ -1238,7 +1238,7 @@

@@ -3,6 +3,7 @@ a fresh Ctx call in place is passed over, against the oracle
 Check: go test -tags oracle -count=1 -failfast -run 'TestOracle/^Ctx_in_place$' .
 
 diff --git a/internal/chain/event.go b/internal/chain/event.go
+index 6203450a9c47..bb4fa4567f8b 100644
 --- a/internal/chain/event.go
 +++ b/internal/chain/event.go
 @@ -982,7 +982,7 @@

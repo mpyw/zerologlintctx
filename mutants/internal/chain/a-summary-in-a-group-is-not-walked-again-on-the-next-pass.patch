@@ -3,6 +3,7 @@ a summary in a group is not walked again on the next pass
 Check: go test -count=1 -run 'TestZerolog/^iife$' .
 
 diff --git a/internal/chain/tracing.go b/internal/chain/tracing.go
+index b626ae7be03b..95a59ad12553 100644
 --- a/internal/chain/tracing.go
 +++ b/internal/chain/tracing.go
 @@ -630,7 +630,7 @@

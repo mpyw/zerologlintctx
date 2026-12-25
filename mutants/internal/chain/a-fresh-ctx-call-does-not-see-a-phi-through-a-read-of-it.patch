@@ -6,6 +6,7 @@ fixtures are the check (#431).
 Check: go test -count=1 -run 'TestZerolog/(freshctx|deferred)' .
 
 diff --git a/internal/chain/event.go b/internal/chain/event.go
+index 6203450a9c47..5c098bc059c7 100644
 --- a/internal/chain/event.go
 +++ b/internal/chain/event.go
 @@ -638,7 +638,7 @@

@@ -3,6 +3,7 @@ an index that is a parameter is not one value
 Check: go test -tags leanmodel -count=1 -run TestProgramAgreesWithLean/through_memory .
 
 diff --git a/internal/ssaflow/store.go b/internal/ssaflow/store.go
+index 69f2c8eee84a..d16806053ecf 100644
 --- a/internal/ssaflow/store.go
 +++ b/internal/ssaflow/store.go
 @@ -2637,7 +2637,8 @@

@@ -5,6 +5,7 @@ The verdict merge: verdict.go against Verdict.all, some and or.
 Check: go test -tags leanmodel -count=1 -run TestVerdictMergeAgreesWithLean ./internal/chain
 
 diff --git a/internal/chain/verdict.go b/internal/chain/verdict.go
+index 08c990aa9d28..e65b51dcd99c 100644
 --- a/internal/chain/verdict.go
 +++ b/internal/chain/verdict.go
 @@ -48,7 +48,7 @@

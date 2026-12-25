@@ -9,6 +9,7 @@ often enough, so the fixtures catch it.
 Check: go test -count=1 -run 'TestZerolog/(inplace|deferred)' .
 
 diff --git a/internal/chain/callee.go b/internal/chain/callee.go
+index b0c420ba072c..2a24892f52e9 100644
 --- a/internal/chain/callee.go
 +++ b/internal/chain/callee.go
 @@ -58,5 +58,5 @@

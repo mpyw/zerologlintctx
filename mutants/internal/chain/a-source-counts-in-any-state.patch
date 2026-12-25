@@ -5,6 +5,7 @@ The trace state: tracing.go against State.lean.
 Check: go test -tags leanmodel -count=1 -run TestTraceStateAgreesWithLean ./internal/chain
 
 diff --git a/internal/chain/tracing.go b/internal/chain/tracing.go
+index b626ae7be03b..3d33896e0fc2 100644
 --- a/internal/chain/tracing.go
 +++ b/internal/chain/tracing.go
 @@ -43,7 +43,7 @@

@@ -7,6 +7,7 @@ closure only where closures escape (loopClosure).
 Check: go test -tags leanmodel -count=1 -timeout 20m -run 'TestProgramAgreesWithLean/^through_closures_that_escape$' .
 
 diff --git a/internal/ssaflow/store.go b/internal/ssaflow/store.go
+index 69f2c8eee84a..9e29041a2fa8 100644
 --- a/internal/ssaflow/store.go
 +++ b/internal/ssaflow/store.go
 @@ -1923,7 +1923,7 @@

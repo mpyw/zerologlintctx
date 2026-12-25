@@ -3,6 +3,7 @@ a chain that has context keeps it past a fresh Ctx call in place
 Check: go test -tags leanmodel -count=1 -run TestCtxInPlaceAgreesWithLean -rapid.shrinktime=1s -rapid.nofailfile .
 
 diff --git a/internal/chain/event.go b/internal/chain/event.go
+index 6203450a9c47..716b00e1fb19 100644
 --- a/internal/chain/event.go
 +++ b/internal/chain/event.go
 @@ -313,7 +313,7 @@

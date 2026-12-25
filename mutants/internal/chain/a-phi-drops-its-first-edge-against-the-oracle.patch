@@ -3,6 +3,7 @@ a Phi drops its first edge, against the oracle
 Check: go test -tags oracle -count=1 -failfast -run 'TestOracle/^plain$' .
 
 diff --git a/internal/chain/tracing.go b/internal/chain/tracing.go
+index b626ae7be03b..322091897221 100644
 --- a/internal/chain/tracing.go
 +++ b/internal/chain/tracing.go
 @@ -269,7 +269,7 @@

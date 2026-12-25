@@ -8,6 +8,7 @@ decides its program is silent.
 Check: go test -tags leanmodel -count=1 -run TestCtxInPlaceAgreesWithLean -rapid.shrinktime=1s -rapid.nofailfile .
 
 diff --git a/internal/chain/event.go b/internal/chain/event.go
+index 6203450a9c47..c5c9d4c99b61 100644
 --- a/internal/chain/event.go
 +++ b/internal/chain/event.go
 @@ -719,7 +719,7 @@

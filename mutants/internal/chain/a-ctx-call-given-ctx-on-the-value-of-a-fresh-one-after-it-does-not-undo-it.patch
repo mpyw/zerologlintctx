@@ -9,6 +9,7 @@ deferred_undoFresh_silent decide their programs are silent.
 Check: go test -tags leanmodel -count=1 -run 'TestCtxInPlaceAgreesWithLean|TestZerolog/freshctx' -rapid.shrinktime=1s -rapid.nofailfile .
 
 diff --git a/internal/chain/event.go b/internal/chain/event.go
+index 6203450a9c47..76989c67eac8 100644
 --- a/internal/chain/event.go
 +++ b/internal/chain/event.go
 @@ -537,7 +537,7 @@

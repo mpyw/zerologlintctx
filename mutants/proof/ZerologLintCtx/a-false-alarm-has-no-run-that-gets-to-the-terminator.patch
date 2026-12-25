@@ -5,6 +5,7 @@ guards.sh reads the files as text, so the bug need not build.
 Check: ./proof/guards.sh
 
 diff --git a/proof/ZerologLintCtx/Guards.lean b/proof/ZerologLintCtx/Guards.lean
+index b775029701c3..0a501ba4f3a4 100644
 --- a/proof/ZerologLintCtx/Guards.lean
 +++ b/proof/ZerologLintCtx/Guards.lean
 @@ -181,10 +181,6 @@

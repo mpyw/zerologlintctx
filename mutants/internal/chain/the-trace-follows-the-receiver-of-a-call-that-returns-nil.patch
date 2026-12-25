@@ -5,6 +5,7 @@ Event.Discard returns nil (#406).
 Check: go test -tags leanmodel -count=1 -run TestTraceStateAgreesWithLean ./internal/chain
 
 diff --git a/internal/chain/tracing.go b/internal/chain/tracing.go
+index b626ae7be03b..5bd9d9119537 100644
 --- a/internal/chain/tracing.go
 +++ b/internal/chain/tracing.go
 @@ -66,8 +66,6 @@

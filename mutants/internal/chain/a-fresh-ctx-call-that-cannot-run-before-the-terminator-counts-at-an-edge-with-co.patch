@@ -6,6 +6,7 @@ terminator, or before each return for a deferred one.
 Check: go test -tags leanmodel -count=1 -run TestCtxInPlaceAgreesWithLean -rapid.shrinktime=1s -rapid.nofailfile .
 
 diff --git a/internal/chain/event.go b/internal/chain/event.go
+index 6203450a9c47..d9c4d489a877 100644
 --- a/internal/chain/event.go
 +++ b/internal/chain/event.go
 @@ -1693,7 +1693,7 @@

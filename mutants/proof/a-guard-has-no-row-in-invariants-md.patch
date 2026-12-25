@@ -5,6 +5,7 @@ guards.sh reads the files as text, so the bug need not build.
 Check: ./proof/guards.sh
 
 diff --git a/proof/INVARIANTS.md b/proof/INVARIANTS.md
+index 7bb193d4c810..5dabaec613d5 100644
 --- a/proof/INVARIANTS.md
 +++ b/proof/INVARIANTS.md
 @@ -445,7 +445,6 @@

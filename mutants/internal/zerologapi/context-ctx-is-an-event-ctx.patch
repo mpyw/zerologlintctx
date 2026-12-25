@@ -5,6 +5,7 @@ The library table: zerologapi.go against Zerolog.lean, on zerolog itself.
 Check: go test -tags leanmodel -count=1 -run TestLibraryModelAgreesWithLean ./internal/zerologapi
 
 diff --git a/internal/zerologapi/zerologapi.go b/internal/zerologapi/zerologapi.go
+index f553449adbe0..65c3d1ff1ce5 100644
 --- a/internal/zerologapi/zerologapi.go
 +++ b/internal/zerologapi/zerologapi.go
 @@ -125,7 +125,7 @@

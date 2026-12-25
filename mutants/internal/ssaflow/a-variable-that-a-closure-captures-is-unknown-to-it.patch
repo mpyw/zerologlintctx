@@ -6,6 +6,7 @@ in Prog.lean (Guards.capturedKnown, atCalls, allCalls).
 Check: go test -tags leanmodel -count=1 -run 'TestProgramAgreesWithLean/^through_closures$' .
 
 diff --git a/internal/ssaflow/resolve.go b/internal/ssaflow/resolve.go
+index c6085d13566a..5400977971aa 100644
 --- a/internal/ssaflow/resolve.go
 +++ b/internal/ssaflow/resolve.go
 @@ -249,7 +249,7 @@

@@ -6,6 +6,7 @@ and the oracle are the checks (#451).
 Check: go test -count=1 -run TestZerolog/inplace .
 
 diff --git a/internal/chain/event.go b/internal/chain/event.go
+index 6203450a9c47..050cf00e5313 100644
 --- a/internal/chain/event.go
 +++ b/internal/chain/event.go
 @@ -2322,7 +2322,7 @@

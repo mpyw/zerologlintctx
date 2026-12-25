@@ -7,6 +7,7 @@ closes a cycle through.
 Check: go test -count=1 -run TestTraceOrderDoesNotMatter .
 
 diff --git a/internal/chain/tracing.go b/internal/chain/tracing.go
+index b626ae7be03b..bb060374d707 100644
 --- a/internal/chain/tracing.go
 +++ b/internal/chain/tracing.go
 @@ -488,7 +488,7 @@

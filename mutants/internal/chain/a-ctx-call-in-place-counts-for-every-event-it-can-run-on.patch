@@ -3,6 +3,7 @@ a Ctx call in place counts for every event it can run on
 Check: go test -tags leanmodel -count=1 -run TestCtxInPlaceAgreesWithLean -rapid.shrinktime=1s -rapid.nofailfile .
 
 diff --git a/internal/chain/event.go b/internal/chain/event.go
+index 6203450a9c47..291b310d37ce 100644
 --- a/internal/chain/event.go
 +++ b/internal/chain/event.go
 @@ -895,7 +895,7 @@

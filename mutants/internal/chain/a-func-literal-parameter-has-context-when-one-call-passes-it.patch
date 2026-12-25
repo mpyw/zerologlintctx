@@ -6,6 +6,7 @@ its parameter is held to the fixtures.
 Check: go test -count=1 -run 'TestZerolog/^iife$' .
 
 diff --git a/internal/chain/tracing.go b/internal/chain/tracing.go
+index b626ae7be03b..cb4ca9b3dbd8 100644
 --- a/internal/chain/tracing.go
 +++ b/internal/chain/tracing.go
 @@ -442,7 +442,7 @@

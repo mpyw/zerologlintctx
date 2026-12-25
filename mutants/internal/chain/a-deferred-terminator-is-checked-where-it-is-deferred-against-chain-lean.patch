@@ -5,6 +5,7 @@ A deferred terminator: event.go against Chain.lean (deferredAtReturns_needed).
 Check: go test -tags leanmodel -count=1 -run TestCtxInPlaceAgreesWithLean -rapid.shrinktime=1s -rapid.nofailfile .
 
 diff --git a/internal/chain/event.go b/internal/chain/event.go
+index 6203450a9c47..fa181f9760fa 100644
 --- a/internal/chain/event.go
 +++ b/internal/chain/event.go
 @@ -324,7 +324,7 @@

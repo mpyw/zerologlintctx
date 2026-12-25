@@ -7,6 +7,7 @@ one, so the fixtures catch this one.
 Check: go test -count=1 -run TestZerolog/freshctx .
 
 diff --git a/internal/chain/event.go b/internal/chain/event.go
+index 6203450a9c47..14998e8cf082 100644
 --- a/internal/chain/event.go
 +++ b/internal/chain/event.go
 @@ -556,7 +556,7 @@

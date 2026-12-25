@@ -7,6 +7,7 @@ from where that body runs through the variable that body captures.
 Check: go test -tags leanmodel -count=1 -timeout 20m -run 'TestProgramAgreesWithLean/^through_nested_closures$' .
 
 diff --git a/internal/ssaflow/resolve.go b/internal/ssaflow/resolve.go
+index c6085d13566a..190a79dc3455 100644
 --- a/internal/ssaflow/resolve.go
 +++ b/internal/ssaflow/resolve.go
 @@ -253,6 +253,9 @@

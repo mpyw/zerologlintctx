@@ -6,6 +6,7 @@ keeps a Phi that no path looks at again (#445).
 Check: go test -count=1 -run 'TestEventQueryWorkIsQuadratic/^deferloop$' ./internal/chain
 
 diff --git a/internal/chain/event.go b/internal/chain/event.go
+index 6203450a9c47..34fec2179258 100644
 --- a/internal/chain/event.go
 +++ b/internal/chain/event.go
 @@ -1242,7 +1242,7 @@

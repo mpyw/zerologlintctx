@@ -7,6 +7,7 @@ the walk back from a return.
 Check: go test -count=1 -run TestZerolog/deferred .
 
 diff --git a/internal/chain/event.go b/internal/chain/event.go
+index 6203450a9c47..32e84f85ae59 100644
 --- a/internal/chain/event.go
 +++ b/internal/chain/event.go
 @@ -1129,7 +1129,7 @@

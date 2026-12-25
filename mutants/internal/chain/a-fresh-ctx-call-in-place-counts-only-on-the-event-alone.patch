@@ -5,6 +5,7 @@ What the walk asks of each Ctx call (#416).
 Check: go test -tags leanmodel -count=1 -run TestCtxInPlaceAgreesWithLean -rapid.shrinktime=1s -rapid.nofailfile .
 
 diff --git a/internal/chain/event.go b/internal/chain/event.go
+index 6203450a9c47..b2173af92b1b 100644
 --- a/internal/chain/event.go
 +++ b/internal/chain/event.go
 @@ -624,7 +624,7 @@

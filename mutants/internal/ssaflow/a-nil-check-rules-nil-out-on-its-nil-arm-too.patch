@@ -6,6 +6,7 @@ of another value would let count, so the fixtures catch this one.
 Check: go test -count=1 -run TestZerolog/inplace .
 
 diff --git a/internal/ssaflow/value.go b/internal/ssaflow/value.go
+index 43c09f7ae148..9c30bfbc76da 100644
 --- a/internal/ssaflow/value.go
 +++ b/internal/ssaflow/value.go
 @@ -176,7 +176,7 @@

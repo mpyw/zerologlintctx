@@ -7,6 +7,7 @@ one, so the fixtures catch this one.
 Check: go test -count=1 -run TestZerolog/deferred .
 
 diff --git a/internal/chain/event.go b/internal/chain/event.go
+index 6203450a9c47..9b041ff8259e 100644
 --- a/internal/chain/event.go
 +++ b/internal/chain/event.go
 @@ -1163,7 +1163,7 @@

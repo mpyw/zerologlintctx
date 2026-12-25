@@ -6,6 +6,7 @@ Prog.lean (Guards.deferAtReturns, deferThrough).
 Check: go test -tags leanmodel -count=1 -run 'TestProgramAgreesWithLean/^through_deferred_closures$' .
 
 diff --git a/internal/ssaflow/store.go b/internal/ssaflow/store.go
+index 69f2c8eee84a..0efcdf5c8b76 100644
 --- a/internal/ssaflow/store.go
 +++ b/internal/ssaflow/store.go
 @@ -1990,7 +1990,7 @@

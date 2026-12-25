@@ -5,6 +5,7 @@ The trace in progress: memo.go against Cycle.lean.
 Check: go test -tags leanmodel -count=1 -run TestTraceMemoAgreesWithLean ./internal/chain
 
 diff --git a/internal/chain/memo.go b/internal/chain/memo.go
+index 32cc7afaa23f..3cec3afd7298 100644
 --- a/internal/chain/memo.go
 +++ b/internal/chain/memo.go
 @@ -66,7 +66,7 @@

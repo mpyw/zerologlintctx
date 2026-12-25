@@ -3,6 +3,7 @@ the model reads no nil check
 Check: go test -tags leanmodel -count=1 -run TestCtxInPlaceAgreesWithLean -rapid.shrinktime=1s -rapid.nofailfile .
 
 diff --git a/proof/Main.lean b/proof/Main.lean
+index 67d922b8d36d..450c6ede7214 100644
 --- a/proof/Main.lean
 +++ b/proof/Main.lean
 @@ -157,7 +157,7 @@

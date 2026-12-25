@@ -3,6 +3,7 @@ a store that writes the place on every run does not end the walk
 Check: go test -tags leanmodel -count=1 -run TestProgramAgreesWithLean/through_memory .
 
 diff --git a/internal/ssaflow/store.go b/internal/ssaflow/store.go
+index 69f2c8eee84a..be4c3bf5d910 100644
 --- a/internal/ssaflow/store.go
 +++ b/internal/ssaflow/store.go
 @@ -2397,7 +2397,7 @@

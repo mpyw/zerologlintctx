@@ -6,6 +6,7 @@ over the one that read it, which took time exponential in the group's size.
 Check: go test -count=1 -run TestManyFuncLiteralsCallingEachOther .
 
 diff --git a/internal/chain/tracing.go b/internal/chain/tracing.go
+index b626ae7be03b..190280370090 100644
 --- a/internal/chain/tracing.go
 +++ b/internal/chain/tracing.go
 @@ -674,7 +674,7 @@

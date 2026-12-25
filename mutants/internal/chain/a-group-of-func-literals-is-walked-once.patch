@@ -3,6 +3,7 @@ a group of func literals is walked once
 Check: go test -count=1 -run 'TestZerolog/^iife$' .
 
 diff --git a/internal/chain/tracing.go b/internal/chain/tracing.go
+index b626ae7be03b..a52508d547b2 100644
 --- a/internal/chain/tracing.go
 +++ b/internal/chain/tracing.go
 @@ -645,7 +645,7 @@
