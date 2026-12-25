@@ -1,0 +1,20 @@
+the walk to the returns after a defer keeps the value of a fresh Ctx call past where it is made again
+
+A Phi made again around a loop holds another event. The model has no loop
+that a theorem is about, and the generator seldom draws the two calls around
+one, so the fixtures catch this one.
+
+Check: go test -count=1 -run TestZerolog/deferred .
+
+diff --git a/internal/chain/event.go b/internal/chain/event.go
+--- a/internal/chain/event.go
++++ b/internal/chain/event.go
+@@ -1163,7 +1163,7 @@
+ // eventCtxCall.undoneBy). The first such call after it decides, as on the
+ // walk back.
+ func (q *eventQuery) carryFound(instr ssa.Instruction, src eventSource, p *eventReturnPath) {
+-	if v, ok := instr.(ssa.Value); ok && v == p.undo {
++	if v, ok := instr.(ssa.Value); ok && v == p.undo && false {
+ 		p.undo = nil // Made again, so a call after is on another event
+ 	}
+ 	switch found := q.ctxCallOn(instr, src, p.carried, nil, false); found {

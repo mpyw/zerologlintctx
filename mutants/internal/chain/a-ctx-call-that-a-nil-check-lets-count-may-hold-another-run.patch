@@ -1,0 +1,19 @@
+a Ctx call that a nil check lets count may hold another run
+
+An origin in a loop, which the generator does not write, so the fixture is
+the check: a nil check rules out nil, not the event of another run.
+
+Check: go test -count=1 -run TestZerolog/inplace .
+
+diff --git a/internal/chain/event.go b/internal/chain/event.go
+--- a/internal/chain/event.go
++++ b/internal/chain/event.go
+@@ -582,7 +582,7 @@
+ //	}
+ func (q *eventQuery) onRunOf(cc *eventCtxCall, src eventSource, carried ssa.Value) bool {
+ 	runs, ctxRuns := q.runsOf(src), q.ix.ctxRunsOf(cc, src)
+-	if cc.nilChecked && !q.onCarriedPhi(cc, carried) {
++	if false {
+ 		return runs.alwaysSameRun(ctxRuns)
+ 	}
+ 	return runs.sameRun(ctxRuns)

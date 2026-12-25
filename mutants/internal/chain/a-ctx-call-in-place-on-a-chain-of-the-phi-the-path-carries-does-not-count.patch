@@ -1,0 +1,19 @@
+a Ctx call in place on a chain of the Phi the path carries does not count
+
+The generated programs seldom call Ctx on a chain of a Phi, so the fixtures
+catch this one, not TestCtxInPlaceAgreesWithLean.
+
+Check: go test -count=1 -run TestZerolog/inplace .
+
+diff --git a/internal/chain/event.go b/internal/chain/event.go
+--- a/internal/chain/event.go
++++ b/internal/chain/event.go
+@@ -710,7 +710,7 @@
+ 	if !ok || len(cc.recv.next) != 1 || cc.recv.read != nil || len(cc.recv.more) != 0 {
+ 		return false
+ 	}
+-	on := eventOrigin(cc.recv.next[0], q.ix.closures)
++	on := cc.recv.next[0]
+ 	if on == phi {
+ 		return true
+ 	}

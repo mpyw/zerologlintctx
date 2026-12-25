@@ -1,0 +1,16 @@
+a Phi drops its first edge, against the oracle
+
+Check: go test -tags oracle -count=1 -failfast -run 'TestOracle/^plain$' .
+
+diff --git a/internal/chain/tracing.go b/internal/chain/tracing.go
+--- a/internal/chain/tracing.go
++++ b/internal/chain/tracing.go
+@@ -269,7 +269,7 @@
+ 	case *ssa.Phi:
+ 		// Every edge must have context. One that leads back to the Phi, as an
+ 		// update in a loop does, is neutral there
+-		return all(verdictsOf(ssaflow.LiveEdgeValues(val), func(edge ssa.Value) verdict {
++		return all(verdictsOf(ssaflow.LiveEdgeValues(val)[1:], func(edge ssa.Value) verdict {
+ 			return tr.traceSource(edge, st)
+ 		}))
+ 	case *ssa.UnOp:

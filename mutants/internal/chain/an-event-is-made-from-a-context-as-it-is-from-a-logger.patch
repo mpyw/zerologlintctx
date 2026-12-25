@@ -1,0 +1,18 @@
+an event is made from a Context, as it is from a Logger
+
+The trace state: tracing.go against State.lean.
+
+Check: go test -tags leanmodel -count=1 -run TestTraceStateAgreesWithLean ./internal/chain
+
+diff --git a/internal/chain/tracing.go b/internal/chain/tracing.go
+--- a/internal/chain/tracing.go
++++ b/internal/chain/tracing.go
+@@ -74,7 +74,7 @@
+ 		}
+ 		return st, true
+ 	case m.Kind == zerologapi.KindHandoff &&
+-		(m.Result == st.typ || st.typ == zerologapi.TypeEvent && m.Result == zerologapi.TypeLogger):
++		(m.Result == st.typ || st.typ == zerologapi.TypeEvent && m.Result != zerologapi.TypeNone):
+ 		return traceState{typ: m.Recv, accepts: st.accepts}, true
+ 	}
+ 	return traceState{}, false

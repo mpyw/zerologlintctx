@@ -1,0 +1,16 @@
+a Ctx call given a fresh context in place is passed over
+
+Check: go test -tags leanmodel -count=1 -run TestCtxInPlaceAgreesWithLean -rapid.shrinktime=1s -rapid.nofailfile .
+
+diff --git a/internal/chain/event.go b/internal/chain/event.go
+--- a/internal/chain/event.go
++++ b/internal/chain/event.go
+@@ -982,7 +982,7 @@
+ 		case eventCtxSet:
+ 			return ssaflow.WalkStop // Ctx runs on this path
+ 		case eventCtxFresh:
+-			return ssaflow.WalkAbort // The last Ctx on this path is given a fresh context
++			return ssaflow.WalkOn // The last Ctx on this path is given a fresh context
+ 		case eventCtxNone:
+ 		}
+ 		switch {

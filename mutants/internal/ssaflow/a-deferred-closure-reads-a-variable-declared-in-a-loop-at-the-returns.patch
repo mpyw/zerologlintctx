@@ -1,0 +1,20 @@
+a deferred closure reads a variable declared in a loop at the returns
+
+A deferred closure that captures a variable declared in a loop: store.go
+against Prog.deferredOut (Guards.loopDefer). The generator makes such a
+closure only where closures escape (loopClosure).
+
+Check: go test -tags leanmodel -count=1 -timeout 20m -run 'TestProgramAgreesWithLean/^through_closures_that_escape$' .
+
+diff --git a/internal/ssaflow/store.go b/internal/ssaflow/store.go
+--- a/internal/ssaflow/store.go
++++ b/internal/ssaflow/store.go
+@@ -1923,7 +1923,7 @@
+ 	if !ok {
+ 		return false
+ 	}
+-	if defers, deferred := runs.defersOnly(); deferred && !w.declaredInLoop() {
++	if defers, deferred := runs.defersOnly(); deferred {
+ 		for _, d := range defers {
+ 			w.walkDeferred(d, st, false)
+ 		}

@@ -1,0 +1,19 @@
+a fresh Ctx call that cannot run before the terminator counts at an edge with context of its own
+
+#446: a fresh Ctx call counts there only when it can run before the
+terminator, or before each return for a deferred one.
+
+Check: go test -tags leanmodel -count=1 -run TestCtxInPlaceAgreesWithLean -rapid.shrinktime=1s -rapid.nofailfile .
+
+diff --git a/internal/chain/event.go b/internal/chain/event.go
+--- a/internal/chain/event.go
++++ b/internal/chain/event.go
+@@ -1693,7 +1693,7 @@
+ // runsBeforeLog reports whether instr can run before q.logAt, where the event
+ // is logged. With no logAt, every instruction can.
+ func (q *eventQuery) runsBeforeLog(instr ssa.Instruction) bool {
+-	return q.logAt == nil || q.ix.positions.Reaches(instr, q.logAt)
++	return true
+ }
+ 
+ // ctxCallsIn returns the calls of Event.Ctx in fn, with the events each runs

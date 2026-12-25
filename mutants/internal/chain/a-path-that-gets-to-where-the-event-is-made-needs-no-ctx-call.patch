@@ -1,0 +1,16 @@
+a path that gets to where the event is made needs no Ctx call
+
+Check: go test -tags leanmodel -count=1 -run TestCtxInPlaceAgreesWithLean -rapid.shrinktime=1s -rapid.nofailfile .
+
+diff --git a/internal/chain/event.go b/internal/chain/event.go
+--- a/internal/chain/event.go
++++ b/internal/chain/event.go
+@@ -990,7 +990,7 @@
+ 			q.carrySet(instr, p)
+ 			return ssaflow.WalkOn // Read from where src is not stored on this path
+ 		case instr == def && (earlier || !runs.onlyEarlier()):
+-			return ssaflow.WalkAbort // src is made on this path, and Ctx does not run after
++			return ssaflow.WalkStop // src is made on this path, and Ctx does not run after
+ 		case instr == def:
+ 			from := ssaflow.WalkFrom[eventPath]{Point: ssaflow.WalkPointBefore(def, q.ix.positions), State: *p}
+ 			if !slices.Contains(latest, from) {

@@ -1,0 +1,20 @@
+a pointer parameter returned is traced through every call
+
+Check: go test -count=1 -run 'TestZerolog/^iife$' .
+
+diff --git a/internal/chain/tracing.go b/internal/chain/tracing.go
+--- a/internal/chain/tracing.go
++++ b/internal/chain/tracing.go
+@@ -783,11 +783,7 @@
+ 		// A pointer returned is the one the call passes, and what is there
+ 		// is what the stores of w.fn that reach the return left, or what
+ 		// the call passed there
+-		sources, ok := tr.literalResolver(w, st).Resolve(val, w.ret)
+-		if ok {
+-			tr.summarizeResolved(sources, st, w)
+-		}
+-		return ok
++		return false
+ 	case *ssa.Phi:
+ 		for _, edge := range ssaflow.LiveEdgeValues(val) {
+ 			if !ssaflow.IsNilConst(edge) && !tr.givesNil(edge, st) {

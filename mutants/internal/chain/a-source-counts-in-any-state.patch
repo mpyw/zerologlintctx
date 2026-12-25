@@ -1,0 +1,18 @@
+a source counts in any state
+
+The trace state: tracing.go against State.lean.
+
+Check: go test -tags leanmodel -count=1 -run TestTraceStateAgreesWithLean ./internal/chain
+
+diff --git a/internal/chain/tracing.go b/internal/chain/tracing.go
+--- a/internal/chain/tracing.go
++++ b/internal/chain/tracing.go
+@@ -43,7 +43,7 @@
+ // setsCtx reports whether a call of m gives the value st traces its
+ // context. A source that st does not accept is a method like any other.
+ func (st traceState) setsCtx(m zerologapi.Method) bool {
+-	return m.Kind == zerologapi.KindSource && st.accepts&m.Source != 0
++	return m.Kind == zerologapi.KindSource
+ }
+ 
+ // receiverState returns the state to trace the receiver of a call of m in,

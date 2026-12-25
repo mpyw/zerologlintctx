@@ -1,0 +1,19 @@
+the port gives Logger.Level another result
+
+A result that is of another type than the signature's. Every proof still
+builds with this bug in the port, so only the test catches it.
+
+Check: go test -tags leanmodel -count=1 -run TestLibraryModelAgreesWithLean ./internal/zerologapi
+
+diff --git a/proof/ZerologLintCtx/Zerolog.lean b/proof/ZerologLintCtx/Zerolog.lean
+--- a/proof/ZerologLintCtx/Zerolog.lean
++++ b/proof/ZerologLintCtx/Zerolog.lean
+@@ -329,7 +329,7 @@
+   lg "Output" "log.go" 263 .dropsSlot .logger,
+   lg "With" "log.go" 279 .copiesSlot .context,
+   lg "UpdateContext" "log.go" 296 .updatesInPlace .none,
+-  lg "Level" "log.go" 311 .copiesSlot .logger,
++  lg "Level" "log.go" 311 .copiesSlot .context,
+   lg "GetLevel" "log.go" 317 .unrelated .none,
+   lg "Sample" "log.go" 322 .copiesSlot .logger,
+   lg "Hook" "log.go" 328 .copiesSlot .logger,

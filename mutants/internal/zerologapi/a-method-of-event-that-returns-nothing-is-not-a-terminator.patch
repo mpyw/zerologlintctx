@@ -1,0 +1,18 @@
+a method of Event that returns nothing is not a terminator
+
+The library table: zerologapi.go against Zerolog.lean, on zerolog itself.
+
+Check: go test -tags leanmodel -count=1 -run TestLibraryModelAgreesWithLean ./internal/zerologapi
+
+diff --git a/internal/zerologapi/zerologapi.go b/internal/zerologapi/zerologapi.go
+--- a/internal/zerologapi/zerologapi.go
++++ b/internal/zerologapi/zerologapi.go
+@@ -186,7 +186,7 @@
+ 		// and Print and Printf of log/log.go: l.Debug() ... Msg, so the event
+ 		// takes the context of l
+ 		m.Kind = KindDirectLog
+-	case void && m.Recv == TypeEvent:
++	case void && m.Recv == TypeEvent && fn.Name() != "Send":
+ 		m.Kind = KindTerminator
+ 	case m.Recv == TypeNone || m.Result == TypeNone:
+ 		// A function, such as zerolog.New or log.Info, which uses the global

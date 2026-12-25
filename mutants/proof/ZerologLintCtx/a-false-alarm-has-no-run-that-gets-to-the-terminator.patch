@@ -1,0 +1,20 @@
+a false alarm has no run that gets to the terminator
+
+guards.sh reads the files as text, so the bug need not build.
+
+Check: ./proof/guards.sh
+
+diff --git a/proof/ZerologLintCtx/Guards.lean b/proof/ZerologLintCtx/Guards.lean
+--- a/proof/ZerologLintCtx/Guards.lean
++++ b/proof/ZerologLintCtx/Guards.lean
+@@ -181,10 +181,6 @@
+ theorem nilNeutral_needed :
+     ({ Guards.real with nilNeutral := false }).FalseAlarm nilWorld 4 ∧ nilWorld.verdictAt 4 = yes :=
+   Guards.falseAlarm_of_silent (by decide +kernel) (by decide +kernel) (by decide +kernel)
+-
+-/-- A run gets to the terminator of `nilNeutral_needed`. -/
+-theorem nilWorld_defines : nilWorld.Defines 4 :=
+-  Prog.defines_of_defRun (iv := []) (orc := []) (picks := [0, 0, 0, 0, 0, 0]) (by decide +kernel)
+ 
+ /-- ```go
+ zerolog.New(w).Info().Ctx(ctx).Discard() // 0, 1, 2, 3

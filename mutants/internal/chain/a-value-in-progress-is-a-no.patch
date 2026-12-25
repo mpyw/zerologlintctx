@@ -1,0 +1,18 @@
+a value in progress is a no
+
+The trace in progress: memo.go against Cycle.lean.
+
+Check: go test -tags leanmodel -count=1 -run TestTraceMemoAgreesWithLean ./internal/chain
+
+diff --git a/internal/chain/memo.go b/internal/chain/memo.go
+--- a/internal/chain/memo.go
++++ b/internal/chain/memo.go
+@@ -63,7 +63,7 @@
+ 		switch {
+ 		case e.active:
+ 			m.low = min(m.low, e.depth)
+-			return neutral
++			return no
+ 		case e.depth < 0:
+ 			return e.verdict
+ 		case m.holds(e):

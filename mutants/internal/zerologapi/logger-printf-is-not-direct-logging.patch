@@ -1,0 +1,18 @@
+Logger.Printf is not direct logging
+
+The library table: zerologapi.go against Zerolog.lean, on zerolog itself.
+
+Check: go test -tags leanmodel -count=1 -run TestLibraryModelAgreesWithLean ./internal/zerologapi
+
+diff --git a/internal/zerologapi/zerologapi.go b/internal/zerologapi/zerologapi.go
+--- a/internal/zerologapi/zerologapi.go
++++ b/internal/zerologapi/zerologapi.go
+@@ -180,7 +180,7 @@
+ 	}
+ 	void := sig.Results().Len() == 0
+ 	switch {
+-	case void && strings.HasPrefix(fn.Name(), "Print") &&
++	case void && strings.HasPrefix(fn.Name(), "Printl") &&
+ 		(m.Recv == TypeLogger || m.Recv == TypeNone && fn.Pkg().Path() == zerologLogPath):
+ 		// func (l *Logger) Print(v ...interface{}), Printf and Println, log.go,
+ 		// and Print and Printf of log/log.go: l.Debug() ... Msg, so the event

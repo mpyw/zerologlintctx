@@ -1,0 +1,19 @@
+the walk to the returns after a defer drops the receiver past a Phi that took it
+
+A defer in a loop, which the generator does not write, so its fixtures are
+the check (eventQuery.carriedOn).
+
+Check: go test -count=1 -run TestZerolog/deferred .
+
+diff --git a/internal/chain/event.go b/internal/chain/event.go
+--- a/internal/chain/event.go
++++ b/internal/chain/event.go
+@@ -1235,7 +1235,7 @@
+ 		}
+ 		q.ix.work++
+ 		if next != phi && holds(next.Edges[i]) {
+-			via = next
++			_ = next
+ 		}
+ 	}
+ 	if phi.Block() == b && !holds(phi.Edges[i]) && !q.sameEventOn(phi.Edges[i], src) {

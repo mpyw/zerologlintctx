@@ -1,0 +1,17 @@
+Discard returns its receiver
+
+The library table: zerologapi.go against Zerolog.lean, on zerolog itself.
+
+Check: go test -tags leanmodel -count=1 -run TestLibraryModelAgreesWithLean ./internal/zerologapi
+
+diff --git a/internal/zerologapi/zerologapi.go b/internal/zerologapi/zerologapi.go
+--- a/internal/zerologapi/zerologapi.go
++++ b/internal/zerologapi/zerologapi.go
+@@ -137,7 +137,6 @@
+ 	},
+ 	// func (e *Event) Discard() *Event, event.go: disables e and returns nil,
+ 	// not e.
+-	{TypeEvent, "Discard"}: {Kind: KindNil, Recv: TypeEvent, Result: TypeEvent},
+ 	// func (c Context) CreateDict() *Event, context.go: a new event for
+ 	// Context.Dict, with the stack, hooks and context of the Logger of c.
+ 	// LIMITATION: tracing does not follow it back to c, so a dict that carries

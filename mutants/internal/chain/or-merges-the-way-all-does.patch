@@ -1,0 +1,18 @@
+or merges the way all does
+
+The verdict merge: verdict.go against Verdict.all, some and or.
+
+Check: go test -tags leanmodel -count=1 -run TestVerdictMergeAgreesWithLean ./internal/chain
+
+diff --git a/internal/chain/verdict.go b/internal/chain/verdict.go
+--- a/internal/chain/verdict.go
++++ b/internal/chain/verdict.go
+@@ -80,7 +80,7 @@
+ 	if v == yes {
+ 		return yes
+ 	}
+-	return some(slices.Values([]verdict{v, next()}))
++	return all(slices.Values([]verdict{v, next()}))
+ }
+ 
+ // verdictsOf yields the verdict of each value, by trace, one at a time, so

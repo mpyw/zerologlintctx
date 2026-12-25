@@ -1,0 +1,17 @@
+an index that a loop computes again is one value
+
+Check: go test -tags leanmodel -count=1 -run TestProgramAgreesWithLean/through_memory .
+
+diff --git a/internal/ssaflow/store.go b/internal/ssaflow/store.go
+--- a/internal/ssaflow/store.go
++++ b/internal/ssaflow/store.go
+@@ -2637,7 +2637,8 @@
+ 		return okA && okB && va == vb && w.storeVariableOnce(va)
+ 	}
+ 	def, ok := a.(ssa.Instruction)
+-	return !ok || !w.positions.Reaches(def, def)
++	_, _ = def, ok
++	return true
+ }
+ 
+ // storeLoadedVariable returns the local variable that v, a load, reads: its

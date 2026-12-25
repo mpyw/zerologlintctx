@@ -1,0 +1,17 @@
+UpdateContext is no update in place
+
+The library table: zerologapi.go against Zerolog.lean, on zerolog itself.
+
+Check: go test -tags leanmodel -count=1 -run TestLibraryModelAgreesWithLean ./internal/zerologapi
+
+diff --git a/internal/zerologapi/zerologapi.go b/internal/zerologapi/zerologapi.go
+--- a/internal/zerologapi/zerologapi.go
++++ b/internal/zerologapi/zerologapi.go
+@@ -159,7 +159,6 @@
+ 	// func (l *Logger) UpdateContext(update func(c Context) Context), log.go:
+ 	// keeps the fields update writes to l. The context Context.Ctx sets in
+ 	// them is dropped, so l keeps the context it had.
+-	{TypeLogger, "UpdateContext"}: {Kind: KindInPlaceUpdate, Recv: TypeLogger},
+ }
+ 
+ // Classify tells what fn, a declared function or method, does in a log chain.

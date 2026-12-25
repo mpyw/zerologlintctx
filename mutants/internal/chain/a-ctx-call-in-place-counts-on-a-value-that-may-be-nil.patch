@@ -1,0 +1,18 @@
+a Ctx call in place counts on a value that may be nil
+
+What the walk asks of each Ctx call (#416).
+
+Check: go test -tags leanmodel -count=1 -run TestCtxInPlaceAgreesWithLean -rapid.shrinktime=1s -rapid.nofailfile .
+
+diff --git a/internal/chain/event.go b/internal/chain/event.go
+--- a/internal/chain/event.go
++++ b/internal/chain/event.go
+@@ -895,7 +895,7 @@
+ 		return false
+ 	}
+ 	switch {
+-	case len(cc.sources.list) == 1 && !cc.mayNil:
++	case len(cc.sources.list) == 1:
+ 		return true // src alone, which may be one a path picks (see eventPath)
+ 	case q.onCarriedPhi(cc, carried):
+ 		return true

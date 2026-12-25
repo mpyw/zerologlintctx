@@ -1,0 +1,18 @@
+some goes on past a yes
+
+The verdict merge: verdict.go against Verdict.all, some and or.
+
+Check: go test -tags leanmodel -count=1 -run TestVerdictMergeAgreesWithLean ./internal/chain
+
+diff --git a/internal/chain/verdict.go b/internal/chain/verdict.go
+--- a/internal/chain/verdict.go
++++ b/internal/chain/verdict.go
+@@ -66,7 +66,7 @@
+ 	for v := range seq {
+ 		switch v {
+ 		case yes:
+-			return yes
++			result = yes
+ 		case no:
+ 			result = no
+ 		}

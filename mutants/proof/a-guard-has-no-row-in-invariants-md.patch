@@ -1,0 +1,17 @@
+a guard has no row in INVARIANTS.md
+
+guards.sh reads the files as text, so the bug need not build.
+
+Check: ./proof/guards.sh
+
+diff --git a/proof/INVARIANTS.md b/proof/INVARIANTS.md
+--- a/proof/INVARIANTS.md
++++ b/proof/INVARIANTS.md
+@@ -445,7 +445,6 @@
+ | The walk back from a return keeps to the paths that pass the `defer` (`store.go:1993`) | `FalseAlarm` for `e = plain; if c { defer g(); e = ctxEvent }` | `deferThrough_needed` | "the walk back from a return after a defer takes every path" |
+ | A closure that escapes reads every store after it is made (`store.go:1856`, `addStoresAfter`) | `Unsound` for `e = ctxEvent; g := func() { e.Msg("x") }; go g(); e = plain` | `storesAfter_needed` | "a closure that escapes reads what reaches where it is made only" |
+ | The stores after a closure that escapes stop where its variable is made again (`store.go:2811`, `addStoresAfter`) | `FalseAlarm` for `for c { var e; e = plain; e = ctxEvent; go func() { e.Msg("x") }() }` | `loopStops_needed` | "the stores after a closure that escapes go on past where its variable is made again" |
+-| A deferred closure reads a variable declared in a loop as a closure that escapes does (`store.go:1926`, `walkToRuns`) | `Unsound` for `for { var e; e = plain; defer func() { e.Msg("x") }(); if c { e = ctxEvent; return } }`: the closure deferred on the first run reads its own `e` | `loopDefer_needed` | "a deferred closure reads a variable declared in a loop at the returns" |
+ | A walk for a nested closure goes on from where the body that calls it runs (`store.go:2325`, `resolve.go:227`) | `FalseAlarm` for `e = ctxEvent; g := func() { h := func() { e.Msg("x") }; h() }; g()` | `nestedRuns_needed` | "a variable that a nested closure captures is unknown to it" |
+ | The same, for a nested closure that is deferred: the walk back from the returns of the body goes on from where the body runs | `FalseAlarm` for `e = ctxEvent; g := func() { h := func() { e.Msg("x") }; defer h() }; g(); e = plain` | `nestedRuns_deferred_needed` | (the mutant above) |
+ | A walk for a nested closure that escapes goes on from each call of the body that made it with the stores after the call too (`store.go:1936`, `walkToRuns` with `late`) | `Unsound` for `e = ctxEvent; g := func() { go func() { e.Msg("x") }() }; g(); e = plain` | `lateRuns_needed` | "a closure passed on in a body leaves out the stores after a call of the body", "the entry of a body that a closure passed on there walks to is read as for a call" |

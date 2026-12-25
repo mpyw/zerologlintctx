@@ -1,0 +1,18 @@
+a fresh Ctx call in place counts only on the event alone
+
+What the walk asks of each Ctx call (#416).
+
+Check: go test -tags leanmodel -count=1 -run TestCtxInPlaceAgreesWithLean -rapid.shrinktime=1s -rapid.nofailfile .
+
+diff --git a/internal/chain/event.go b/internal/chain/event.go
+--- a/internal/chain/event.go
++++ b/internal/chain/event.go
+@@ -624,7 +624,7 @@
+ // eventQuery.carriedOn).
+ func (q *eventQuery) freshOn(cc *eventCtxCall, src eventSource, carried ssa.Value) bool {
+ 	q.ix.work++
+-	return cc.sources.has(src) && (len(cc.sources.list) == 1 || carried != nil && !q.carriedByMemory(cc, carried)) &&
++	return cc.sources.has(src) && len(cc.sources.list) == 1 &&
+ 		q.runsOf(src).alwaysSameRun(q.ix.ctxRunsOf(cc, src))
+ }
+ 

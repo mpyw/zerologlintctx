@@ -1,0 +1,16 @@
+the stores that reach a read merge with some
+
+Check: go test -tags leanmodel -count=1 -run TestProgramAgreesWithLean/through_memory .
+
+diff --git a/internal/chain/tracing.go b/internal/chain/tracing.go
+--- a/internal/chain/tracing.go
++++ b/internal/chain/tracing.go
+@@ -376,7 +376,7 @@
+ // has none, and a pointer that the resolver could not follow is traced as a
+ // value, through what it points to.
+ func (tr *tracer) traceResolved(sources iter.Seq[ssaflow.Resolved], st traceState) verdict {
+-	return all(func(yield func(verdict) bool) {
++	return some(func(yield func(verdict) bool) {
+ 		for src := range sources {
+ 			if !yield(tr.traceResolvedSource(src, st)) {
+ 				return

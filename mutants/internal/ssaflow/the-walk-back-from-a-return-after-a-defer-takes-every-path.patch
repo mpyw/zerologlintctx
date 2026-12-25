@@ -1,0 +1,19 @@
+the walk back from a return after a defer takes every path
+
+A closure that is only deferred: store.go against the deferred closure in
+Prog.lean (Guards.deferAtReturns, deferThrough).
+
+Check: go test -tags leanmodel -count=1 -run 'TestProgramAgreesWithLean/^through_deferred_closures$' .
+
+diff --git a/internal/ssaflow/store.go b/internal/ssaflow/store.go
+--- a/internal/ssaflow/store.go
++++ b/internal/ssaflow/store.go
+@@ -1990,7 +1990,7 @@
+ 	}
+ 	w.walkStates(rets, storeStates{
+ 		visit:   w.stepAt,
+-		through: walkThrough(d, w.positions),
++		through: nil,
+ 		held:    held,
+ 		stop:    d,
+ 		stopped: stopped,

@@ -1,0 +1,16 @@
+a summary in a group is not walked again on the next pass
+
+Check: go test -count=1 -run 'TestZerolog/^iife$' .
+
+diff --git a/internal/chain/tracing.go b/internal/chain/tracing.go
+--- a/internal/chain/tracing.go
++++ b/internal/chain/tracing.go
+@@ -630,7 +630,7 @@
+ 	case s.depth >= 0:
+ 		sums.low = min(sums.low, s.depth)
+ 		return s.sources
+-	case s.gen == sums.gen:
++	case s.depth < 0:
+ 		sums.low = min(sums.low, s.low)
+ 		return s.sources
+ 	}

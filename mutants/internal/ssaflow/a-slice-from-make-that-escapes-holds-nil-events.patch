@@ -1,0 +1,19 @@
+a slice from make that escapes holds nil events
+
+Only a slice that stays in the function: a call may write one passed to it.
+
+Check: go test -count=1 -run 'TestZerolog/^memory$' .
+
+diff --git a/internal/ssaflow/store.go b/internal/ssaflow/store.go
+--- a/internal/ssaflow/store.go
++++ b/internal/ssaflow/store.go
+@@ -2897,6 +2897,9 @@
+ // pointer to an element.
+ func storeMadeAndKept(root ssa.Value) bool {
+ 	made, isMade := root.(*ssa.MakeSlice)
++	if true {
++		return isMade
++	}
+ 	if !isMade {
+ 		return false
+ 	}

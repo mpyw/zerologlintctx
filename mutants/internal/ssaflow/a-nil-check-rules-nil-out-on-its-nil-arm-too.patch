@@ -1,0 +1,19 @@
+a nil check rules nil out on its nil arm too
+
+The generator puts no Ctx call on the nil arm, and seldom one that a check
+of another value would let count, so the fixtures catch this one.
+
+Check: go test -count=1 -run TestZerolog/inplace .
+
+diff --git a/internal/ssaflow/value.go b/internal/ssaflow/value.go
+--- a/internal/ssaflow/value.go
++++ b/internal/ssaflow/value.go
+@@ -176,7 +176,7 @@
+ 	case token.NEQ:
+ 		return b == pred.Succs[0]
+ 	case token.EQL:
+-		return b == pred.Succs[1]
++		return true
+ 	}
+ 	return false
+ }

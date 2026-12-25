@@ -3,7 +3,7 @@
 Each row is one claim, the theorem that holds it, and the check that ties the
 model to the Go code. `proof/verify.sh` builds the proofs and checks that no
 theorem uses an axiom beyond Lean's standard ones. The Go checks run with
-`go test -tags leanmodel`, and `scripts/controls.sh` seeds a bug under each.
+`go test -tags leanmodel`, and `mutpatch` seeds a bug under each, from `mutants/`.
 
 ## The verdict merge (`ZerologLintCtx/Verdict.lean`, `internal/chain/verdict.go`)
 
@@ -129,14 +129,14 @@ of writes through another reference (#115).
 
 A slice that `make` returns is `root true`, as a variable is: the walk ends
 where it is made, and a read that no store reaches finds its zero value, a nil
-event (`storesReachingPointer`, #411). The control is "a read of a slice that
+event (`storesReachingPointer`, #411). The mutant is "a read of a slice that
 no store reaches is a no". That holds only while the stores of the function
 are the only writes of the slice, which the model takes for every program: the
 function only indexes it, to load or store an element, or passes it to `len`
 or `cap` (`storeMadeAndKept`). The exporter gives no other use of a slice. A
 read of one that is passed to a call, copied into, sub-sliced, captured by a
 closure, or has an element's address taken is a `no`, as before #411. The
-control "a slice from make that escapes holds nil events" seeds that, and the
+mutant "a slice from make that escapes holds nil events" seeds that, and the
 `memory` fixtures for a writer, `copy`, and a sub-slice catch it.
 
 ### What a closure sees
@@ -343,7 +343,7 @@ A body stores nothing, so in a body the walk from the returns, the walk from
 the `defer`, and the walk from the calls all find the same, when each gets to
 the entry of the body. So `Guards.deferAtReturns` and `Guards.deferThrough`
 have no program where they matter for a nested closure. What matters is that
-the walk finds the returns of the body, which the control "the walk to the
+the walk finds the returns of the body, which the mutant "the walk to the
 returns after a defer in a closure finds none" seeds, and that it goes on from
 where the body runs (`nestedRuns_deferred_needed`). `nestDeferWorld_fine`
 shows that `wf` accepts such a program, and that `silent_sound` covers it.
@@ -411,10 +411,10 @@ that the tracer then gets wrong and the real tracer gets right.
 | `Unsound` | Silent for a terminator that some path reaches with no context | A run (`Prog.runPicks`) that gives the terminator's event no context |
 | `FalseAlarm` | Reports a terminator that has context on every path | The real tracer is silent, and `silent_sound` gives the context |
 
-The control seeds the same bug in `internal/chain`. The test beside it must
+The mutant seeds the same bug in `internal/chain`. The test beside it must
 catch it.
 
-| Guard | Without it | Theorem | Control |
+| Guard | Without it | Theorem | Mutant |
 | --- | --- | --- | --- |
 | A trace in progress is `neutral` (`memo.go:64`) | `no` reports every loop whose sources have context. `yes` accepts a cycle that no source feeds | `inProgress_no_wrong`, `inProgress_yes_wrong` | "a value in progress is a no" |
 | A verdict is kept only while its frame is on the stack (`memo.go:69`) | A Phi found `yes` while another was in progress is `yes` again once that one is done, though it is `no` | `keepForever_wrong` | "a verdict kept for a frame is used once the frame is gone" |
@@ -447,14 +447,14 @@ catch it.
 | The stores after a closure that escapes stop where its variable is made again (`store.go:2811`, `addStoresAfter`) | `FalseAlarm` for `for c { var e; e = plain; e = ctxEvent; go func() { e.Msg("x") }() }` | `loopStops_needed` | "the stores after a closure that escapes go on past where its variable is made again" |
 | A deferred closure reads a variable declared in a loop as a closure that escapes does (`store.go:1926`, `walkToRuns`) | `Unsound` for `for { var e; e = plain; defer func() { e.Msg("x") }(); if c { e = ctxEvent; return } }`: the closure deferred on the first run reads its own `e` | `loopDefer_needed` | "a deferred closure reads a variable declared in a loop at the returns" |
 | A walk for a nested closure goes on from where the body that calls it runs (`store.go:2325`, `resolve.go:227`) | `FalseAlarm` for `e = ctxEvent; g := func() { h := func() { e.Msg("x") }; h() }; g()` | `nestedRuns_needed` | "a variable that a nested closure captures is unknown to it" |
-| The same, for a nested closure that is deferred: the walk back from the returns of the body goes on from where the body runs | `FalseAlarm` for `e = ctxEvent; g := func() { h := func() { e.Msg("x") }; defer h() }; g(); e = plain` | `nestedRuns_deferred_needed` | (the control above) |
+| The same, for a nested closure that is deferred: the walk back from the returns of the body goes on from where the body runs | `FalseAlarm` for `e = ctxEvent; g := func() { h := func() { e.Msg("x") }; defer h() }; g(); e = plain` | `nestedRuns_deferred_needed` | (the mutant above) |
 | A walk for a nested closure that escapes goes on from each call of the body that made it with the stores after the call too (`store.go:1936`, `walkToRuns` with `late`) | `Unsound` for `e = ctxEvent; g := func() { go func() { e.Msg("x") }() }; g(); e = plain` | `lateRuns_needed` | "a closure passed on in a body leaves out the stores after a call of the body", "the entry of a body that a closure passed on there walks to is read as for a call" |
 
 The cycle section's hypothesis, that no `some` is on a cycle, is not a guard
 of the tracer. `alt_cycle_entry_matters` shows what it costs when it fails.
 
 `setsCtx` and `receiverState` are functions, not switches. `narrow_needed`
-and `accepts_needed` each change one of them in one way. The other controls
+and `accepts_needed` each change one of them in one way. The other mutants
 in those rows change them in other ways, and `TestTraceStateAgreesWithLean`
 catches each, since it checks both functions on every state and every method.
 The case of `receiverState` for a call that returns nil changes no answer in
@@ -467,9 +467,9 @@ parameter (below).
 
 `proof/guards.sh`, which `verify.sh` runs, fails when a field of `Guards` has
 no theorem here, when a `FalseAlarm` world has no theorem that a run gets to
-it (`Prog.Defines`, such as `nilWorld_defines`), when a row names a control
-that `scripts/controls.sh` does not have, and when a control on the tracer is
-not named in this file. Its controls are "a guard has no theorem that it is
+it (`Prog.Defines`, such as `nilWorld_defines`), when a row names a mutant
+that `mutants/` does not have, and when a mutant of the tracer is
+not named in this file. Its mutants are "a guard has no theorem that it is
 needed", "a false alarm has no run that gets to the terminator" and "a guard
 has no row in INVARIANTS.md".
 
@@ -503,10 +503,10 @@ has no row in INVARIANTS.md".
   is in the model only for one that returns its parameter. A chain on it, a
   Phi, a read back from memory, a call of another func literal, and recursion
   are held to the `iife` fixtures and `TestTraceOrderDoesNotMatter`, and to
-  the controls "a func literal's summary takes a call of a func literal for a
+  the mutants "a func literal's summary takes a call of a func literal for a
   value", "a group of func literals is walked once", "a summary in a group is
   not walked again on the next pass" and "a pointer parameter returned is
-  traced through every call". The control "a summary in a group is dropped
+  traced through every call". The mutant "a summary in a group is dropped
   before the group is done" holds its work, which grew exponentially in the
   size of the group before #462.
 * `Ctx` calls in place, past what the section below covers: an origin in a
@@ -515,7 +515,7 @@ has no row in INVARIANTS.md".
 * Dead-edge pruning (`LiveEdgeValues`) and the frame-scoped memo, which the
   model reads as the trace of `Cycle.lean`, without a memo.
 * The guards of what is not modeled here, and of dead-edge pruning, have no
-  theorem. Their controls run against the fixtures or the oracle.
+  theorem. Their mutants run against the fixtures or the oracle.
 
 ## A silent answer for `Ctx` in place (`InPlace.lean`, `InPlaceGhost.lean`, `InPlaceInv.lean`, `InPlaceSound.lean`, `InPlaceCosts.lean`, `internal/chain/event.go`)
 
@@ -585,8 +585,8 @@ does not have the check. In a loop, the walk from a `defer` can reach a `Ctx`
 call on the root after the loop runs the root again with another event,
 without running the Phi's block again first. Without the check, that call
 counts for the event the deferred Phi still holds
-(`badDeferredCtxOnRootRunAgainInLoop`, and a control in
-`scripts/controls.sh`). A path that runs the Phi's block again drops the Phi
+(`badDeferredCtxOnRootRunAgainInLoop`, and a mutant in
+`mutants/`). A path that runs the Phi's block again drops the Phi
 there (`badDeferredCtxOnChainOfRootOfLaterIteration`). The check costs a false
 positive out of a branch (`limitationDeferredCtxOnChainBeforeJoinInBranch`).
 
@@ -602,7 +602,7 @@ counts as one that is not past the store of what it reads, or when the read
 sees one Phi stored before it (`carriedByMemory`), and the `freshctx` and
 `deferred` fixtures check that.
 
-Each guard of the walk has a control. The in-place model has no switch for
+Each guard of the walk has a mutant. The in-place model has no switch for
 each guard, as `Guards` is for the trace, so no theorem runs the walk without
 one. The Program column names the theorem for the program that an issue
 found, where there is one:
@@ -620,7 +620,7 @@ found, where there is one:
 The differential test reaches each guard whose row names no fixtures. The
 fixtures reach the rest.
 
-| Guard | Program | Control |
+| Guard | Program | Mutant |
 | --- | --- | --- |
 | Without context in the chain, a path that gets to where the event is made fails the walk (`event.go:670`) | | "a path that gets to where the event is made needs no Ctx call" |
 | A fresh `Ctx` call on the event ends the walk (`event.go:663`) | | "a Ctx call given a fresh context in place is passed over", "a fresh Ctx call in place is passed over, against the oracle" |
@@ -708,7 +708,7 @@ The test found #427: the walk to the returns did not carry the receiver, so
 a fresh `Ctx` call on a Phi of two events after the `defer` was passed over.
 It is fixed, with the fixture `badDeferredMsgFreshCtxOnPhiAfterDefer`.
 
-| Guard | Control |
+| Guard | Mutant |
 | --- | --- |
 | The walk from the `defer` carries the receiver, so a fresh `Ctx` call on its Phi counts (`event.go:763`) | "the walk to the returns after a defer drops the receiver" |
 | A path that runs the receiver's Phi again with another event goes on without it, as the Phi holds the event of the next iteration there (`event.go:831`) | "the walk to the returns after a defer carries the receiver past its Phi" |
@@ -728,7 +728,7 @@ reaches it, and `deferred_sound` does not speak about it. The fixtures under
 `// ===== DEFERRED TERMINATORS AND Ctx AFTER THE DEFER =====` in
 `testdata/src/zerolog/deferred` hold them, such as
 `goodDeferredMsgFreshCtxOnLoopPhiLaterIteration` and
-`badDeferredMsgFreshCtxAfterLoopPhiFedBack` (#432). The control "the walk to
+`badDeferredMsgFreshCtxAfterLoopPhiFedBack` (#432). The mutant "the walk to
 the returns after a defer keeps a Phi no path looks at" holds the work of that
 walk, which grew with the cube of the Phis in a loop (#445). It removes no
 guard.

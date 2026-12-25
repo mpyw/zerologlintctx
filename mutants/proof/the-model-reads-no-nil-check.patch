@@ -1,0 +1,16 @@
+the model reads no nil check
+
+Check: go test -tags leanmodel -count=1 -run TestCtxInPlaceAgreesWithLean -rapid.shrinktime=1s -rapid.nofailfile .
+
+diff --git a/proof/Main.lean b/proof/Main.lean
+--- a/proof/Main.lean
++++ b/proof/Main.lean
+@@ -157,7 +157,7 @@
+     | .error _ => pure none
+   return { preds := ← j.getObjValAs? (List Nat) "preds", phis := ← j.getObjValAs? (List Nat) "phis",
+            instrs := ← j.getObjValAs? (List Nat) "instrs", succs := ← j.getObjValAs? (List Nat) "succs",
+-           clo := ← j.getObjValAs? Bool "clo", nonNil }
++           clo := ← j.getObjValAs? Bool "clo", nonNil := none }
+ 
+ /-- A program: its `ops` by id, its `blocks`, the closures that escape
+ (`escapes`, by the block their body starts at), and `terms`, the ids of the

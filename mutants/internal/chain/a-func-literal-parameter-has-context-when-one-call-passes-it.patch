@@ -1,0 +1,19 @@
+a func literal parameter has context when one call passes it
+
+The exporter does not give the body of a func literal, so a terminator on
+its parameter is held to the fixtures.
+
+Check: go test -count=1 -run 'TestZerolog/^iife$' .
+
+diff --git a/internal/chain/tracing.go b/internal/chain/tracing.go
+--- a/internal/chain/tracing.go
++++ b/internal/chain/tracing.go
+@@ -442,7 +442,7 @@
+ 	idx := slices.Index(fn.Params, param)
+ 	// An argument passed on by a recursive call, or a chain of event methods
+ 	// on it, leads back to param, and is neutral as an update in a loop is
+-	return all(verdictsOf(calls, func(call ssa.CallInstruction) verdict {
++	return some(verdictsOf(calls, func(call ssa.CallInstruction) verdict {
+ 		return tr.traceValue(call.Common().Args[idx], st)
+ 	}))
+ }

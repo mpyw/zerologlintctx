@@ -1,0 +1,16 @@
+a group of func literals is walked once
+
+Check: go test -count=1 -run 'TestZerolog/^iife$' .
+
+diff --git a/internal/chain/tracing.go b/internal/chain/tracing.go
+--- a/internal/chain/tracing.go
++++ b/internal/chain/tracing.go
+@@ -645,7 +645,7 @@
+ 		s.gen = passGen
+ 		tr.summarizePass(fn, idx, st, s)
+ 		sums.grew = sums.grew || len(s.sources) > n
+-		if sums.low != depth || !sums.grew {
++		if true {
+ 			break
+ 		}
+ 		sums.gen++

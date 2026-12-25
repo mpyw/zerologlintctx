@@ -1,0 +1,19 @@
+the walk to the returns after a defer drops the receiver
+
+The generator meets the program of #427 on some seeds only, so its fixture
+is the check.
+
+Check: go test -count=1 -run TestZerolog/deferred .
+
+diff --git a/internal/chain/event.go b/internal/chain/event.go
+--- a/internal/chain/event.go
++++ b/internal/chain/event.go
+@@ -1166,7 +1166,7 @@
+ 	if v, ok := instr.(ssa.Value); ok && v == p.undo {
+ 		p.undo = nil // Made again, so a call after is on another event
+ 	}
+-	switch found := q.ctxCallOn(instr, src, p.carried, nil, false); found {
++	switch found := q.ctxCallOn(instr, src, nil, nil, false); found {
+ 	case eventCtxFresh:
+ 		undo := q.valueAt(instr, true)
+ 		if undo == nil || undo != p.undo {

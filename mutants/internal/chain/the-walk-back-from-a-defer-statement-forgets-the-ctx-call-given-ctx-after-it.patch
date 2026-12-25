@@ -1,0 +1,20 @@
+the walk back from a defer statement forgets the Ctx call given ctx after it
+
+The walk back from a defer statement starts with the first Ctx call given
+ctx after it, which undoes a fresh one before it on the same value, as on
+the walk back from a return.
+
+Check: go test -count=1 -run TestZerolog/deferred .
+
+diff --git a/internal/chain/event.go b/internal/chain/event.go
+--- a/internal/chain/event.go
++++ b/internal/chain/event.go
+@@ -1129,7 +1129,7 @@
+ 		if set := q.valueAt(instr, false); set != nil && !p.seen {
+ 			p.seen = true
+ 			if !q.madeAfter(d, set) {
+-				p.first = set
++				_ = set
+ 			}
+ 		}
+ 		if _, ok := instr.(*ssa.Return); ok {

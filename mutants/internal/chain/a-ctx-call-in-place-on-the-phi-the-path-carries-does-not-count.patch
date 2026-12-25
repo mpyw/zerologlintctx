@@ -1,0 +1,16 @@
+a Ctx call in place on the Phi the path carries does not count
+
+Check: go test -tags leanmodel -count=1 -run TestCtxInPlaceAgreesWithLean -rapid.shrinktime=1s -rapid.nofailfile .
+
+diff --git a/internal/chain/event.go b/internal/chain/event.go
+--- a/internal/chain/event.go
++++ b/internal/chain/event.go
+@@ -897,8 +897,6 @@
+ 	switch {
+ 	case len(cc.sources.list) == 1 && !cc.mayNil:
+ 		return true // src alone, which may be one a path picks (see eventPath)
+-	case q.onCarriedPhi(cc, carried):
+-		return true
+ 	case q.byMemory(cc):
+ 		return q.within(cc)
+ 	}

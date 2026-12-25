@@ -1,0 +1,16 @@
+a proof file is not imported
+
+Check: ./proof/verify.sh
+Build: cd proof && lake build ZerologLintCtx
+
+diff --git a/proof/ZerologLintCtx.lean b/proof/ZerologLintCtx.lean
+--- a/proof/ZerologLintCtx.lean
++++ b/proof/ZerologLintCtx.lean
+@@ -2,7 +2,6 @@
+ import ZerologLintCtx.Cycle
+ import ZerologLintCtx.Api
+ import ZerologLintCtx.State
+-import ZerologLintCtx.Zerolog
+ import ZerologLintCtx.Sound
+ import ZerologLintCtx.Value
+ import ZerologLintCtx.Prog

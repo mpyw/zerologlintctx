@@ -1,0 +1,16 @@
+a store to another field or element is one of the values the read sees
+
+Check: go test -tags leanmodel -count=1 -run TestProgramAgreesWithLean/through_memory .
+
+diff --git a/internal/ssaflow/place.go b/internal/ssaflow/place.go
+--- a/internal/ssaflow/place.go
++++ b/internal/ssaflow/place.go
+@@ -198,7 +198,7 @@
+ 		case s.variable() || o.variable():
+ 			cover = coverMay
+ 		case !s.same(o):
+-			return coverNone
++			return coverMay
+ 		}
+ 	}
+ 	return cover

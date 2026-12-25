@@ -1,0 +1,18 @@
+a verdict kept for a frame is used once the frame is gone
+
+The trace in progress: memo.go against Cycle.lean.
+
+Check: go test -tags leanmodel -count=1 -run TestTraceMemoAgreesWithLean ./internal/chain
+
+diff --git a/internal/chain/memo.go b/internal/chain/memo.go
+--- a/internal/chain/memo.go
++++ b/internal/chain/memo.go
+@@ -66,7 +66,7 @@
+ 			return neutral
+ 		case e.depth < 0:
+ 			return e.verdict
+-		case m.holds(e):
++		case e.depth >= 0:
+ 			m.low = min(m.low, e.depth)
+ 			return e.verdict
+ 		}

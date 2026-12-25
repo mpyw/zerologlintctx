@@ -1,0 +1,19 @@
+a closure that is called twice reads what reaches the last call only
+
+A closure that captures: store.go and resolve.go against the call of a closure
+in Prog.lean (Guards.capturedKnown, atCalls, allCalls).
+
+Check: go test -tags leanmodel -count=1 -run 'TestProgramAgreesWithLean/^through_closures$' .
+
+diff --git a/internal/ssaflow/store.go b/internal/ssaflow/store.go
+--- a/internal/ssaflow/store.go
++++ b/internal/ssaflow/store.go
+@@ -1930,7 +1930,7 @@
+ 		return true
+ 	}
+ 	if calls, called := runs.callsOnly(); called {
+-		for _, call := range calls {
++		for _, call := range calls[len(calls)-1:] {
+ 			w.walkBefore(call, st)
+ 			if w.late {
+ 				w.addStoresAfter(call)

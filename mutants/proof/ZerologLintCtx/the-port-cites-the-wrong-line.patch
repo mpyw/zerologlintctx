@@ -1,0 +1,19 @@
+the port cites the wrong line
+
+A citation that is off by one. Every proof still builds with this bug in the
+port, so only the test catches it.
+
+Check: go test -tags leanmodel -count=1 -run TestLibraryModelAgreesWithLean ./internal/zerologapi
+
+diff --git a/proof/ZerologLintCtx/Zerolog.lean b/proof/ZerologLintCtx/Zerolog.lean
+--- a/proof/ZerologLintCtx/Zerolog.lean
++++ b/proof/ZerologLintCtx/Zerolog.lean
+@@ -168,7 +168,7 @@
+ def eventEntries : List Entry := [
+   ev "Enabled" 98 .unrelated .none,
+   ev "Discard" 103 .returnsNil,
+-  ev "Msg" 115 .writes .none,
++  ev "Msg" 116 .writes .none,
+   ev "Send" 125 .writes .none,
+   ev "Msgf" 136 .writes .none,
+   ev "MsgFunc" 143 .writes .none,

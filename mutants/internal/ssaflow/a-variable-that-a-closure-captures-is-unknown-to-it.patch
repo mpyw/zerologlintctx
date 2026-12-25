@@ -1,0 +1,19 @@
+a variable that a closure captures is unknown to it
+
+A closure that captures: store.go and resolve.go against the call of a closure
+in Prog.lean (Guards.capturedKnown, atCalls, allCalls).
+
+Check: go test -tags leanmodel -count=1 -run 'TestProgramAgreesWithLean/^through_closures$' .
+
+diff --git a/internal/ssaflow/resolve.go b/internal/ssaflow/resolve.go
+--- a/internal/ssaflow/resolve.go
++++ b/internal/ssaflow/resolve.go
+@@ -249,7 +249,7 @@
+ 	fn := fv.Parent()
+ 	idx := slices.Index(fn.FreeVars, fv)
+ 	makers := r.Closures.makersOf(fn)
+-	if len(makers) == 0 {
++	if true || len(makers) == 0 {
+ 		return yield(Resolved{}) // A wrapper, such as a method value, made where it cannot be seen
+ 	}
+ 	for _, mc := range makers {

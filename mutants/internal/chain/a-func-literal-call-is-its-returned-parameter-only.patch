@@ -1,0 +1,18 @@
+a func literal call is its returned parameter only
+
+The analyzer on generated programs: tracing.go against Prog.lean.
+
+Check: go test -tags leanmodel -count=1 -failfast -run 'TestProgramAgreesWithLean/^through_func_literals$|TestOrCycleAgreesWithLean' .
+
+diff --git a/internal/chain/tracing.go b/internal/chain/tracing.go
+--- a/internal/chain/tracing.go
++++ b/internal/chain/tracing.go
+@@ -488,7 +488,7 @@
+ 	case src.param != nil:
+ 		return tr.traceResolved(tr.resolver(src.st).ResolveParam(*src.param, call), src.st)
+ 	case src.arg:
+-		return tr.traceValue(traceLiteralArg(src.v, call), src.st)
++		return tr.traceValue(src.v, src.st)
+ 	case src.v == nil:
+ 		return no
+ 	}

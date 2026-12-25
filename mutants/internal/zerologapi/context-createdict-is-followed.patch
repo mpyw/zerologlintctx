@@ -1,0 +1,18 @@
+Context.CreateDict is followed
+
+The library table: zerologapi.go against Zerolog.lean, on zerolog itself.
+
+Check: go test -tags leanmodel -count=1 -run TestLibraryModelAgreesWithLean ./internal/zerologapi
+
+diff --git a/internal/zerologapi/zerologapi.go b/internal/zerologapi/zerologapi.go
+--- a/internal/zerologapi/zerologapi.go
++++ b/internal/zerologapi/zerologapi.go
+@@ -142,7 +142,7 @@
+ 	// Context.Dict, with the stack, hooks and context of the Logger of c.
+ 	// LIMITATION: tracing does not follow it back to c, so a dict that carries
+ 	// a context from Context.Ctx is taken to have none.
+-	{TypeContext, "CreateDict"}: {Recv: TypeContext, Result: TypeEvent, Keeps: AllSources},
++	{TypeContext, "CreateDict"}: {Kind: KindHandoff, Recv: TypeContext, Result: TypeEvent, Keeps: AllSources},
+ 	// func (l Logger) Output(w io.Writer) Logger, log.go: a Logger built with
+ 	// New(w), which keeps the level, sampler, stack, hooks and fields of l, but
+ 	// not the context that Context.Ctx sets.
