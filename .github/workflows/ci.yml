@@ -184,7 +184,7 @@ jobs:
 
       # Some checks have a go test timeout of 20 minutes, which must end first.
       - name: Run mutpatch
-        uses: mpyw/mutpatch@v0.1.1
+        uses: mpyw/mutpatch@v0.2.0
         with:
           shard: ${{ matrix.shard }}
           args: --timeout=25m
