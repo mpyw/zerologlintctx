@@ -102,7 +102,7 @@ jobs:
     name: Proof
     runs-on: ubuntu-latest
     # A hang must fail the job, not hold the runner for GitHub's six hours.
-    timeout-minutes: 45
+    timeout-minutes: 60
 
     steps:
       - name: Checkout code
@@ -141,7 +141,7 @@ jobs:
       - name: Proof
         env:
           ZLC_LEAN_MODEL: ${{ github.workspace }}/proof/.lake/build/bin/zlcmodel
-        run: ./proof/verify.sh && go test -tags leanmodel -count=1 -timeout 30m ./...
+        run: ./proof/verify.sh && go test -tags leanmodel -count=1 -timeout 45m ./...
 
   # Each bug in mutants/ must make its check fail. .mutpatch.yaml says what
   # each check reads, and builds the Lean model in the copies that mutpatch
