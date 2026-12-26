@@ -1,0 +1,18 @@
+a proof skips the kernel's check
+
+Check: ./proof/verify.sh
+Build: cd proof && lake build ZerologLintCtx.Verdict
+
+diff --git a/proof/ZerologLintCtx/Verdict.lean b/proof/ZerologLintCtx/Verdict.lean
+index e9d7f8f2125f..491bf50b3f2e 100644
+--- a/proof/ZerologLintCtx/Verdict.lean
++++ b/proof/ZerologLintCtx/Verdict.lean
+@@ -10,6 +10,8 @@
+ `some` and `or` merge the ways to find one value, any of which will do.
+ Both stop early in Go, and the loops below stop where the Go loops do.
+ -/
++
++set_option debug.skipKernelTC true
+ 
+ namespace ZerologLintCtx
+ 

@@ -1,0 +1,20 @@
+a summary in a group is dropped before the group is done
+
+Before the fix in #462, a summary in a group was found again on each pass
+over the one that read it, which took time exponential in the group's size.
+
+Check: go test -count=1 -run TestManyFuncLiteralsCallingEachOther .
+
+diff --git a/internal/chain/tracing.go b/internal/chain/tracing.go
+index b626ae7be03b..190280370090 100644
+--- a/internal/chain/tracing.go
++++ b/internal/chain/tracing.go
+@@ -674,7 +674,7 @@
+ 		m.low = low
+ 	}
+ 	s.low = low
+-	sums.open = append(sums.open, s)
++	delete(sums.done, s.key)
+ 	sums.low, sums.grew = min(outer, low), outerGrew || sums.grew
+ 	return s.sources
+ }

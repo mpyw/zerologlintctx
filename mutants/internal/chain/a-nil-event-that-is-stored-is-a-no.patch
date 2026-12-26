@@ -1,0 +1,17 @@
+a nil event that is stored is a no
+
+Check: go test -tags leanmodel -count=1 -run TestProgramAgreesWithLean/through_memory .
+
+diff --git a/internal/chain/tracing.go b/internal/chain/tracing.go
+index b626ae7be03b..96b17ca14b4b 100644
+--- a/internal/chain/tracing.go
++++ b/internal/chain/tracing.go
+@@ -394,7 +394,7 @@
+ 	case src.Pointer:
+ 		return tr.traceValue(src.V, st)
+ 	}
+-	return tr.traceSource(src.V, st)
++	return tr.traceValue(src.V, st)
+ }
+ 
+ // resolver returns a resolver for a trace in st. A parameter of a func

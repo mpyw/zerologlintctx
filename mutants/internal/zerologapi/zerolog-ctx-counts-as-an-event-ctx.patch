@@ -1,0 +1,19 @@
+zerolog.Ctx counts as an Event.Ctx
+
+The library table: zerologapi.go against Zerolog.lean, on zerolog itself.
+
+Check: go test -tags leanmodel -count=1 -run TestLibraryModelAgreesWithLean ./internal/zerologapi
+
+diff --git a/internal/zerologapi/zerologapi.go b/internal/zerologapi/zerologapi.go
+index f553449adbe0..406271d498b2 100644
+--- a/internal/zerologapi/zerologapi.go
++++ b/internal/zerologapi/zerologapi.go
+@@ -129,7 +129,7 @@
+ 	},
+ 	// func Ctx(ctx context.Context) *Logger, ctx.go, and log.Ctx, log/log.go:
+ 	// the Logger stored in ctx.
+-	{TypeNone, "Ctx"}: {Kind: KindSource, Result: TypeLogger, Source: SourceStored},
++	{TypeNone, "Ctx"}: {Kind: KindSource, Result: TypeLogger, Source: SourceEvent},
+ 	// func (e *Event) CreateDict() *Event, event.go: a new event for
+ 	// Event.Dict, with the stack, hooks and context of e. Not e itself.
+ 	{TypeEvent, "CreateDict"}: {

@@ -1,0 +1,17 @@
+a deferred terminator counts every fresh Ctx call at each return
+
+Check: go test -count=1 -run TestZerolog/deferred .
+
+diff --git a/internal/chain/event.go b/internal/chain/event.go
+index 6203450a9c47..db179d497844 100644
+--- a/internal/chain/event.go
++++ b/internal/chain/event.go
+@@ -482,7 +482,7 @@
+ // found, but for that.
+ func (q *eventQuery) loggedAt(ret ssa.Instruction) *eventQuery {
+ 	at := *q
+-	at.logAt = ret
++	at.logAt = nil
+ 	at.freshCan = make(map[eventSource]bool)
+ 	return &at
+ }

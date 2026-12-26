@@ -1,0 +1,17 @@
+a func literal's summary takes a call of a func literal for a value
+
+Check: go test -count=1 -run 'TestZerolog/^iife$' .
+
+diff --git a/internal/chain/tracing.go b/internal/chain/tracing.go
+index b626ae7be03b..b247e0b0348b 100644
+--- a/internal/chain/tracing.go
++++ b/internal/chain/tracing.go
+@@ -798,7 +798,7 @@
+ 	case *ssa.Call:
+ 		c, declared := tr.calleeOf(&val.Call)
+ 		if !declared {
+-			return tr.summarizeLiteralCall(val, 0, st, w)
++			return false
+ 		}
+ 		next, ok := st.receiverState(c.api)
+ 		if st.setsCtx(c.api) || !ok || c.Recv == nil || c.Embedded != nil || c.Read != nil ||

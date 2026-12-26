@@ -1,0 +1,17 @@
+a nil edge of a Phi carries the event
+
+Check: go test -tags leanmodel -count=1 -run TestCtxInPlaceAgreesWithLean -rapid.shrinktime=1s -rapid.nofailfile .
+
+diff --git a/internal/chain/event.go b/internal/chain/event.go
+index 6203450a9c47..2ad23b884429 100644
+--- a/internal/chain/event.go
++++ b/internal/chain/event.go
+@@ -1592,7 +1592,7 @@
+ 		if !values[phi] {
+ 			continue
+ 		}
+-		if edge := phi.Edges[i]; ssaflow.IsNilConst(edge) || q.isOther(edge, src, fresh) {
++		if edge := phi.Edges[i]; !ssaflow.IsNilConst(edge) && q.isOther(edge, src, fresh) {
+ 			return false
+ 		}
+ 	}

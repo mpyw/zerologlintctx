@@ -1,0 +1,17 @@
+a chain that has context keeps it past a fresh Ctx call in place
+
+Check: go test -tags leanmodel -count=1 -run TestCtxInPlaceAgreesWithLean -rapid.shrinktime=1s -rapid.nofailfile .
+
+diff --git a/internal/chain/event.go b/internal/chain/event.go
+index 6203450a9c47..716b00e1fb19 100644
+--- a/internal/chain/event.go
++++ b/internal/chain/event.go
+@@ -313,7 +313,7 @@
+ //declscope:shared // tracing.go asks this of each terminator
+ func (ix *eventIndex) eventCtxSetInPlace(c callee, at ssa.Instruction, inChain bool, hasCtx func(ssa.Value) bool) bool {
+ 	calls := ix.ctxCallsIn(at.Parent())
+-	if len(calls.at) == 0 || inChain && !calls.fresh {
++	if len(calls.at) == 0 || inChain {
+ 		return inChain // No Ctx call that changes the context
+ 	}
+ 	q := ix.queryOf(c, at, hasCtx, calls)

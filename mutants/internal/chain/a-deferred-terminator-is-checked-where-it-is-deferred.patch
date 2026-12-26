@@ -1,0 +1,19 @@
+a deferred terminator is checked where it is deferred
+
+A deferred terminator: event.go against Chain.lean (deferredAtReturns_needed).
+
+Check: go test -count=1 -run TestZerolog/deferred .
+
+diff --git a/internal/chain/event.go b/internal/chain/event.go
+index 6203450a9c47..fa181f9760fa 100644
+--- a/internal/chain/event.go
++++ b/internal/chain/event.go
+@@ -324,7 +324,7 @@
+ 	d, deferred := at.(*ssa.Defer)
+ 	for _, src := range q.sources.list {
+ 		var set bool
+-		if deferred {
++		if deferred && false {
+ 			set = q.ctxSetAfterDefer(src, d, before, inChain)
+ 		} else {
+ 			set = q.ctxSetBefore(src, before, nil, inChain)

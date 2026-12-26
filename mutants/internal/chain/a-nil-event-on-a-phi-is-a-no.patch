@@ -1,0 +1,19 @@
+a nil event on a Phi is a no
+
+The analyzer on generated programs: tracing.go against Prog.lean.
+
+Check: go test -tags leanmodel -count=1 -failfast -run 'TestProgramAgreesWithLean/^without_Ctx_calls_on_events$' .
+
+diff --git a/internal/chain/tracing.go b/internal/chain/tracing.go
+index b626ae7be03b..7fb555a2f8df 100644
+--- a/internal/chain/tracing.go
++++ b/internal/chain/tracing.go
+@@ -231,7 +231,7 @@
+ // traceUncached): neutral would be reported, as a value with no source is.
+ func (tr *tracer) traceSource(v ssa.Value, st traceState) verdict {
+ 	if ssaflow.IsNilConst(v) || tr.givesNil(v, st) {
+-		return neutral
++		return no
+ 	}
+ 	return tr.traceValue(v, st)
+ }

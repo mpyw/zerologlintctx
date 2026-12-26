@@ -1,0 +1,21 @@
+the walk back keeps the value of a Ctx call past where it is made again
+
+A Phi made again around a loop holds another event. The model has no loop
+that a theorem is about, and the generator seldom draws the two calls around
+one, so the fixtures catch this one.
+
+Check: go test -count=1 -run TestZerolog/freshctx .
+
+diff --git a/internal/chain/event.go b/internal/chain/event.go
+index 6203450a9c47..14998e8cf082 100644
+--- a/internal/chain/event.go
++++ b/internal/chain/event.go
+@@ -556,7 +556,7 @@
+ // instr makes it, and take the receiver of a Ctx call at instr given the
+ // context in scope as it.
+ func (q *eventQuery) carrySet(instr ssa.Instruction, p *eventPath) {
+-	if v, ok := instr.(ssa.Value); ok && v == p.set {
++	if v, ok := instr.(ssa.Value); ok && v == p.set && false {
+ 		p.set = nil
+ 	}
+ 	if set := q.valueAt(instr, false); set != nil {

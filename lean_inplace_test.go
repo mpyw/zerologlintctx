@@ -158,7 +158,7 @@ func inPlaceProgramShapes(shapes map[string]int, res *programResult) {
 // floors of that shape, 1.2%, hold on all 24, at 1.5% or more. After the
 // shape of #467 joined it, they agree on all 24, and seed 8 still meets every
 // floor, with its two shares there 1.72 and 1.44 times their floors. The
-// controls in scripts/controls.sh run this test with no seed given, and each
+// checks of the mutants in mutants/ run this test with no seed given, and each
 // catches its bug on this one, or on the fixtures it names too.
 const programInPlaceSeed = "8"
 

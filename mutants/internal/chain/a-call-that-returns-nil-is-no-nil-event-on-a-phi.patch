@@ -1,0 +1,19 @@
+a call that returns nil is no nil event on a Phi
+
+Event.Discard returns nil (#406).
+
+Check: go test -tags leanmodel -count=1 -failfast -run TestDiscardAgreesWithLean .
+
+diff --git a/internal/chain/tracing.go b/internal/chain/tracing.go
+index b626ae7be03b..b584aaeced50 100644
+--- a/internal/chain/tracing.go
++++ b/internal/chain/tracing.go
+@@ -230,7 +230,7 @@
+ // Read directly, as the receiver of a call, a nil event is yes (see
+ // traceUncached): neutral would be reported, as a value with no source is.
+ func (tr *tracer) traceSource(v ssa.Value, st traceState) verdict {
+-	if ssaflow.IsNilConst(v) || tr.givesNil(v, st) {
++	if ssaflow.IsNilConst(v) {
+ 		return neutral
+ 	}
+ 	return tr.traceValue(v, st)

@@ -1,0 +1,23 @@
+a Ctx call in place on the root counts for a Phi that does not dominate it
+
+#448: a Ctx call on the root counts for a Phi that is not its own root only
+where the Phi's block dominates the call. Without that, a call on the root
+run again in a loop counts for the event a deferred Phi still holds
+(badDeferredCtxOnRootRunAgainInLoop). The Lean model has no defer in a loop,
+so the fixtures catch this one.
+
+Check: go test -count=1 -run TestZerolog/inplace .
+
+diff --git a/internal/chain/event.go b/internal/chain/event.go
+index 6203450a9c47..f8bd716bbcaa 100644
+--- a/internal/chain/event.go
++++ b/internal/chain/event.go
+@@ -720,7 +720,7 @@
+ 	}
+ 	root := q.ix.rootOf(phi)
+ 	return root == q.ix.rootOf(onPhi) &&
+-		(root == phi || phi.Parent() == cc.call.Parent() && phi.Block().Dominates(cc.call.Block()))
++		true
+ }
+ 
+ // rootOf returns the root of phi: the Phi of events that every edge of phi

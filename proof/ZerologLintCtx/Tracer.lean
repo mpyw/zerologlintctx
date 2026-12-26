@@ -22,7 +22,7 @@ the choices, so that the tracer without one of them is `nodeOfG` with it
 changed, and nothing else. `Guards.real` is the tracer: `nodeOf` is
 `nodeOfG Guards.real`, and so is each claim about the tracer here. `Guards.lean`
 proves for each guard a program that the tracer without it gets wrong, and
-`scripts/controls.sh` seeds the same bug in `internal/chain` under the
+a mutant in `mutants/` seeds the same bug in `internal/chain` under the
 differential test, which must catch it. -/
 
 /-- What the tracer decides, and what its trace state says of a call. A

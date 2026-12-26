@@ -1,0 +1,21 @@
+a func literal call is its returned parameter, or else the argument
+
+Before #441, a func literal call was its returned value, traced through
+every call, or else this call's argument: a merge with some, which a loop
+closes a cycle through.
+
+Check: go test -count=1 -run TestTraceOrderDoesNotMatter .
+
+diff --git a/internal/chain/tracing.go b/internal/chain/tracing.go
+index b626ae7be03b..bb060374d707 100644
+--- a/internal/chain/tracing.go
++++ b/internal/chain/tracing.go
+@@ -488,7 +488,7 @@
+ 	case src.param != nil:
+ 		return tr.traceResolved(tr.resolver(src.st).ResolveParam(*src.param, call), src.st)
+ 	case src.arg:
+-		return tr.traceValue(traceLiteralArg(src.v, call), src.st)
++		return tr.traceValue(src.v, src.st).or(func() verdict { return tr.traceValue(traceLiteralArg(src.v, call), src.st) })
+ 	case src.v == nil:
+ 		return no
+ 	}

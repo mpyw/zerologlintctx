@@ -1,0 +1,20 @@
+a nil check of another value rules nil out
+
+The generator puts no Ctx call on the nil arm, and seldom one that a check
+of another value would let count, so the fixtures catch this one.
+
+Check: go test -count=1 -run TestZerolog/inplace .
+
+diff --git a/internal/ssaflow/value.go b/internal/ssaflow/value.go
+index 43c09f7ae148..6641a84fff0c 100644
+--- a/internal/ssaflow/value.go
++++ b/internal/ssaflow/value.go
+@@ -169,7 +169,7 @@
+ 		return false
+ 	}
+ 	cmp, ok := br.Cond.(*ssa.BinOp)
+-	if !ok || (cmp.X != v || !IsNilConst(cmp.Y)) && (cmp.Y != v || !IsNilConst(cmp.X)) {
++	if !ok || !IsNilConst(cmp.Y) && !IsNilConst(cmp.X) {
+ 		return false
+ 	}
+ 	switch cmp.Op {

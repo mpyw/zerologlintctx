@@ -1,0 +1,20 @@
+an element read at another index can be the latest run after the event is made again
+
+An origin in a loop, which the Lean model does not have, so the fixtures
+and the oracle are the checks (#451).
+
+Check: go test -count=1 -run TestZerolog/inplace .
+
+diff --git a/internal/chain/event.go b/internal/chain/event.go
+index 6203450a9c47..04220b0075b9 100644
+--- a/internal/chain/event.go
++++ b/internal/chain/event.go
+@@ -2574,7 +2574,7 @@
+ 			case st == nil:
+ 			case st.other:
+ 				// The closest read to the receiver tells which element it is
+-				latest := state.canBeLatest() && g.reachesFrom(st.after, st.read, origin)
++				latest := state.canBeLatest()
+ 				next = eventRunState{run: eventRunAny, at: st.at, variable: st.variable, latest: latest}
+ 			case next.canBeLatest() && !g.reachesFrom(st.after, st.read, origin):
+ 				next = next.notLatest()

@@ -1,0 +1,18 @@
+a chain call keeps every source
+
+The trace state: tracing.go against State.lean.
+
+Check: go test -tags leanmodel -count=1 -run TestTraceStateAgreesWithLean ./internal/chain
+
+diff --git a/internal/chain/tracing.go b/internal/chain/tracing.go
+index b626ae7be03b..e858c4539dcf 100644
+--- a/internal/chain/tracing.go
++++ b/internal/chain/tracing.go
+@@ -70,7 +70,6 @@
+ 		// Nothing is made from the receiver: the result is nil
+ 	case m.Recv == st.typ:
+ 		if m.Kind == zerologapi.KindChain {
+-			st.accepts &= m.Keeps
+ 		}
+ 		return st, true
+ 	case m.Kind == zerologapi.KindHandoff &&

@@ -1,0 +1,21 @@
+the walk to the returns after a defer in a closure finds none
+
+A nested closure that is deferred: store.go against Prog.deferOut. The walk
+for it goes back from the returns of the body that deferred it.
+
+Check: go test -tags leanmodel -count=1 -timeout 20m -run 'TestProgramAgreesWithLean/^through_nested_deferred_closures$' .
+
+diff --git a/internal/ssaflow/store.go b/internal/ssaflow/store.go
+index 69f2c8eee84a..cc2e37596ed1 100644
+--- a/internal/ssaflow/store.go
++++ b/internal/ssaflow/store.go
+@@ -2005,6 +2005,9 @@
+ func storeReturnsAfter(d *ssa.Defer, positions Positions) []ssa.Instruction {
+ 	var rets []ssa.Instruction
+ 	fn := d.Parent()
++	if fn.Parent() != nil {
++		return nil
++	}
+ 	for _, b := range fn.Blocks {
+ 		ret, isReturn := b.Instrs[len(b.Instrs)-1].(*ssa.Return)
+ 		if !isReturn || b == fn.Recover {

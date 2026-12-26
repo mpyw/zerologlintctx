@@ -1,0 +1,20 @@
+an edge with context of its own ends a path before a fresh Ctx call
+
+#414: the differential test meets it on some seeds only, not on its own
+since the shape of #431 joined the generator, so the fixtures check it too.
+
+Check: go test -tags leanmodel -count=1 -run 'TestCtxInPlaceAgreesWithLean|TestZerolog/inplace' -rapid.shrinktime=1s -rapid.nofailfile .
+
+diff --git a/internal/chain/event.go b/internal/chain/event.go
+index 6203450a9c47..72e9733525b9 100644
+--- a/internal/chain/event.go
++++ b/internal/chain/event.go
+@@ -1652,7 +1652,7 @@
+ 			return false
+ 		}
+ 	}
+-	return (len(sources.list) > 0 && !sources.has(src)) || q.hasCtx(v) && !q.freshCallCanRunOn(src)
++	return (len(sources.list) > 0 && !sources.has(src)) || q.hasCtx(v)
+ }
+ 
+ // freshCallCanRunOn reports whether a Ctx call of the function given a fresh

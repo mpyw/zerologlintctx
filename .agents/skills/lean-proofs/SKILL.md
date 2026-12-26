@@ -12,9 +12,9 @@ The plan is the roadmap issue, mpyw/zerologlintctx#404. `proof/INVARIANTS.md` li
 | Command | What it does |
 | --- | --- |
 | `cd proof && lake build` | Builds the proofs and `zlcmodel`, the model as a program |
-| `./proof/verify.sh` | Checks that every file is imported and that each guard has its theorem, row and control (`guards.sh`), builds, then checks that every theorem uses the standard axioms only. Rerun `./proof/theorems.sh` into `proof/Axioms.lean` below its header when a theorem is added |
+| `./proof/verify.sh` | Checks that every file is imported and that each guard has its theorem, row and mutant (`guards.sh`), builds, then checks that every theorem uses the standard axioms only. Rerun `./proof/theorems.sh` into `proof/Axioms.lean` below its header when a theorem is added |
 | `ZLC_LEAN_MODEL=$PWD/proof/.lake/build/bin/zlcmodel go test -tags leanmodel -count=1 -timeout 30m ./...` | The differential tests. A missing binary fails them |
-| `./scripts/controls.sh` | Seeds one bug at a time, and requires a check to catch each |
+| `mutpatch` | Seeds each bug in `mutants/`, one at a time, and requires its check to catch it. `mutpatch --run REGEXP` runs only the mutants that match |
 | `TestProgramAgreesWithLean` (root package) | Generates programs, reads their SSA into `Prog` (`lean_export_test.go`), and holds the analyzer to `Prog.verdictAt`. A shape that has no floor in `requireProgramFloors` is not tested |
 | `TestCtxInPlaceAgreesWithLean` (root package) | Generates functions with `Ctx` calls in place with `pgregory.net/rapid` (`lean_inplace_test.go`), and holds the analyzer to `Prog.silentAt`, or `Prog.silentDeferred` for a deferred terminator. A failing batch shrinks to one small function. Each guard of the walk has a floor |
 
@@ -34,7 +34,7 @@ A check whose outcome is fixed in advance makes soundness trivial. A chain is a 
 
 When the tracer has a guard, such as taking a value in progress for `neutral`, also prove that the guard is needed, with a concrete world where the unguarded version is wrong (`Cycle.inProgress_no_wrong`: taking it for `no` reports every loop whose sources all have context; `Cycle.inProgress_yes_wrong`: taking it for `yes` accepts a cycle that no source feeds). Without the counterexample, a reader can't tell whether the guard matters.
 
-The guards of the tracer on a program are the fields of `Guards` (`Tracer.lean`), and `Guards.real` is the tracer. To add a guard, give it a field, read it where `nodeOfT` (or `Prog.effG`, for the walk of memory) makes the choice, and prove a program in `Guards.lean` that the tracer without it gets wrong. `Guards.Unsound` is a silent terminator that a run reaches with no context (`Guards.unsound_of_badRun`, with the run as `Prog.runPicks` picks). `Guards.FalseAlarm` is a reported terminator that has context on every path (`Guards.falseAlarm_of_silent`, from `silent_sound`). That holds of a value no run gets to, so also prove that a run gets to it (`Prog.Defines`, `Prog.defines_of_defRun`, such as `nilWorld_defines`). Then add its row to the guard table of `proof/INVARIANTS.md`, and seed the same bug in `scripts/controls.sh`. `proof/guards.sh`, which `verify.sh` runs, fails when one of these is missing, and when a control on the tracer is not named in `proof/INVARIANTS.md`. A guard that the Go code has and no field names is a choice the model does not vary, and `proof/INVARIANTS.md` lists it as not modeled.
+The guards of the tracer on a program are the fields of `Guards` (`Tracer.lean`), and `Guards.real` is the tracer. To add a guard, give it a field, read it where `nodeOfT` (or `Prog.effG`, for the walk of memory) makes the choice, and prove a program in `Guards.lean` that the tracer without it gets wrong. `Guards.Unsound` is a silent terminator that a run reaches with no context (`Guards.unsound_of_badRun`, with the run as `Prog.runPicks` picks). `Guards.FalseAlarm` is a reported terminator that has context on every path (`Guards.falseAlarm_of_silent`, from `silent_sound`). That holds of a value no run gets to, so also prove that a run gets to it (`Prog.Defines`, `Prog.defines_of_defRun`, such as `nilWorld_defines`). Then add its row to the guard table of `proof/INVARIANTS.md`, and seed the same bug as a patch in `mutants/`. `proof/guards.sh`, which `verify.sh` runs, fails when one of these is missing, and when a control on the tracer is not named in `proof/INVARIANTS.md`. A guard that the Go code has and no field names is a choice the model does not vary, and `proof/INVARIANTS.md` lists it as not modeled.
 
 ## Prove the walk finds what a run left
 
@@ -93,7 +93,7 @@ A soundness theorem rests on two ports. Each port needs a differential test on g
 | The answer for a deferred terminator, at the returns | `ctxSetAfterDefer` | `TestCtxInPlaceAgreesWithLean`, `lean_inplace_test.go` |
 | The analyzer, `Classify` included | zerolog, run on generated programs | `TestOracle`, `oracle_test.go` (build tag `oracle`). It tests the Go code, not the port: the port is tied to zerolog by reading, by the `file:line` check, and by `TestLibraryModelAgreesWithLean` against `Classify` |
 
-Expose each in `Main.lean`. Seed a bug in `scripts/controls.sh` that each test must catch. Don't change a ported definition to make a proof easier. Prove a lemma about it instead.
+Expose each in `Main.lean`. Add a patch to `mutants/` with a bug that each test must catch. Don't change a ported definition to make a proof easier. Prove a lemma about it instead.
 
 A generator must vary every input the code branches on, and give a floor that fails the test when a shape is never generated: `TestTraceMemoAgreesWithLean` requires cycles, self loops, empty Phis, shared sources, and nodes traced again after their frame was done. Without the floor, a branch no input reaches passes every run.
 

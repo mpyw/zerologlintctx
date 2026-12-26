@@ -1,0 +1,20 @@
+the walk to the returns after a defer takes an event made in a loop for the deferred one
+
+A defer in a loop, which the generator does not write, so its fixtures are
+the check (eventQuery.carriedOn).
+
+Check: go test -count=1 -run TestZerolog/deferred .
+
+diff --git a/internal/chain/event.go b/internal/chain/event.go
+index 6203450a9c47..c289ab37ac6a 100644
+--- a/internal/chain/event.go
++++ b/internal/chain/event.go
+@@ -1321,7 +1321,7 @@
+ // made, then has that event in v.
+ func (q *eventQuery) sameEventOn(v ssa.Value, src eventSource) bool {
+ 	sources := q.ix.sourcesOf(v)
+-	return src.v != nil && len(sources.list) == 1 && sources.has(src) && q.ix.loopOrigin(src, q.fn) == nil
++	return src.v != nil && len(sources.list) == 1 && sources.has(src)
+ }
+ 
+ // defOf returns the instruction of the function that makes src, or nil when

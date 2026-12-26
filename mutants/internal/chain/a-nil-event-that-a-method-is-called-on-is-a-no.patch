@@ -1,0 +1,19 @@
+a nil event that a method is called on is a no
+
+A nil event read directly logs nothing, so it is yes (#406).
+
+Check: go test -count=1 -run TestZerolog/variables .
+
+diff --git a/internal/chain/tracing.go b/internal/chain/tracing.go
+index b626ae7be03b..d968a3cb4101 100644
+--- a/internal/chain/tracing.go
++++ b/internal/chain/tracing.go
+@@ -176,7 +176,7 @@
+ 	call, ok := v.(*ssa.Call)
+ 	if !ok {
+ 		if ssaflow.IsNilConst(v) && st.typ == zerologapi.TypeEvent {
+-			return yes // A nil event logs nothing
++			return no // A nil event logs nothing
+ 		}
+ 		return tr.traceCommon(v, st)
+ 	}

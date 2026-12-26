@@ -1,0 +1,21 @@
+a Ctx call on what Discard returns counts for the event it ran on
+
+#442: Event.Discard returns nil, and disables the event it runs on, but
+zerolog runs the hooks on a disabled event, with no context. The rule before
+#433 took what Discard returns for that event, so a Ctx call on a Phi of it
+counted. The generator puts no Discard and Ctx call on one event in a row
+often enough, so the fixtures catch it.
+
+Check: go test -count=1 -run 'TestZerolog/(inplace|deferred)' .
+
+diff --git a/internal/chain/callee.go b/internal/chain/callee.go
+index b0c420ba072c..2a24892f52e9 100644
+--- a/internal/chain/callee.go
++++ b/internal/chain/callee.go
+@@ -58,5 +58,5 @@
+ //
+ //declscope:shared // event.go follows a chain of methods on one event back by it
+ func (c callee) returnsSameEvent() bool {
+-	return c.api.Recv == zerologapi.TypeEvent && c.api.SameAsRecv
++	return c.api.Recv == zerologapi.TypeEvent && (c.api.SameAsRecv || c.api.Kind == zerologapi.KindNil)
+ }

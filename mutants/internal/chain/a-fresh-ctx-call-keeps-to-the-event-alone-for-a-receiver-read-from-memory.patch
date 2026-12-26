@@ -1,0 +1,20 @@
+a fresh Ctx call keeps to the event alone for a receiver read from memory
+
+A receiver read from memory, which the Lean model has none of, so the
+fixtures are the check (#431).
+
+Check: go test -count=1 -run 'TestZerolog/(freshctx|deferred)' .
+
+diff --git a/internal/chain/event.go b/internal/chain/event.go
+index 6203450a9c47..1f5c6aec1cb6 100644
+--- a/internal/chain/event.go
++++ b/internal/chain/event.go
+@@ -624,7 +624,7 @@
+ // eventQuery.carriedOn).
+ func (q *eventQuery) freshOn(cc *eventCtxCall, src eventSource, carried ssa.Value) bool {
+ 	q.ix.work++
+-	return cc.sources.has(src) && (len(cc.sources.list) == 1 || carried != nil && !q.carriedByMemory(cc, carried)) &&
++	return cc.sources.has(src) && (len(cc.sources.list) == 1 || carried != nil && !q.byMemory(cc)) &&
+ 		q.runsOf(src).alwaysSameRun(q.ix.ctxRunsOf(cc, src))
+ }
+ 

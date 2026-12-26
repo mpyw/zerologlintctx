@@ -1,0 +1,19 @@
+a read of a slice that no store reaches is a no
+
+A slice that make returns holds nil events, as a variable does (#411).
+
+Check: go test -tags leanmodel -count=1 -run TestProgramAgreesWithLean/through_memory .
+
+diff --git a/internal/ssaflow/store.go b/internal/ssaflow/store.go
+index 69f2c8eee84a..4b153829a0ba 100644
+--- a/internal/ssaflow/store.go
++++ b/internal/ssaflow/store.go
+@@ -162,7 +162,7 @@
+ 		w.walkToRead(read)
+ 	}
+ 	if r.isEmpty() {
+-		return r, storeMadeAndKept(at.root) // Its elements are nil until a store (#411)
++		return r, false // Its elements are nil until a store (#411)
+ 	}
+ 	r.unknown = r.unknown || w.pointer.unseen
+ 	return r, true

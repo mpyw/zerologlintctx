@@ -1,0 +1,19 @@
+the trace follows the receiver of a call that returns nil
+
+Event.Discard returns nil (#406).
+
+Check: go test -tags leanmodel -count=1 -run TestTraceStateAgreesWithLean ./internal/chain
+
+diff --git a/internal/chain/tracing.go b/internal/chain/tracing.go
+index b626ae7be03b..5bd9d9119537 100644
+--- a/internal/chain/tracing.go
++++ b/internal/chain/tracing.go
+@@ -66,8 +66,6 @@
+ // one is a method of the other, which the first case follows.
+ func (st traceState) receiverState(m zerologapi.Method) (traceState, bool) {
+ 	switch {
+-	case m.Kind == zerologapi.KindNil:
+-		// Nothing is made from the receiver: the result is nil
+ 	case m.Recv == st.typ:
+ 		if m.Kind == zerologapi.KindChain {
+ 			st.accepts &= m.Keeps

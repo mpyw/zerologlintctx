@@ -1,0 +1,19 @@
+the model takes a call that returns nil for no nil event
+
+Event.Discard returns nil (#406).
+
+Check: go test -tags leanmodel -count=1 -failfast -run TestDiscardAgreesWithLean .
+
+diff --git a/proof/ZerologLintCtx/Tracer.lean b/proof/ZerologLintCtx/Tracer.lean
+index fb8770efac89..ac5de9b33ffc 100644
+--- a/proof/ZerologLintCtx/Tracer.lean
++++ b/proof/ZerologLintCtx/Tracer.lean
+@@ -229,7 +229,7 @@
+ traced as it is (`traceValue`), so a nil event that a method is called on is a
+ `yes`: it logs nothing, and `neutral` there would be reported. -/
+ def Prog.edgeNodeG (gd : Guards) (p : Prog) (x : Nat) (st : TraceState) : Nat :=
+-  nodeId x st (gd.nilNeutral && (p.ops[x]? == some .nilConst || p.givesNil x))
++  nodeId x st (gd.nilNeutral && (p.ops[x]? == some .nilConst))
+ 
+ /-- `edgeNodeG` for the tracer. -/
+ def Prog.edgeNode (p : Prog) (x : Nat) (st : TraceState) : Nat := p.edgeNodeG Guards.real x st

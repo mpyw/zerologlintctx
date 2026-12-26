@@ -1,0 +1,16 @@
+the walk to the returns after a defer undoes a fresh Ctx call after a Ctx call on another value
+
+Check: go test -count=1 -run TestZerolog/deferred .
+
+diff --git a/internal/chain/event.go b/internal/chain/event.go
+index 6203450a9c47..6372ce483f8a 100644
+--- a/internal/chain/event.go
++++ b/internal/chain/event.go
+@@ -1180,7 +1180,6 @@
+ 			if set == p.undo {
+ 				p.found = p.before
+ 			}
+-			p.undo = nil
+ 		}
+ 	}
+ }

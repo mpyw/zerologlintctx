@@ -1,0 +1,48 @@
+# mutpatch seeds each bug in mutants/, and requires its check to fail.
+# https://github.com/mpyw/mutpatch
+env:
+  # The tests with the leanmodel tag fail when this is not set, or not there.
+  ZLC_LEAN_MODEL: $MUTPATCH_ROOT/proof/.lake/build/bin/zlcmodel
+
+checks:
+  # The Go code against the Lean model. zlcmodel is built with the bug before
+  # each check, so a bug in a Lean file must still build: the test must catch it,
+  # not lake build. No build output is copied from the checkout, since it would
+  # be an input, and lose the results when only it differs.
+  #
+  # TestCtxInPlaceAgreesWithLean holds event.go to InPlace.lean, both ways. It
+  # stops at its first failing case. With -rapid.shrinktime=1s it shrinks that
+  # for a second at most, and with -rapid.nofailfile it writes no file.
+  #
+  # A check of TestProgramAgreesWithLean names one subtest, since each check
+  # also runs without a bug, and all subtests together take over 10 minutes.
+  - match: ^go test -tags leanmodel
+    packages: [., ./internal/chain, ./internal/zerologapi]
+    tags: leanmodel
+    files:
+      - proof/Main.lean
+      - proof/ZerologLintCtx.lean
+      - proof/ZerologLintCtx
+      - proof/lakefile.toml
+      - proof/lake-manifest.json
+      - proof/lean-toolchain
+    build: cd proof && lake build zlcmodel
+
+  # The oracle: the analyzer against what the generated programs log when they
+  # run on zerolog, apart from the Lean model (oracle_test.go). It reads the
+  # zerolog version from the testdata of zerologapi.
+  - match: go test -tags oracle .* \.$
+    packages: [.]
+    tags: oracle
+    files: [internal/zerologapi/testdata]
+
+  # The fixtures. The tests of internal/chain read the zerolog stub in them.
+  - match: ^go test -count=1 .* (\.\S*)$
+    packages: [$1]
+    files: [testdata/src]
+
+  # guards.sh, which verify.sh runs, reads the names of the mutants. mutpatch
+  # keeps them out of a copy unless it is told to add them.
+  - match: ^\./proof/(verify|guards)\.sh$
+    files: [proof]
+    copy: [mutants]

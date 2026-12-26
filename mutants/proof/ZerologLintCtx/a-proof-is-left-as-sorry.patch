@@ -1,0 +1,18 @@
+a proof is left as sorry
+
+Check: ./proof/verify.sh
+Build: cd proof && lake build ZerologLintCtx.Verdict
+
+diff --git a/proof/ZerologLintCtx/Verdict.lean b/proof/ZerologLintCtx/Verdict.lean
+index e9d7f8f2125f..48b89a45f742 100644
+--- a/proof/ZerologLintCtx/Verdict.lean
++++ b/proof/ZerologLintCtx/Verdict.lean
+@@ -195,7 +195,7 @@
+   cases a <;> rfl
+ 
+ theorem swap_swap (a : Verdict) : swap (swap a) = a := by
+-  cases a <;> rfl
++  sorry
+ 
+ /-- `some` is `all` with `yes` and `no` exchanged: each fact about one is a
+ fact about the other. -/

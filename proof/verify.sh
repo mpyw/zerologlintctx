@@ -81,7 +81,7 @@ if [ "$status" -ne 0 ]; then
 fi
 
 # Each guard of the tracer needs a theorem that it is needed, a row in
-# INVARIANTS.md, and a control.
+# INVARIANTS.md, and a mutant.
 ./guards.sh
 
 lake build

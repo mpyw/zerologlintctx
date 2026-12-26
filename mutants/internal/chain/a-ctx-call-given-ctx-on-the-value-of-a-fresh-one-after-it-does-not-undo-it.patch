@@ -1,0 +1,23 @@
+a Ctx call given ctx on the value of a fresh one after it does not undo it
+
+#467: a Ctx call given the context in scope on the same value after a fresh
+one undoes it. This is the rule before #467. The generator draws the shape,
+and the fixtures have the issue's programs. The Lean model's own ctxCallOn
+with that rule does not build: inPlace_undoFresh_silent and
+deferred_undoFresh_silent decide their programs are silent.
+
+Check: go test -tags leanmodel -count=1 -run 'TestCtxInPlaceAgreesWithLean|TestZerolog/freshctx' -rapid.shrinktime=1s -rapid.nofailfile .
+
+diff --git a/internal/chain/event.go b/internal/chain/event.go
+index 6203450a9c47..76989c67eac8 100644
+--- a/internal/chain/event.go
++++ b/internal/chain/event.go
+@@ -537,7 +537,7 @@
+ // A Phi is made again where its block runs, as around a loop, and then holds
+ // another event.
+ func (cc *eventCtxCall) undoneBy(set ssa.Value) bool {
+-	return set != nil && cc.value == set
++	return false
+ }
+ 
+ // valueAt returns the receiver of the Ctx call at instr given a fresh

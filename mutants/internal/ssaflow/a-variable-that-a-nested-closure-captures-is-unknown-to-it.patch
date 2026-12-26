@@ -1,0 +1,22 @@
+a variable that a nested closure captures is unknown to it
+
+A nested closure: resolve.go against Prog.topOf (Guards.nestedRuns). The
+walk for it gets back to the entry of the body that calls it, and goes on
+from where that body runs through the variable that body captures.
+
+Check: go test -tags leanmodel -count=1 -timeout 20m -run 'TestProgramAgreesWithLean/^through_nested_closures$' .
+
+diff --git a/internal/ssaflow/resolve.go b/internal/ssaflow/resolve.go
+index c6085d13566a..190a79dc3455 100644
+--- a/internal/ssaflow/resolve.go
++++ b/internal/ssaflow/resolve.go
+@@ -253,6 +253,9 @@
+ 		return yield(Resolved{}) // A wrapper, such as a method value, made where it cannot be seen
+ 	}
+ 	for _, mc := range makers {
++		if mc.Parent().Parent() != nil {
++			return yield(Resolved{})
++		}
+ 		stored := storesReachingClosure(mc.Bindings[idx], path, mc, late, r.Positions)
+ 		if !r.yieldWalked(Place{root: mc.Bindings[idx], path: path}, mc.Parent(), nil, stored, yield) {
+ 			return false

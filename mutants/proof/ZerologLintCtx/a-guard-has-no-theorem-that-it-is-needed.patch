@@ -1,0 +1,18 @@
+a guard has no theorem that it is needed
+
+guards.sh reads the files as text, so the bug need not build.
+
+Check: ./proof/guards.sh
+
+diff --git a/proof/ZerologLintCtx/Tracer.lean b/proof/ZerologLintCtx/Tracer.lean
+index fb8770efac89..e36dbe7b6980 100644
+--- a/proof/ZerologLintCtx/Tracer.lean
++++ b/proof/ZerologLintCtx/Tracer.lean
+@@ -124,6 +124,7 @@
+   for a closure that escapes there (#473). When false, it goes on from each
+   call only, as for a read in that body. -/
+   lateRuns : Bool
++  lateRunsAgain : Bool
+ 
+ /-- The tracer. -/
+ def Guards.real : Guards where

@@ -44,7 +44,7 @@ golangci-lint run ./...
 scripts/corpus.sh
 
 # Build the Lean proofs, check their axioms, and check that each guard of the
-# tracer has a theorem, a row in proof/INVARIANTS.md and a control
+# tracer has a theorem, a row in proof/INVARIANTS.md and a mutant
 ./proof/verify.sh
 
 # Hold the Go code to the Lean model, on generated inputs
@@ -53,13 +53,8 @@ ZLC_LEAN_MODEL=$PWD/proof/.lake/build/bin/zlcmodel go test -tags leanmodel -coun
 # Run the generated programs on zerolog, and hold the analyzer to what they log
 go test -tags oracle -count=1 -run TestOracle -v .
 
-# Seed a bug under each check, and require the check to catch it. Bugs in Go
-# files go through -overlay, ZLC_CONTROLS_JOBS at once (default: the CPU count).
-# ZLC_CONTROLS_FILTER, a bash regex, runs only the controls it matches.
-# ZLC_CONTROLS_SHARD=k/n runs every n-th control from the k-th, as CI does.
-# It prints a line as each control finishes, with its time, then the outcomes
-# in file order. A check that times out is INCONCLUSIVE, not caught
-./scripts/controls.sh
+# Seed each bug in mutants/, and require its check to catch it (see Mutants)
+mutpatch --timeout 25m
 ```
 
 > [!IMPORTANT]
@@ -139,10 +134,26 @@ All fixture packages import the same zerolog stub under `testdata/src/github.com
 
 ## Lean Proofs
 
-`proof/` proves the order facts of the verdict merge, when a trace in progress may be taken as `neutral`, what zerolog does with a context, that a silent terminator has context on every path, and a deferred one at each return when every call before it returns, with events and Loggers held in fields, elements, behind pointers and in variables that a closure captures, called or deferred, and, for each guard of the tracer, a program that the tracer without it gets wrong. Go tests under the build tag `leanmodel` hold `internal/chain` and `internal/zerologapi` to that model on generated inputs, and the analyzer to its trace on generated programs (`lean_program_test.go`), and `scripts/controls.sh` seeds a bug under each. Read [the lean-proofs skill](./.agents/skills/lean-proofs/SKILL.md) before changing `proof/`, and [proof/INVARIANTS.md](./proof/INVARIANTS.md) for what is claimed.
+`proof/` proves the order facts of the verdict merge, when a trace in progress may be taken as `neutral`, what zerolog does with a context, that a silent terminator has context on every path, and a deferred one at each return when every call before it returns, with events and Loggers held in fields, elements, behind pointers and in variables that a closure captures, called or deferred, and, for each guard of the tracer, a program that the tracer without it gets wrong. Go tests under the build tag `leanmodel` hold `internal/chain` and `internal/zerologapi` to that model on generated inputs, and the analyzer to its trace on generated programs (`lean_program_test.go`), and `mutpatch` seeds a bug under each, from `mutants/`. Read [the lean-proofs skill](./.agents/skills/lean-proofs/SKILL.md) before changing `proof/`, and [proof/INVARIANTS.md](./proof/INVARIANTS.md) for what is claimed.
 
 - A new zerolog function or method that handles an Event, a Logger or a Context fails `TestLibraryModelAgreesWithLean` until `proof/ZerologLintCtx/Zerolog.lean` ports it from zerolog's source, with its `file:line`.
 - The tests run zerolog's code, loaded from the module cache. They run in a sandbox without a network, like the tests of any third-party code.
+
+## Mutants
+
+Each file in `mutants/` is a bug as a patch, with a name and the check that must catch it above the diff. [mutpatch](https://github.com/mpyw/mutpatch) seeds one at a time in a copy of the repository, and `mise install` installs it. `.mutpatch.yaml` says what each check reads.
+
+| Command | What it does |
+|---|---|
+| `mutpatch --timeout 25m` | Run all of them. Some checks have a `go test -timeout` of 20 minutes, which must end first |
+| `mutpatch --run 'store\.go' --timeout 25m` | Only the mutants whose path, name, check or diff matches |
+| `mutpatch --list` | Print the names |
+
+- Each check also runs without the bug. One that fails there is `BROKEN`.
+- The checks with the `leanmodel` tag build the Lean model, so they need `lake`. The others do not, but for `./proof/verify.sh`.
+- They run the tests, which load zerolog's code from the module cache. Run them where that is allowed.
+- `proof/INVARIANTS.md` refers to a mutant by its name, the first line of the patch. `proof/guards.sh` fails when a name in its tables has no patch.
+- A code change can make a patch no longer apply. Seed the same bug in the new code, and save `git diff` below the same name and check.
 
 ## Oracle
 

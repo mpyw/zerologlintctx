@@ -24,9 +24,9 @@ is about code that never runs. So each world of a `FalseAlarm` has a theorem
 that a run gets to it (`Prog.Defines`), and `proof/guards.sh` fails when one
 is missing.
 
-`scripts/controls.sh` seeds the same bug in `internal/chain`, under
+A mutant in `mutants/` seeds the same bug in `internal/chain`, under
 `TestProgramAgreesWithLean`, which must catch it. So each guard has a theorem
-that says it is needed in the model, and a control that says the Go tests
+that says it is needed in the model, and a mutant that says the Go tests
 would notice it missing.
 
 The guards of the memo are `Cycle.lean` (`inProgress_no_wrong`,
@@ -300,7 +300,7 @@ theorem idWorld_defines : idWorld.Defines 5 :=
 /-- The parameter has context when every call passes an argument that has:
 the call of `b` passes none, and a terminator on the parameter in the body
 sees it. The exporter does not give the body of a func literal, so the Go
-side of this guard is held to the fixtures (`scripts/controls.sh`). -/
+side of this guard is held to the fixtures (`mutants/`). -/
 theorem argsAll_needed :
     ({ Guards.real with argsAll := false }).Unsound idWorld 4 ∧ idWorld.verdictAt 4 ≠ yes :=
   Guards.unsound_of_badRun [0, 0, 0, 0, 0, 0] (by decide +kernel) (by decide +kernel)

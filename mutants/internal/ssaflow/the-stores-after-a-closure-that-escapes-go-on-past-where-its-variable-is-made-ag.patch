@@ -1,0 +1,20 @@
+the stores after a closure that escapes go on past where its variable is made again
+
+A closure that escapes: store.go against Prog.escOut (Guards.storesAfter,
+loopStops).
+
+Check: go test -tags leanmodel -count=1 -timeout 20m -run 'TestProgramAgreesWithLean/^through_closures_that_escape$' .
+
+diff --git a/internal/ssaflow/store.go b/internal/ssaflow/store.go
+index 69f2c8eee84a..495f3674e030 100644
+--- a/internal/ssaflow/store.go
++++ b/internal/ssaflow/store.go
+@@ -2810,7 +2810,7 @@
+ 		switch in := other.(type) {
+ 		case *ssa.Alloc:
+ 			if in == w.at.root {
+-				return WalkStop
++				return WalkOn
+ 			}
+ 		case *ssa.Store:
+ 			w.addStoreAfter(in)

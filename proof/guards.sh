@@ -9,9 +9,9 @@
 # * a FalseAlarm theorem's world has no theorem <world>.Defines <r>. Without
 #   it, AllFine could hold because no run ever gets to the terminator;
 # * such a theorem is not named in the guard table of INVARIANTS.md;
-# * a guard table of INVARIANTS.md names a control that scripts/controls.sh
-#   does not have, or has a row with no control;
-# * a control that seeds a bug in the tracer is not named in INVARIANTS.md,
+# * a guard table of INVARIANTS.md names a mutant that mutants/ does not have,
+#   or has a row with no mutant;
+# * a mutant that seeds a bug in the tracer is not named in INVARIANTS.md,
 #   so the guard it removes has no row.
 
 set -euo pipefail
@@ -20,6 +20,7 @@ cd "$(dirname "$0")"
 perl -e '
 use strict;
 use warnings;
+use File::Find;
 
 sub slurp { local $/; open my $f, "<", $_[0] or die "$_[0]: $!"; my $s = <$f>; close $f; $s }
 
@@ -78,11 +79,22 @@ for (@needed) {
         if $kind eq "FalseAlarm" && !$defines{"$world $r"};
 }
 
-# The controls, with the file each seeds its bug in.
-my %control;
-for (split /\n/, slurp("../scripts/controls.sh")) {
-    $control{$1} = $2 if /^control (?:--lean )?"([^"]+)" (\S+)/;
-}
+# The mutants by name, the first line of each patch, with the files each seeds
+# its bug in.
+my %mutant;
+find(sub {
+    return unless /\.patch\z/;
+    my $patch = slurp($_);
+    my ($name) = $patch =~ /\A(\S[^\n]*)\n\n/;
+    my @files = $patch =~ m{^diff --git a/\S+ b/(\S+)$}mg;
+    unless (defined $name && @files) {
+        fail("$File::Find::name has no name or no diff");
+        return;
+    }
+    fail("two mutants have the name \"$name\"") if $mutant{$name};
+    $mutant{$name} = \@files;
+}, "../mutants");
+fail("found no mutant in mutants/") unless %mutant;
 
 my $inv = slurp("INVARIANTS.md");
 my ($section) = $inv =~ /^### Each guard of the tracer is needed[^\n]*\n(.*?)^#/ms;
@@ -93,34 +105,34 @@ for (@needed) {
         if defined $section && index($section, "`$name`") < 0;
 }
 
-# Each table whose last column is Control: every row names a control that
-# controls.sh has, or says it shares the one above.
+# Each table whose last column is Mutant: every row names a mutant that
+# mutants/ has, or says it shares the one above.
 my @lines = split /\n/, $inv;
 for (my $i = 0; $i + 1 < @lines; $i++) {
-    next unless $lines[$i] =~ /\|\s*Control\s*\|\s*$/ && $lines[$i + 1] =~ /^\|\s*---/;
+    next unless $lines[$i] =~ /\|\s*Mutant\s*\|\s*$/ && $lines[$i + 1] =~ /^\|\s*---/;
     for (my $j = $i + 2; $j < @lines && $lines[$j] =~ /^\|/; $j++) {
         my @cells = split /(?<!\\)\|/, $lines[$j];
         my $last = $cells[-1] =~ /\S/ ? $cells[-1] : $cells[-2];
         my @named = $last =~ /"([^"]+)"/g;
-        fail("INVARIANTS.md:" . ($j + 1) . " names no control") unless @named || $last =~ /the control above/;
+        fail("INVARIANTS.md:" . ($j + 1) . " names no mutant") unless @named || $last =~ /the mutant above/;
         for my $c (@named) {
-            fail("INVARIANTS.md:" . ($j + 1) . " names \"$c\", which scripts/controls.sh does not have")
-                unless exists $control{$c};
+            fail("INVARIANTS.md:" . ($j + 1) . " names \"$c\", which mutants/ does not have")
+                unless exists $mutant{$c};
         }
     }
 }
 
-# A control on the tracer removes a guard, so INVARIANTS.md must name it.
+# A mutant of the tracer removes a guard, so INVARIANTS.md must name it.
 (my $flat = $inv) =~ s/\s+/ /g;
 my $tracer = qr{^(internal/chain/(tracing|memo|event|callee)\.go|internal/ssaflow/|proof/Main\.lean|proof/ZerologLintCtx/Tracer\.lean)};
-for my $c (sort keys %control) {
-    next unless $control{$c} =~ $tracer;
-    fail("the control \"$c\" ($control{$c}) is not named in INVARIANTS.md")
+my @ofTracer = grep { grep { $_ =~ $tracer } @{$mutant{$_}} } sort keys %mutant;
+for my $c (@ofTracer) {
+    fail("the mutant \"$c\" (@{$mutant{$c}}) is not named in INVARIANTS.md")
         if index($flat, "\"$c\"") < 0;
 }
 
-printf "guards.sh: %d guards, %d theorems that show one is needed, %d controls on the tracer\n",
-    scalar @fields, scalar @needed, scalar grep { $control{$_} =~ $tracer } keys %control
+printf "guards.sh: %d guards, %d theorems that show one is needed, %d mutants of the tracer\n",
+    scalar @fields, scalar @needed, scalar @ofTracer
     if $status == 0;
 exit $status;
 '

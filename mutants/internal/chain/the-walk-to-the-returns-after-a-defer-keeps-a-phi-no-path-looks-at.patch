@@ -1,0 +1,20 @@
+the walk to the returns after a defer keeps a Phi no path looks at
+
+The work of the walk grows with the cube of the Phis in a loop when each path
+keeps a Phi that no path looks at again (#445).
+
+Check: go test -count=1 -run 'TestEventQueryWorkIsQuadratic/^deferloop$' ./internal/chain
+
+diff --git a/internal/chain/event.go b/internal/chain/event.go
+index 6203450a9c47..34fec2179258 100644
+--- a/internal/chain/event.go
++++ b/internal/chain/event.go
+@@ -1242,7 +1242,7 @@
+ 		p.carried, p.via = nil, nil
+ 		return p // The Phi holds another event from here
+ 	}
+-	if via != nil && !q.ix.viaKept(via)[b] {
++	if false {
+ 		via = nil // No path from b looks at via, so the paths are one
+ 	}
+ 	p.via = via

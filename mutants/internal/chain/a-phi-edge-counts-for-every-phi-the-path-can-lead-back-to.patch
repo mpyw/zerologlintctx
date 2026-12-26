@@ -1,0 +1,19 @@
+a Phi edge counts for every Phi the path can lead back to
+
+What the walk asks of each Phi edge (#423).
+
+Check: go test -tags leanmodel -count=1 -run TestCtxInPlaceAgreesWithLean -rapid.shrinktime=1s -rapid.nofailfile .
+
+diff --git a/internal/chain/event.go b/internal/chain/event.go
+index 6203450a9c47..804c728c78bb 100644
+--- a/internal/chain/event.go
++++ b/internal/chain/event.go
+@@ -1582,7 +1582,7 @@
+ //	    e = g
+ //	}
+ func (q *eventQuery) edgeCarries(b *ssa.BasicBlock, i int, src eventSource, carried ssa.Value, fresh bool) bool {
+-	values := q.phisOf(carried)
++	values := q.carriedBy(carried).current
+ 	for _, instr := range b.Instrs {
+ 		phi, ok := instr.(*ssa.Phi)
+ 		if !ok {

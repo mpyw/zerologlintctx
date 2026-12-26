@@ -1,0 +1,21 @@
+a nil check on the receiver does not rule nil out
+
+#447: a nil check on the receiver rules nil out where every path to the
+call passes its arm. The Lean model's own counts with the old rule does not
+build: inPlace_nilCheck_silent decides its program is silent.
+
+Check: go test -tags leanmodel -count=1 -run TestCtxInPlaceAgreesWithLean -rapid.shrinktime=1s -rapid.nofailfile .
+
+diff --git a/internal/chain/event.go b/internal/chain/event.go
+index 6203450a9c47..dd3ea0939ecc 100644
+--- a/internal/chain/event.go
++++ b/internal/chain/event.go
+@@ -1735,7 +1735,7 @@
+ 	reads := make(map[ssaflow.PlaceKey]bool)
+ 	sources := ix.expand(recv, make(map[ssa.Value]bool), reads)
+ 	mayNil := ix.mayNil(recv)
+-	nilChecked := mayNil && c.Embedded == nil && ssaflow.NonNilAt(c.Recv, call)
++	nilChecked := false
+ 	var value ssa.Value
+ 	if c.Embedded == nil {
+ 		value = c.Recv

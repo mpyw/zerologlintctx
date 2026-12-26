@@ -1,0 +1,19 @@
+an element read at another index in the same iteration is never the latest run, against the oracle
+
+The mixed shape meets #451 past its first 1000 programs.
+
+Check: env ZLC_ORACLE_PROGRAMS=1500 go test -tags oracle -count=1 -failfast -run 'TestOracle/^mixed$' .
+
+diff --git a/internal/chain/event.go b/internal/chain/event.go
+index 6203450a9c47..050cf00e5313 100644
+--- a/internal/chain/event.go
++++ b/internal/chain/event.go
+@@ -2322,7 +2322,7 @@
+ //	    s[k].Msg("x")       // reported: m can be k
+ //	}
+ func (r *eventRuns) onlyEarlier() bool {
+-	return r != nil && !r.latest && !r.anyLatest
++	return r != nil && !r.latest
+ }
+ 
+ // alwaysSameRun reports whether a value with r and a value with o hold the
