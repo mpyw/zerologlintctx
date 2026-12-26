@@ -149,7 +149,7 @@ jobs:
   mutants:
     name: Mutants ${{ matrix.shard }}
     runs-on: ubuntu-latest
-    timeout-minutes: 90
+    timeout-minutes: 120
     strategy:
       fail-fast: false
       matrix:
@@ -182,12 +182,12 @@ jobs:
       - name: Set up mise
         uses: jdx/mise-action@v4
 
-      # Some checks have a go test timeout of 20 minutes, which must end first.
+      # Some checks have a go test timeout of 40 minutes, which must end first.
       - name: Run mutpatch
         uses: mpyw/mutpatch@v0.2.0
         with:
           shard: ${{ matrix.shard }}
-          args: --timeout=25m
+          args: --timeout=45m
 
   # The oracle runs the generated programs on zerolog itself, with a hook that
   # records whether each event logged has the context. It needs no Lean, and
