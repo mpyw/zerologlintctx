@@ -138,3 +138,71 @@ func TestVerdictsOf(t *testing.T) {
 		t.Errorf("traced %v, want [1 2]: the values after the first no are not traced", traced)
 	}
 }
+
+// TestVerdictMergeLaws checks, on every list of up to five verdicts, what lets
+// a trace take the sources of a value in any order and any grouping.
+func TestVerdictMergeLaws(t *testing.T) {
+	t.Parallel()
+	mirror := func(v verdict) verdict {
+		switch v {
+		case yes:
+			return no
+		case no:
+			return yes
+		default:
+			return v
+		}
+	}
+	lists := [][]verdict{nil}
+	for from := 0; len(lists[from]) < 5; from++ {
+		for _, v := range []verdict{neutral, yes, no} {
+			lists = append(lists, append(slices.Clip(lists[from]), v))
+		}
+	}
+	if want := 1 + 3 + 9 + 27 + 81 + 243; len(lists) != want {
+		t.Fatalf("%d lists, want %d", len(lists), want)
+	}
+	for name, merge := range map[string]func(iter.Seq[verdict]) verdict{"all": all, "some": some} {
+		of := func(in ...verdict) verdict { return merge(slices.Values(in)) }
+		for _, in := range lists {
+			want := of(in...)
+			for i := range in {
+				if swapped := append(slices.Clone(in[i:]), in[:i]...); of(swapped...) != want {
+					t.Errorf("%s(%v) = %v, and %v in another order, %v", name, in, want, of(swapped...), swapped)
+				}
+				if i > 0 {
+					swapped := slices.Clone(in)
+					swapped[i-1], swapped[i] = in[i], in[i-1]
+					if of(swapped...) != want {
+						t.Errorf("%s(%v) = %v, and %v in another order, %v", name, in, want, of(swapped...), swapped)
+					}
+				}
+				if got := of(slices.Insert(slices.Clone(in), i, in[i])...); got != want {
+					t.Errorf("%s(%v) = %v, and %v with element %d twice", name, in, want, got, i)
+				}
+			}
+			for i := range len(in) + 1 {
+				if got := of(slices.Insert(slices.Clone(in), i, neutral)...); got != want {
+					t.Errorf("%s(%v) = %v, and %v with a neutral at %d", name, in, want, got, i)
+				}
+				if got := of(of(in[:i]...), of(in[i:]...)); got != want {
+					t.Errorf("%s(%v) = %v, and %v in two groups, split at %d", name, in, want, got, i)
+				}
+			}
+		}
+	}
+	for _, in := range lists {
+		mirrored := make([]verdict, len(in))
+		for i, v := range in {
+			mirrored[i] = mirror(v)
+		}
+		if got, want := some(slices.Values(mirrored)), mirror(all(slices.Values(in))); got != want {
+			t.Errorf("some(%v) = %v, want %v: the mirror of all", mirrored, got, want)
+		}
+		if len(in) == 2 {
+			if got, want := in[0].or(func() verdict { return in[1] }), some(slices.Values(in)); got != want {
+				t.Errorf("%v.or(%v) = %v, want %v, as some gives", in[0], in[1], got, want)
+			}
+		}
+	}
+}

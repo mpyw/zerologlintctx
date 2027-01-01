@@ -66,6 +66,18 @@ type exportedBlock struct {
 	// NonNil is the value whose nil check the block is the arm of where it
 	// is not nil (Block.nonNil), or nil.
 	NonNil *int `json:"nonNil,omitempty"`
+	// Branch is what the block tests at its end, when it leads to two blocks
+	// and the model can run the test. The Lean program has no place for it: a
+	// run of Prog.step may go either way.
+	Branch *exportedBranch `json:"branch,omitempty"`
+}
+
+// exportedBranch is the condition c0, c1 or c2 of the function, by its number,
+// or a check whether a value is nil, or is not when Eq is false.
+type exportedBranch struct {
+	Cond *int `json:"cond,omitempty"`
+	Nil  *int `json:"nil,omitempty"`
+	Eq   bool `json:"eq"`
 }
 
 // exportedProgram is a function as the Lean model reads it, with the receivers
@@ -532,7 +544,9 @@ func (e *exporter) emit(prog *exportedProgram, blk *exportedBlock, in ssa.Instru
 		}
 		e.ops[id].Addr = addr
 		blk.Instrs = append(blk.Instrs, id)
-	case *ssa.If, *ssa.Jump, *ssa.Return, *ssa.DebugRef, *ssa.RunDefers:
+	case *ssa.If:
+		blk.Branch = e.branchOf(in)
+	case *ssa.Jump, *ssa.Return, *ssa.DebugRef, *ssa.RunDefers:
 	case *ssa.BinOp:
 		// The counter of a loop over an int, or a nil check, which the block
 		// it leads to records (exportNonNilArm).
@@ -542,6 +556,33 @@ func (e *exporter) emit(prog *exportedProgram, blk *exportedBlock, in ssa.Instru
 		}
 	default:
 		return fmt.Errorf("%w: instruction %s", errExportUnsupported, in)
+	}
+	return nil
+}
+
+// branchOf returns what br tests, or nil for a test that the model cannot run,
+// such as one of the counter of a loop.
+func (e *exporter) branchOf(br *ssa.If) *exportedBranch {
+	switch cond := br.Cond.(type) {
+	case *ssa.Parameter:
+		var k int
+		if _, err := fmt.Sscanf(cond.Name(), "c%d", &k); err != nil {
+			return nil
+		}
+		return &exportedBranch{Cond: &k}
+	case *ssa.BinOp:
+		if _, ok := exportNilCheckOf(cond); !ok {
+			return nil
+		}
+		v := cond.X
+		if c, ok := v.(*ssa.Const); ok && c.IsNil() {
+			v = cond.Y
+		}
+		id, err := e.resolve(v)
+		if err != nil {
+			return nil
+		}
+		return &exportedBranch{Nil: &id, Eq: cond.Op == token.EQL}
 	}
 	return nil
 }

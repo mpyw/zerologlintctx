@@ -265,7 +265,7 @@ theorem GReach.reach {p : Prog} {s : St} {g : Ghost} (h : GReach p s g) : Reach 
 nothing, for a nil event. An event that `Event.Discard` disabled writes
 nothing, but `msg` runs the hooks of the Logger on it first, with its state
 (zerolog `event.go:150-153`, before `write` checks the level at `:85`), so it
-is logged here too (`inPlace_ctxOnOwnDiscard_reported`, #442). -/
+is logged here too (#442, which `TestOracleIssues` runs). -/
 def Ghost.logged (g : Ghost) (r : Nat) : Val :=
   match g.org r with
   | some a => g.heap a

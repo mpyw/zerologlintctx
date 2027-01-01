@@ -753,8 +753,8 @@ receiver `r` is, which `Ctx` calls change in place (`Ghost.logged`).
 
 The program is one of nil events, calls and Phis, with no loop
 (`Prog.wfPlace`). The walk asks of each `Ctx` call what the run needs, so
-nothing is asked of the events. `InPlaceCosts.lean` has the programs that
-#414, #416 and #423 found, which the analyzer now reports. -/
+nothing is asked of the events. `TestOracleIssues` (`oracle_issues_test.go`) has the
+programs that the issues about it found. -/
 theorem inPlace_sound (p : Prog) (hwf : p.wfPlace = true) {t r : Nat} (hr : p.termRecv t = some r)
     (h : p.silentAt t = true) :
     ∀ s g, GReach p s g → p.pointOf t = some (s.blk, s.idx) → (g.logged r).ok Sources.all := by

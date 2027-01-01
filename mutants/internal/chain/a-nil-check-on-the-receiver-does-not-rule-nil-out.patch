@@ -1,8 +1,7 @@
 a nil check on the receiver does not rule nil out
 
 #447: a nil check on the receiver rules nil out where every path to the
-call passes its arm. The Lean model's own counts with the old rule does not
-build: inPlace_nilCheck_silent decides its program is silent.
+call passes its arm.
 
 Check: go test -tags leanmodel -count=1 -run TestCtxInPlaceAgreesWithLean -rapid.shrinktime=1s -rapid.nofailfile .
 

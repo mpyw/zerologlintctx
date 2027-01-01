@@ -172,28 +172,6 @@ theorem mergeAll_neutral_right (a : Verdict) : mergeAll a neutral = a := by
 theorem mergeAll_no_left (a : Verdict) : mergeAll no a = no := by
   cases a <;> rfl
 
-theorem mergeAll_no_right (a : Verdict) : mergeAll a no = no := by
-  cases a <;> rfl
-
-theorem mergeSome_comm (a b : Verdict) : mergeSome a b = mergeSome b a := by
-  cases a <;> cases b <;> rfl
-
-theorem mergeSome_assoc (a b c : Verdict) :
-    mergeSome (mergeSome a b) c = mergeSome a (mergeSome b c) := by
-  cases a <;> cases b <;> cases c <;> rfl
-
-theorem mergeSome_idem (a : Verdict) : mergeSome a a = a := by
-  cases a <;> rfl
-
-theorem mergeSome_neutral_left (a : Verdict) : mergeSome neutral a = a := by
-  cases a <;> rfl
-
-theorem mergeSome_neutral_right (a : Verdict) : mergeSome a neutral = a := by
-  cases a <;> rfl
-
-theorem mergeSome_yes_left (a : Verdict) : mergeSome yes a = yes := by
-  cases a <;> rfl
-
 theorem swap_swap (a : Verdict) : swap (swap a) = a := by
   cases a <;> rfl
 
@@ -369,27 +347,6 @@ theorem all_mono {vs ws : List Verdict} (h : ∀ v ∈ vs, v ∈ ws) :
 
 theorem or_eq_some (v next : Verdict) : Verdict.or v next = Verdict.some [v, next] := by
   cases v <;> cases next <;> rfl
-
-theorem or_comm (a b : Verdict) : Verdict.or a b = Verdict.or b a := by
-  cases a <;> cases b <;> rfl
-
-theorem or_assoc (a b c : Verdict) :
-    Verdict.or (Verdict.or a b) c = Verdict.or a (Verdict.or b c) := by
-  cases a <;> cases b <;> cases c <;> rfl
-
-theorem or_idem (a : Verdict) : Verdict.or a a = a := by
-  cases a <;> rfl
-
-theorem or_neutral_left (a : Verdict) : Verdict.or neutral a = a := by
-  cases a <;> rfl
-
-theorem or_neutral_right (a : Verdict) : Verdict.or a neutral = a := by
-  cases a <;> rfl
-
-theorem or_yes_left (a : Verdict) : Verdict.or yes a = yes := rfl
-
-theorem or_yes_right (a : Verdict) : Verdict.or a yes = yes := by
-  cases a <;> rfl
 
 /-- Only `yes` counts at a terminator, so `neutral` is reported, and so is a
 chain with no source at all. -/

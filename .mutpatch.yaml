@@ -16,7 +16,7 @@ checks:
   #
   # A check of TestProgramAgreesWithLean names one subtest, since each check
   # also runs without a bug, and all subtests together take over 10 minutes.
-  - match: ^go test -tags leanmodel
+  - match: ^go test -tags leanmodel -
     packages: [., ./internal/chain, ./internal/zerologapi]
     tags: leanmodel
     files:
@@ -26,6 +26,20 @@ checks:
       - proof/lakefile.toml
       - proof/lake-manifest.json
       - proof/lean-toolchain
+    build: cd proof && lake build zlcmodel
+
+  # The runs of the Lean model against those of zerolog, which needs both.
+  - match: ^go test -tags leanmodel,oracle
+    packages: [.]
+    tags: leanmodel,oracle
+    files:
+      - proof/Main.lean
+      - proof/ZerologLintCtx.lean
+      - proof/ZerologLintCtx
+      - proof/lakefile.toml
+      - proof/lake-manifest.json
+      - proof/lean-toolchain
+      - internal/zerologapi/testdata
     build: cd proof && lake build zlcmodel
 
   # The oracle: the analyzer against what the generated programs log when they

@@ -53,6 +53,14 @@ jobs:
           declscope shrink ./...
           declscope ./...
 
+      # One test needs both tags, so neither step above builds it.
+      - name: Run declscope on the test of the model's runs
+        env:
+          GOFLAGS: -tags=leanmodel,oracle
+        run: |
+          declscope shrink ./...
+          declscope ./...
+
   test:
     name: Test
     runs-on: ubuntu-latest
@@ -142,6 +150,18 @@ jobs:
         env:
           ZLC_LEAN_MODEL: ${{ github.workspace }}/proof/.lake/build/bin/zlcmodel
         run: ./proof/verify.sh && go test -tags leanmodel -count=1 -timeout 45m ./...
+
+      # The test runs generated programs on zerolog, so the modules come first
+      # and GOPROXY=off keeps the programs off the network, as in the Oracle
+      # job.
+      - name: Download the modules
+        run: go mod download
+
+      - name: Hold the runs of the Lean model to runs of zerolog
+        env:
+          GOPROXY: "off"
+          ZLC_LEAN_MODEL: ${{ github.workspace }}/proof/.lake/build/bin/zlcmodel
+        run: go test -tags leanmodel,oracle -count=1 -timeout 25m -run TestModelRunsAgreeWithZerolog -v .
 
   # Each bug in mutants/ must make its check fail. .mutpatch.yaml says what
   # each check reads, and builds the Lean model in the copies that mutpatch
@@ -257,3 +277,11 @@ jobs:
         with:
           version: v2.15.0
           args: --timeout=5m --build-tags oracle
+
+      - name: Lint the test of the model's runs
+        uses: golangci/golangci-lint-action@v9
+        env:
+          GOFLAGS: -tags=leanmodel,oracle
+        with:
+          version: v2.15.0
+          args: --timeout=5m --build-tags leanmodel,oracle

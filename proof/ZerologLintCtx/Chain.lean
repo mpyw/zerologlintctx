@@ -1,4 +1,5 @@
-import ZerologLintCtx.InPlaceCosts
+import ZerologLintCtx.InPlaceSound
+import ZerologLintCtx.Guards
 
 /-!
 # The chain statement: what a deferred terminator logs
@@ -42,6 +43,32 @@ namespace ZerologLintCtx
 
 open Verdict
 
+/-! ## `inPlace_sound` says something -/
+
+/-- A program where the trace alone is not silent, and the walk is: so
+`inPlace_sound` is about programs that need the walk.
+
+```go
+o := logger.Info()
+if c {
+    o.Ctx(ctx)
+} else {
+    o.Ctx(ctx)
+}
+o.Msg("x")              // silent
+```
+-/
+def bothPathsProg : Prog where
+  ops := [opNew, opOn .logger "Info" 0, opOn .event "Ctx" 1, opOn .event "Ctx" 1, opOn .event "Msg" 1]
+  blocks := [blk [] [] [0, 1] [1, 2], blk [0] [] [2] [3], blk [0] [] [3] [3], blk [1, 2] [] [4] []]
+
+theorem inPlace_sound_applies :
+    bothPathsProg.wfPlace = true ∧ bothPathsProg.termRecv 4 = some 1 ∧ bothPathsProg.verdictAt 1 ≠ .yes ∧
+      bothPathsProg.silentAt 4 = true :=
+  ⟨by decide +kernel, rfl, by decide +kernel, by decide +kernel⟩
+
+/-! ## The chain statement -/
+
 /-- **The answer for a terminator `t` that is deferred.** The `defer` is at
 the point of `t`, which reads the receiver there. The answer is the
 analyzer's answer for the receiver at the end of each block after it that
@@ -72,6 +99,48 @@ theorem deferred_sound (p : Prog) (hwf : p.wfPlace = true) {t r bt it : Nat}
   exact inPlace_sound_at p hwf (List.all_eq_true.1 h s.blk hb) s g hR rfl hk
 
 /-! ## What the hypothesis costs, and the guard -/
+
+/-- A run of `p` with its ghost, which takes the `i`th way the step can go at
+each step. -/
+def Prog.grun (p : Prog) : St × Ghost → List Nat → Option (St × Ghost)
+  | sg, [] => some sg
+  | (s, g), i :: is =>
+    match (p.step s)[i]? with
+    | some t => p.grun (t, p.gstep s t g) is
+    | none => none
+
+theorem Prog.grun_greach {p : Prog} :
+    ∀ (picks : List Nat) {s : St} {g : Ghost} {s' : St} {g' : Ghost},
+      GReach p s g → p.grun (s, g) picks = some (s', g') → GReach p s' g'
+  | [], _, _, _, _, hs, h => by
+    simp only [Prog.grun, Option.some.injEq, Prod.mk.injEq] at h
+    obtain ⟨rfl, rfl⟩ := h
+    exact hs
+  | i :: is, s, g, _, _, hs, h => by
+    simp only [Prog.grun] at h
+    cases hi : (p.step s)[i]? with
+    | none => rw [hi] at h; cases h
+    | some t =>
+      rw [hi] at h
+      exact Prog.grun_greach is (GReach.step hs (List.mem_of_getElem? hi)) h
+
+/-- The run that `picks` takes gets to the terminator `t`, and logs the event
+that `r` is with no context. -/
+def Prog.badGhostRun (p : Prog) (picks : List Nat) (t r : Nat) : Bool :=
+  match p.grun (p.initSt [] [], Ghost.init) picks with
+  | some (s, g) => p.pointOf t == some (s.blk, s.idx) && !decide ((g.logged r).ok Sources.all)
+  | none => false
+
+theorem Prog.bad_of_badGhostRun {p : Prog} {picks : List Nat} {t r : Nat} (h : p.badGhostRun picks t r = true) :
+    ∃ s g, GReach p s g ∧ p.pointOf t = some (s.blk, s.idx) ∧ ¬ (g.logged r).ok Sources.all := by
+  unfold Prog.badGhostRun at h
+  cases hr : p.grun (p.initSt [] [], Ghost.init) picks with
+  | none => rw [hr] at h; cases h
+  | some sg =>
+    rw [hr] at h
+    obtain ⟨s, g⟩ := sg
+    simp only [Bool.and_eq_true, beq_iff_eq, Bool.not_eq_true', decide_eq_false_iff_not] at h
+    exact ⟨s, g, Prog.grun_greach picks (GReach.init [] []) hr, h.1, h.2⟩
 
 /-- A deferred terminator, and a call before the `Ctx` call that can panic
 (the known limitation "Panics", `limitationDeferredTerminatorPanicBeforeCtx`
@@ -132,119 +201,5 @@ theorem deferredAtReturns_needed :
   have hd : deferPanicProg.silentDeferred 2 = true := by decide +kernel
   exact ⟨by decide +kernel, hd, Prog.returns_of_returnRun (picks := [0, 0, 0, 0, 0]) (by decide +kernel),
     deferred_sound deferPanicProg (by decide +kernel) (t := 2) (it := 2) rfl (by decide +kernel) hd⟩
-
-/-! ## #431 and #438, deferred -/
-
-/-- The programs of `freshOtherPhiProg`, with the terminator deferred before
-the fresh `Ctx` call. With `takes`, the `defer` is before `f` is made:
-
-```go
-e := logger.Info().Ctx(ctx)       // takes: e, the deferred Phi
-if a {
-    e = logger.Warn().Ctx(ctx)
-}
-defer e.Msg("x")                  // reported
-f := logger.Error().Ctx(ctx)
-if b {
-    f = e
-}
-f.Ctx(context.Background())       // with b, the event e is
-```
-
-Without `takes`, it is the program of #431 with `defer e.Msg("x")` before
-`f.Ctx(context.Background())`. -/
-def freshOtherPhiDeferProg (takes : Bool) : Prog where
-  ops := if takes then
-      [opNew, opOn .logger "Info" 0, opOn .event "Ctx" 1, opOn .logger "Warn" 0, opOn .event "Ctx" 3,
-        .phi [2, 4], opOn .event "Msg" 5, opOn .logger "Error" 0, opOn .event "Ctx" 7, .phi [8, 5],
-        opOn .event "Ctx" 9 true]
-    else
-      [opNew, opOn .logger "Info" 0, opOn .event "Ctx" 1, opOn .logger "Warn" 0, opOn .event "Ctx" 3,
-        .phi [2, 4], opOn .logger "Error" 0, opOn .event "Ctx" 6, .phi [7, 5], opOn .event "Msg" 8,
-        opOn .event "Ctx" 5 true]
-  blocks := if takes then
-      [blk [] [] [0, 1, 2] [1, 2], blk [0] [] [3, 4] [2], blk [0, 1] [5] [6, 7, 8] [3, 4],
-        blk [2] [] [] [4], blk [2, 3] [9] [10] []]
-    else
-      [blk [] [] [0, 1, 2] [1, 2], blk [0] [] [3, 4] [2], blk [0, 1] [5] [6, 7] [3, 4],
-        blk [2] [] [] [4], blk [2, 3] [8] [9, 10] []]
-
-/-- The run that `picks` takes gets to the end of a block after `b` that
-returns, and logs the event that `r` is there with no context. -/
-def Prog.badReturnRun (p : Prog) (picks : List Nat) (b r : Nat) : Bool :=
-  match p.grun (p.initSt [] [], Ghost.init) picks with
-  | some (s, g) =>
-    (p.returnsAfter b).contains s.blk && s.idx == p.blockLen s.blk && !decide ((g.logged r).ok Sources.all)
-  | none => false
-
-theorem Prog.bad_of_badReturnRun {p : Prog} {picks : List Nat} {b r : Nat} (h : p.badReturnRun picks b r = true) :
-    ∃ s g, GReach p s g ∧ s.blk ∈ p.returnsAfter b ∧ s.idx = p.blockLen s.blk ∧
-      ¬ (g.logged r).ok Sources.all := by
-  unfold Prog.badReturnRun at h
-  cases hr : p.grun (p.initSt [] [], Ghost.init) picks with
-  | none => rw [hr] at h; cases h
-  | some sg =>
-    rw [hr] at h
-    obtain ⟨s, g⟩ := sg
-    simp only [Bool.and_eq_true, List.contains_iff_mem, beq_iff_eq, Bool.not_eq_true',
-      decide_eq_false_iff_not] at h
-    exact ⟨s, g, Prog.grun_greach picks (GReach.init [] []) hr, h.1.1, h.1.2, h.2⟩
-
-/-- **A fresh `Ctx` call after the `defer`, on a Phi that is an edge of the
-deferred one (#431), or that takes it as an edge (#438), replaces its
-context.** The answer at the returns is reported, though where it is
-deferred it is silent, and a run that returns logs the event with no
-context. -/
-theorem deferred_freshOnOtherPhi_reported :
-    (freshOtherPhiDeferProg false).wfPlace = true ∧ (freshOtherPhiDeferProg false).termRecv 9 = some 8 ∧
-      (freshOtherPhiDeferProg false).silentDeferred 9 = false ∧ (freshOtherPhiDeferProg false).silentAt 9 = true ∧
-      (∃ s g, GReach (freshOtherPhiDeferProg false) s g ∧ s.blk ∈ (freshOtherPhiDeferProg false).returnsAfter 4 ∧
-        s.idx = (freshOtherPhiDeferProg false).blockLen s.blk ∧ ¬ (g.logged 8).ok Sources.all) ∧
-      (freshOtherPhiDeferProg true).wfPlace = true ∧ (freshOtherPhiDeferProg true).termRecv 6 = some 5 ∧
-      (freshOtherPhiDeferProg true).silentDeferred 6 = false ∧ (freshOtherPhiDeferProg true).silentAt 6 = true ∧
-      ∃ s g, GReach (freshOtherPhiDeferProg true) s g ∧ s.blk ∈ (freshOtherPhiDeferProg true).returnsAfter 2 ∧
-        s.idx = (freshOtherPhiDeferProg true).blockLen s.blk ∧ ¬ (g.logged 5).ok Sources.all :=
-  ⟨by decide +kernel, rfl, by decide +kernel, by decide +kernel,
-    Prog.bad_of_badReturnRun (picks := [0, 0, 0, 1, 0, 0, 0, 0, 0, 0]) (by decide +kernel),
-    by decide +kernel, rfl, by decide +kernel, by decide +kernel,
-    Prog.bad_of_badReturnRun (picks := [0, 0, 0, 1, 0, 0, 0, 0, 0, 0]) (by decide +kernel)⟩
-
-/-! ## #467, deferred -/
-
-/-- The program of #431, deferred, with a `Ctx` call given the context in
-scope on `f` after the fresh one:
-
-```go
-f := logger.Info().Ctx(ctx)
-if a {
-    f = logger.Warn().Ctx(ctx)
-}
-e := logger.Error().Ctx(ctx)
-if b {
-    e = f
-}
-defer e.Msg("x")                  // silent
-f.Ctx(context.Background())
-f.Ctx(ctx)                        // gives the event f is the context again
-```
--/
-def undoFreshDeferProg : Prog where
-  ops := [opNew, opOn .logger "Info" 0, opOn .event "Ctx" 1, opOn .logger "Warn" 0, opOn .event "Ctx" 3,
-    .phi [2, 4], opOn .logger "Error" 0, opOn .event "Ctx" 6, .phi [7, 5], opOn .event "Msg" 8,
-    opOn .event "Ctx" 5 true, opOn .event "Ctx" 5]
-  blocks := [blk [] [] [0, 1, 2] [1, 2], blk [0] [] [3, 4] [2], blk [0, 1] [5] [6, 7] [3, 4],
-    blk [2] [] [] [4], blk [2, 3] [8] [9, 10, 11] []]
-
-/-- **A `Ctx` call given the context in scope on the value of a fresh one
-after the `defer` undoes it (#467).** The answer at the returns is silent, and
-`deferred_sound` says every run that returns logs the event with context. -/
-theorem deferred_undoFresh_silent :
-    undoFreshDeferProg.wfPlace = true ∧ undoFreshDeferProg.termRecv 9 = some 8 ∧
-      undoFreshDeferProg.silentDeferred 9 = true ∧
-      ∀ s g, GReach undoFreshDeferProg s g → s.blk ∈ undoFreshDeferProg.returnsAfter 4 →
-        s.idx = undoFreshDeferProg.blockLen s.blk → (g.logged 8).ok Sources.all := by
-  have hwf : undoFreshDeferProg.wfPlace = true := by decide +kernel
-  have hd : undoFreshDeferProg.silentDeferred 9 = true := by decide +kernel
-  exact ⟨hwf, rfl, hd, deferred_sound undoFreshDeferProg hwf (t := 9) (it := 0) rfl (by decide +kernel) hd⟩
 
 end ZerologLintCtx

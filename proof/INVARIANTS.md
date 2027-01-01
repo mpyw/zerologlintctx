@@ -60,7 +60,11 @@ func literal that does more (see Not modeled below).
 `verdict.or`: a pointer parameter and a field or element address, both in
 `traceCommon`. The model has neither. Whether a loop can close a cycle
 through one is open, and `Sound.Prov.sound` holds if one does: it would
-cost a false positive, not a missed report.
+cost a false positive, not a missed report. `TestTraceOrderOfGeneratedPrograms`
+looks for one: on generated programs that mix memory, func literals, closures
+and `Ctx` calls, the answer for each terminator must be the one it has alone.
+Its mutant is "a verdict kept for a frame is used once the frame is gone, on
+generated programs".
 
 ## A silent terminator has context on every path (`Sound.lean`, `Value.lean`, `Prog.lean`, `Tracer.lean`, `Adequate.lean`, `Memory.lean`, `Silent.lean`)
 
@@ -517,7 +521,7 @@ has no row in INVARIANTS.md".
 * The guards of what is not modeled here, and of dead-edge pruning, have no
   theorem. Their mutants run against the fixtures or the oracle.
 
-## A silent answer for `Ctx` in place (`InPlace.lean`, `InPlaceGhost.lean`, `InPlaceInv.lean`, `InPlaceSound.lean`, `InPlaceCosts.lean`, `internal/chain/event.go`)
+## A silent answer for `Ctx` in place (`InPlace.lean`, `InPlaceGhost.lean`, `InPlaceInv.lean`, `InPlaceSound.lean`, `internal/chain/event.go`)
 
 `Event.Ctx` sets the context of the event it runs on, and returns that event
 (zerolog `event.go:499-504`). A call whose result is not used gives the event
@@ -547,23 +551,25 @@ terminator logs the state of its event, not the snapshot its value holds
 | The theorem is about programs that need the walk: one where the trace alone is not silent and the walk is | `inPlace_sound_applies` | |
 
 `inPlace_sound` asks for a program with no loop, each value defined once
-(`Prog.wfPlace`), and nothing of the events the receiver can be. It once
-asked three things of them, each with a program in `InPlaceCosts.lean` on
-which the analyzer was silent and a run logs an event with no context. The
-walk now asks each of `Ctx` calls and Phi edges itself, and each program is a
-theorem that the analyzer reports it, beside that run.
+(`Prog.wfPlace`), and nothing of the events the receiver can be. The walk asks
+what it needs of each `Ctx` call and Phi edge itself. The Program column names
+the program that the issue found, in `TestOracleIssues`
+(`oracle_issues_test.go`). The test runs each on zerolog, and holds the
+analyzer to what the runs log: a report where one lost the context, and silence
+where none did. Its mutant is "a Ctx call in place counts on a value that may be
+nil, on the programs of the issues".
 
-| What the walk asks | Before | Theorem | Issue |
+| What the walk asks | Before | Program | Issue |
 | --- | --- | --- | --- |
-| A `Ctx` call given the context in scope counts only on the event alone, never nil, or on the Phi the path carries or a value of its chain (`counts`) | `var e *Event; if c { e = o }; e.Ctx(ctx); o.Msg("x")` was silent, and a call on a Phi of two events counted for both | `inPlace_ctxOnNil_reported`, `inPlace_ctxOnTwo_reported` | #416 |
-| A fresh `Ctx` call that can run on the event counts (`ctxCallOn`) | `o.Ctx(ctx); e.Ctx(context.Background()); o.Msg("x")`, with `e` a Phi of `o` and another event, was silent | `inPlace_freshOnTwo_reported` | #416 |
-| The same holds for a fresh `Ctx` call on another Phi that shares an event with the Phi the path carries: an edge of it, or one that takes it as an edge (`ctxCallOn`). The walk takes such an edge only above the call | `e := f; if b { e = g }; f.Ctx(context.Background()); e.Msg("x")`, with `f` a Phi of two events, was silent before #439, and so was the mirror, with the call on a Phi that takes `e`. The rule for #416 reports both. A fresh call after the terminator still does not count | `inPlace_freshOnEdgePhi_reported`, `inPlace_freshOnTakingPhi_reported`, `inPlace_freshOnEdgePhiAfter_silent`, and deferred, `deferred_freshOnOtherPhi_reported` | #431, #438 |
-| An edge with context of its own ends a path only when no fresh `Ctx` call can run on the event before the point the walk is from (`isOther`, `freshCanRun`). A call that ran on the run got to the point, through a block the walk entered, so the point can run after it (`Prog.afterPt`) | The walk ended the path at the edge, before the fresh call. Then, from #414 to #446, a fresh call that cannot run before the terminator also made the edge carry the event, and `r.Msg("x"); e.Ctx(context.Background())` was reported | `inPlace_freshEdge_reported`, `inPlace_freshAfter_silent` | #414, #446 |
-| Only the Phi the path carries decides its edges (`edgeCarries`) | A Phi edge from the iteration before dropped a path that the receiver does not take | `inPlace_loop_reported` | #423 |
-| A nil check on the receiver of a `Ctx` call rules nil out where its arm dominates the call (`counts`, `Prog.nonNilAt`) | `if e != nil { e.Ctx(ctx); o.Msg("x") }`, with `e` a Phi of `o` and nil, was reported. A check that a path to the call skips still does not count | `inPlace_nilCheck_silent`, `inPlace_pastNilCheck_reported` | #447 |
-| A `Ctx` call on another Phi with the same root as the Phi the path carries counts (`counts`, `Prog.rootOf`) | `q := p; if d { q = p.Str("k", "v") }; q.Ctx(ctx); p.Msg("x")`, with `p` a Phi of two events, was reported, and so was a call on a chain of `p` taken before a join that `p` then takes a chain of itself at. A Phi with an edge of another event still has no root | `inPlace_samePhi_silent`, `inPlace_rootPhi_silent` | #448 |
-| A fresh `Ctx` call is undone by a `Ctx` call given the context in scope on the same value after it on the path, the first such call after it, with nothing between that makes the value again (`ctxCallOn`, `Prog.setPast`, `Block.clearSet`). On every run, the two calls run on the event the value is | `f.Ctx(context.Background()); f.Ctx(ctx); e.Msg("x")`, with `f` a Phi that is an edge of `e` or takes `e` as an edge, was reported, as was the deferred form. A call on another value, before the fresh one, on some paths only, or after the terminator still leaves the fresh call | `inPlace_undoFresh_silent`, and deferred, `deferred_undoFresh_silent` | #467 |
-| A `Ctx` call on what `Event.Discard` returns counts for no event, the one `Discard` ran on included (`counts`, `returnsSameEvent`) | Before #433, what `Discard` returns was the event it ran on, so `d := e; if c { d = e.Discard() }; d.Ctx(ctx); e.Msg("x")` was silent. `Discard` disables `e`, but `Msg` runs the hooks on it with no context | `inPlace_ctxOnOwnDiscard_reported` | #442 |
+| A `Ctx` call given the context in scope counts only on the event alone, never nil, or on the Phi the path carries or a value of its chain (`counts`) | `var e *Event; if c { e = o }; e.Ctx(ctx); o.Msg("x")` was silent, and a call on a Phi of two events counted for both | "#416: a Ctx call on a Phi of the event and nil", "#416: a Ctx call on another Phi of the same two events" | #416 |
+| A fresh `Ctx` call that can run on the event counts (`ctxCallOn`) | `o.Ctx(ctx); e.Ctx(context.Background()); o.Msg("x")`, with `e` a Phi of `o` and another event, was silent | "#416: a fresh Ctx call on a Phi of two events" | #416 |
+| The same holds for a fresh `Ctx` call on another Phi that shares an event with the Phi the path carries: an edge of it, or one that takes it as an edge (`ctxCallOn`). The walk takes such an edge only above the call | `e := f; if b { e = g }; f.Ctx(context.Background()); e.Msg("x")`, with `f` a Phi of two events, was silent before #439, and so was the mirror, with the call on a Phi that takes `e`. The rule for #416 reports both. A fresh call after the terminator still does not count | "#431: a fresh Ctx call on an edge of the Phi", "#438: a fresh Ctx call on a Phi that takes the Phi", "#431: the fresh Ctx call after the terminator", and deferred, "#431: deferred, before the fresh Ctx call", "#438: deferred, before the Phi that takes it" | #431, #438 |
+| An edge with context of its own ends a path only when no fresh `Ctx` call can run on the event before the point the walk is from (`isOther`, `freshCanRun`). A call that ran on the run got to the point, through a block the walk entered, so the point can run after it (`Prog.afterPt`) | The walk ended the path at the edge, before the fresh call. Then, from #414 to #446, a fresh call that cannot run before the terminator also made the edge carry the event, and `r.Msg("x"); e.Ctx(context.Background())` was reported | "#414: a fresh Ctx call before an edge with context of its own", "#446: a fresh Ctx call after the terminator" | #414, #446 |
+| Only the Phi the path carries decides its edges (`edgeCarries`) | A Phi edge from the iteration before dropped a path that the receiver does not take | "#423: a Phi edge of the iteration before" | #423 |
+| A nil check on the receiver of a `Ctx` call rules nil out where its arm dominates the call (`counts`, `Prog.nonNilAt`) | `if e != nil { e.Ctx(ctx); o.Msg("x") }`, with `e` a Phi of `o` and nil, was reported. A check that a path to the call skips still does not count | "#447: a Ctx call under a nil check", "#447: a Ctx call past a nil check" | #447 |
+| A `Ctx` call on another Phi with the same root as the Phi the path carries counts (`counts`, `Prog.rootOf`) | `q := p; if d { q = p.Str("k", "v") }; q.Ctx(ctx); p.Msg("x")`, with `p` a Phi of two events, was reported, and so was a call on a chain of `p` taken before a join that `p` then takes a chain of itself at. A Phi with an edge of another event still has no root | "#448: a Ctx call on another Phi of the same event", "#448: a Ctx call on a chain from before the join" | #448 |
+| A fresh `Ctx` call is undone by a `Ctx` call given the context in scope on the same value after it on the path, the first such call after it, with nothing between that makes the value again (`ctxCallOn`, `Prog.setPast`, `Block.clearSet`). On every run, the two calls run on the event the value is | `f.Ctx(context.Background()); f.Ctx(ctx); e.Msg("x")`, with `f` a Phi that is an edge of `e` or takes `e` as an edge, was reported, as was the deferred form. A call on another value, before the fresh one, on some paths only, or after the terminator still leaves the fresh call | "#467: a Ctx call undoes the fresh one", and deferred, "#467: deferred, before both calls" | #467 |
+| A `Ctx` call on what `Event.Discard` returns counts for no event, the one `Discard` ran on included (`counts`, `returnsSameEvent`) | Before #433, what `Discard` returns was the event it ran on, so `d := e; if c { d = e.Discard() }; d.Ctx(ctx); e.Msg("x")` was silent. `Discard` disables `e`, but `Msg` runs the hooks on it with no context | "#442: a Ctx call on what Discard returns" | #442 |
 
 A run enters the arm of a nil check only when the value it checks is not nil
 (`Block.nonNil`, `Block.admits`). That the arm is the block go/ssa builds for
@@ -604,18 +610,10 @@ sees one Phi stored before it (`carriedByMemory`), and the `freshctx` and
 
 Each guard of the walk has a mutant. The in-place model has no switch for
 each guard, as `Guards` is for the trace, so no theorem runs the walk without
-one. The Program column names the theorem for the program that an issue
-found, where there is one:
-
-* A guard that makes the walk report: the theorem says the walk reports the
-  program, and gives a run that gets to the terminator and logs the event
-  with no context (`..._reported`).
-* A guard that makes the walk silent: the theorem says the walk is silent,
-  and that every run that gets to the terminator logs with context
-  (`..._silent`). Its doc comment says what the walk without the guard does.
-  For the other guards of this kind, a program on which the analyzer without
-  the guard reports and the model is silent is a false alarm by
-  `inPlace_sound`, and the differential test finds one.
+one. The Program column names the program that an issue found, where there is
+one, in `TestOracleIssues`. For a guard that makes the walk silent, a program on
+which the analyzer without the guard reports and the model is silent is a false
+alarm by `inPlace_sound`, and the differential test finds one.
 
 The differential test reaches each guard whose row names no fixtures. The
 fixtures reach the rest.
@@ -628,24 +626,24 @@ fixtures reach the rest.
 | A nil Phi edge does not carry the event (`edgeCarries`) | | "a nil edge of a Phi carries the event" |
 | An edge of another event does not carry it (`isOther`) | | "an edge of another event carries the event" |
 | An edge with context of its own does not carry it (`isOther`) | | "an edge with context of its own carries the event" |
-| ... unless a fresh `Ctx` call can run on the event (`isOther`, #414) | `inPlace_freshEdge_reported` | "an edge with context of its own ends a path before a fresh Ctx call", against the `inplace` fixtures too: the differential test meets it on some seeds only |
-| ... before the terminator (`freshCanRun`, #446) | `inPlace_freshAfter_silent` | "a fresh Ctx call that cannot run before the terminator counts at an edge with context of its own" |
-| Only the Phi the path carries decides its edges (`phisOf`, #423) | `inPlace_loop_reported` | "a Phi edge counts for every Phi the path can lead back to" |
-| A `Ctx` call counts only on one event (`counts`) | `inPlace_ctxOnTwo_reported` | "a Ctx call in place counts for every event it can run on" |
-| ... that is never nil (`counts`, #416) | `inPlace_ctxOnNil_reported` | "a Ctx call in place counts on a value that may be nil" |
-| ... or not nil by a nil check on it (`ssaflow.NonNilAt`, #447) | `inPlace_nilCheck_silent` | "a nil check on the receiver does not rule nil out", "the model reads no nil check" |
-| ... on the value it checks, and its arm where it is not nil (`ssaflow.NonNilAt`) | `inPlace_pastNilCheck_reported` | "a nil check of another value rules nil out", "a nil check rules nil out on its nil arm too", against the `inplace` fixtures: the generator puts no `Ctx` call on the nil arm |
+| ... unless a fresh `Ctx` call can run on the event (`isOther`, #414) | "#414: a fresh Ctx call before an edge with context of its own" | "an edge with context of its own ends a path before a fresh Ctx call", against the `inplace` fixtures too: the differential test meets it on some seeds only |
+| ... before the terminator (`freshCanRun`, #446) | "#446: a fresh Ctx call after the terminator" | "a fresh Ctx call that cannot run before the terminator counts at an edge with context of its own" |
+| Only the Phi the path carries decides its edges (`phisOf`, #423) | "#423: a Phi edge of the iteration before" | "a Phi edge counts for every Phi the path can lead back to" |
+| A `Ctx` call counts only on one event (`counts`) | "#416: a Ctx call on another Phi of the same two events" | "a Ctx call in place counts for every event it can run on" |
+| ... that is never nil (`counts`, #416) | "#416: a Ctx call on a Phi of the event and nil" | "a Ctx call in place counts on a value that may be nil" |
+| ... or not nil by a nil check on it (`ssaflow.NonNilAt`, #447) | "#447: a Ctx call under a nil check" | "a nil check on the receiver does not rule nil out", "the model reads no nil check" |
+| ... on the value it checks, and its arm where it is not nil (`ssaflow.NonNilAt`) | "#447: a Ctx call past a nil check" | "a nil check of another value rules nil out", "a nil check rules nil out on its nil arm too", against the `inplace` fixtures: the generator puts no `Ctx` call on the nil arm |
 | ... on the same iteration's event (`onRunOf`), which the model has no loop origin for | | "a Ctx call that a nil check lets count may hold another run", against the `inplace` fixtures |
 | ... or on the Phi the path carries (`onCarriedPhi`) | | "a Ctx call in place on the Phi the path carries does not count" |
 | ... or on a value of its chain (`onCarriedPhi`) | | "a Ctx call in place on a chain of the Phi the path carries does not count", against the `inplace` fixtures: the differential test seldom draws the shape |
-| ... or on another Phi with the same root (`onCarriedPhi`, `rootOf`, #448) | `inPlace_samePhi_silent`, `inPlace_rootPhi_silent` | "a Ctx call in place on another Phi of the same event does not count" |
+| ... or on another Phi with the same root (`onCarriedPhi`, `rootOf`, #448) | "#448: a Ctx call on another Phi of the same event", "#448: a Ctx call on a chain from before the join" | "a Ctx call in place on another Phi of the same event does not count" |
 | ... on the root only where the Phi's block dominates the call, when the Phi is not its own root (`onCarriedPhi`, #448), which the model leaves out (above) | | "a Ctx call in place on the root counts for a Phi that does not dominate it", against the `inplace` fixtures |
-| ... and not on what `Event.Discard` returns, for the event it ran on (`returnsSameEvent`, #442) | `inPlace_ctxOnOwnDiscard_reported` | "a Ctx call on what Discard returns counts for the event it ran on", against the `inplace` and `deferred` fixtures |
-| A call on a Phi of events counts for none of them, unless read from memory (`byMemory`, #416) | `inPlace_ctxOnTwo_reported` | "a Ctx call in place on a Phi counts for each event the receiver can be" |
-| A fresh `Ctx` call that can run on the event counts (`freshOn`, #416), on another Phi that shares the event too (#431, #438) | `inPlace_freshOnTwo_reported`, `inPlace_freshOnEdgePhi_reported`, `inPlace_freshOnTakingPhi_reported` | "a fresh Ctx call in place counts only on the event alone" |
+| ... and not on what `Event.Discard` returns, for the event it ran on (`returnsSameEvent`, #442) | "#442: a Ctx call on what Discard returns" | "a Ctx call on what Discard returns counts for the event it ran on", against the `inplace` and `deferred` fixtures |
+| A call on a Phi of events counts for none of them, unless read from memory (`byMemory`, #416) | "#416: a Ctx call on another Phi of the same two events" | "a Ctx call in place on a Phi counts for each event the receiver can be" |
+| A fresh `Ctx` call that can run on the event counts (`freshOn`, #416), on another Phi that shares the event too (#431, #438) | "#416: a fresh Ctx call on a Phi of two events", "#431: a fresh Ctx call on an edge of the Phi", "#438: a fresh Ctx call on a Phi that takes the Phi" | "a fresh Ctx call in place counts only on the event alone" |
 | ... for a receiver read from memory, past the store of what it reads (`carriedByMemory`) | | "a fresh Ctx call keeps to the event alone for a receiver read from memory", against the `freshctx` and `deferred` fixtures |
 | ... or through a read of one Phi stored before it (`carriedByMemory`, `phiOf`) | | "a fresh Ctx call does not see a Phi through a read of it", against the `freshctx` and `deferred` fixtures |
-| ... unless a `Ctx` call given the context in scope on the same value runs after it (`undoneBy`, #467) | `inPlace_undoFresh_silent` | "a Ctx call given ctx on the value of a fresh one after it does not undo it" |
+| ... unless a `Ctx` call given the context in scope on the same value runs after it (`undoneBy`, #467) | "#467: a Ctx call undoes the fresh one" | "a Ctx call given ctx on the value of a fresh one after it does not undo it" |
 | ... and the walk forgets that value where it is made again, as a Phi around a loop holds another event there (`setPast`) | | "the walk back keeps the value of a Ctx call past where it is made again", against the `freshctx` fixtures: the generator seldom draws the two calls around a loop |
 | An element read at another index is never the latest run in the same iteration, and can be after the event is made again (#451), which the model has no loop origin for | | "an element read at another index in the same iteration is never the latest run", "an element read at another index can be the latest run after the event is made again", against the `inplace` fixtures, and "an element read at another index in the same iteration is never the latest run, against the oracle" |
 
@@ -659,6 +657,27 @@ the model does not have (`outsideInPlace`), and the test fails on one. Each
 guard has a floor: a share of the terminators whose walk meets it
 (`Prog.inPlaceMet`). A guard that drops an edge changes the answer only for a
 walk that is silent with it, so the nil edge has a floor there too.
+
+### The runs of the model are runs of zerolog
+
+The theorems speak of every run of `Prog.step`, so they say something of a Go
+program only when its runs are among those. The walk of the model is held to
+the analyzer, and this holds its runs to zerolog.
+
+| Claim | Go check | Mutant |
+| --- | --- | --- |
+| For each value of the conditions, the run of `Prog.step` and `Prog.gstep` that takes each branch as they say gets to the terminators that zerolog's does, a deferred one at the return included, and logs the context at the same ones (`Prog.runAs`, `Main.lean`) | `TestModelRunsAgreeWithZerolog`, on the programs of `TestCtxInPlaceAgreesWithLean` with no loop | "a terminator of the model logs the value it reads, not the state of its event" |
+
+* The test needs the tags `leanmodel` and `oracle` both.
+* The runs of memory, closures and func literals, which `silent_sound` speaks
+  of, have no such check. Nor do loops.
+* The model is more lenient than zerolog in one place. A `Ctx` call given a
+  fresh context leaves the source `stored` (`Entry.results`), so `inPlace_sound`
+  takes `e := zerolog.Ctx(ctx).Info(); e.Ctx(context.Background())` for an event
+  with context. zerolog logs it without. The analyzer reports it, and
+  `TestCtxInPlaceAgreesWithLean` and `TestOracle` hold it to that, but the
+  theorem does not. The test counts `stored` only while no fresh call has run
+  on the event (`Ghost.logsCtx`).
 
 ### Not modeled yet
 
@@ -713,7 +732,7 @@ It is fixed, with the fixture `badDeferredMsgFreshCtxOnPhiAfterDefer`.
 | The walk from the `defer` carries the receiver, so a fresh `Ctx` call on its Phi counts (`event.go:763`) | "the walk to the returns after a defer drops the receiver" |
 | A path that runs the receiver's Phi again with another event goes on without it, as the Phi holds the event of the next iteration there (`event.go:831`) | "the walk to the returns after a defer carries the receiver past its Phi" |
 | What the event has at the `defer` is found for each return, as `Prog.silentDeferred` walks back from each: a fresh `Ctx` call counts at an edge with context of its own only when it can run before that return (`eventQuery.loggedAt`, #446) | "a deferred terminator counts every fresh Ctx call at each return" |
-| A `Ctx` call given the context in scope after the `defer`, on the value of a fresh one, undoes it at the returns after both (#467, `deferred_undoFresh_silent`) | "the walk to the returns after a defer does not undo a fresh Ctx call" |
+| A `Ctx` call given the context in scope after the `defer`, on the value of a fresh one, undoes it at the returns after both ("#467: deferred, before both calls") | "the walk to the returns after a defer does not undo a fresh Ctx call" |
 | ... and only a fresh one on that value (#467) | "the walk to the returns after a defer undoes a fresh Ctx call after a Ctx call on another value" |
 | ... and the walk back from the `defer` statement starts with the first such call after it (#467) | "the walk back from a defer statement forgets the Ctx call given ctx after it" |
 | ... and forgets the value of the fresh call where it is made again, as a Phi around a loop holds another event there | "the walk to the returns after a defer keeps the value of a fresh Ctx call past where it is made again" |

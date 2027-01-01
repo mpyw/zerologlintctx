@@ -15,7 +15,7 @@ node. A node is a source with a verdict, a value that merges what it is made
 of with `all` (a Phi, the stores that reach a load, the calls of a func
 literal; a chain method on one value is a Phi of one edge), or a value that
 merges ways to find it with `some` (`Verdict.or`, which `tracing.go` uses at
-five call sites).
+two call sites).
 
 * `trace_eq_no_iff` and `trace_eq_yes_iff`: if every node is a source or an
   `all` merge, the trace of a node answers from the sources it can reach by
