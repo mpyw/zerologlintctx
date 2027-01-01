@@ -236,7 +236,7 @@ jobs:
       - name: Run the oracle
         env:
           GOPROXY: "off"
-        run: go test -tags oracle -count=1 -timeout 25m -run TestOracle -v .
+        run: go test -tags oracle -count=1 -timeout 25m -run 'TestOracle|TestIssuesOnOracle' -v .
 
   lint:
     name: Lint

@@ -553,7 +553,7 @@ terminator logs the state of its event, not the snapshot its value holds
 `inPlace_sound` asks for a program with no loop, each value defined once
 (`Prog.wfPlace`), and nothing of the events the receiver can be. The walk asks
 what it needs of each `Ctx` call and Phi edge itself. The Program column names
-the program that the issue found, in `TestOracleIssues`
+the program that the issue found, in `TestIssuesOnOracle`
 (`oracle_issues_test.go`). The test runs each on zerolog, and holds the
 analyzer to what the runs log: a report where one lost the context, and silence
 where none did. Its mutant is "a Ctx call in place counts on a value that may be
@@ -611,7 +611,7 @@ sees one Phi stored before it (`carriedByMemory`), and the `freshctx` and
 Each guard of the walk has a mutant. The in-place model has no switch for
 each guard, as `Guards` is for the trace, so no theorem runs the walk without
 one. The Program column names the program that an issue found, where there is
-one, in `TestOracleIssues`. For a guard that makes the walk silent, a program on
+one, in `TestIssuesOnOracle`. For a guard that makes the walk silent, a program on
 which the analyzer without the guard reports and the model is silent is a false
 alarm by `inPlace_sound`, and the differential test finds one.
 

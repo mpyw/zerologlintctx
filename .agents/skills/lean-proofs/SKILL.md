@@ -63,7 +63,7 @@ The test checks the port against zerolog too: each entry's `file:line` and resul
 
 ## Keep one program out of Lean
 
-A theorem that one program is silent or reported, with a run beside it, says what a test says, and the test runs zerolog and not a model of it. Add the program to `TestOracleIssues` (`oracle_issues_test.go`). A program belongs in Lean when it shows that a guard, or a hypothesis of a theorem, is needed.
+A theorem that one program is silent or reported, with a run beside it, says what a test says, and the test runs zerolog and not a model of it. Add the program to `TestIssuesOnOracle` (`oracle_issues_test.go`). A program belongs in Lean when it shows that a guard, or a hypothesis of a theorem, is needed.
 
 ## Scope each hypothesis to what the call reads
 

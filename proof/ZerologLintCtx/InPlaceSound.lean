@@ -753,7 +753,7 @@ receiver `r` is, which `Ctx` calls change in place (`Ghost.logged`).
 
 The program is one of nil events, calls and Phis, with no loop
 (`Prog.wfPlace`). The walk asks of each `Ctx` call what the run needs, so
-nothing is asked of the events. `TestOracleIssues` (`oracle_issues_test.go`) has the
+nothing is asked of the events. `TestIssuesOnOracle` (`oracle_issues_test.go`) has the
 programs that the issues about it found. -/
 theorem inPlace_sound (p : Prog) (hwf : p.wfPlace = true) {t r : Nat} (hr : p.termRecv t = some r)
     (h : p.silentAt t = true) :

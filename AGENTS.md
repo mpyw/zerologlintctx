@@ -54,7 +54,7 @@ ZLC_LEAN_MODEL=$PWD/proof/.lake/build/bin/zlcmodel go test -tags leanmodel -coun
 ZLC_LEAN_MODEL=$PWD/proof/.lake/build/bin/zlcmodel go test -tags leanmodel,oracle -count=1 -run TestModelRunsAgreeWithZerolog .
 
 # Run the generated programs on zerolog, and hold the analyzer to what they log
-go test -tags oracle -count=1 -run TestOracle -v .
+go test -tags oracle -count=1 -run 'TestOracle|TestIssuesOnOracle' -v .
 
 # Seed each bug in mutants/, and require its check to catch it (see Mutants)
 mutpatch --timeout 25m
@@ -172,7 +172,7 @@ The Lean model mirrors the guards of the analyzer, so the two can share a mistak
 - Each shape is one generator with a fixed seed: the shapes of `TestProgramAgreesWithLean`, two that mix their options, and `TestCtxInPlaceAgreesWithLean`'s generator. The test prints the miss and false-report rates of each.
 - Each shape is one module of 1000 programs, built once. A floor for each shape keeps the generator from going vacuous. `ZLC_ORACLE_PROGRAMS=5000` runs more programs of each, to look for misses.
 - A miss is a bug. File it with the program made small, and add it to `oracleKnownMisses` with the issue. An entry that no longer misses fails the test, so the fix removes it.
-- `TestOracleIssues` (`oracle_issues_test.go`) runs the small programs that issues found, and says of each whether a run loses the context. Add the program of an issue about `Ctx` in place there.
+- `TestIssuesOnOracle` (`oracle_issues_test.go`) runs the small programs that issues found, and says of each whether a run loses the context. Add the program of an issue about `Ctx` in place there.
 - `TestModelRunsAgreeWithZerolog` (`model_runs_test.go`) needs the tag `leanmodel` too. It holds the runs of the Lean model to those of zerolog.
 - It runs zerolog's code and the generated programs, so run it in a sandbox without a network. CI runs it as the Oracle job, with `GOPROXY=off`.
 

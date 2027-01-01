@@ -9,6 +9,7 @@ package zerologlintctx_test
 
 import (
 	"fmt"
+	"os"
 	"strings"
 	"testing"
 )
@@ -211,9 +212,13 @@ var oracleIssues = []oracleIssue{
 `},
 }
 
-// TestOracleIssues runs each program of oracleIssues on zerolog, and holds both
-// zerolog and the analyzer to what its issue says.
-func TestOracleIssues(t *testing.T) {
+// TestIssuesOnOracle runs each program of oracleIssues on zerolog, and holds both
+// zerolog and the analyzer to what its issue says. Its name does not start with
+// TestOracle, so that -run TestOracle/<shape> does not run it too.
+func TestIssuesOnOracle(t *testing.T) {
+	if os.Getenv("ZLC_ORACLE_PROGRAMS") != "" {
+		t.Skip("ZLC_ORACLE_PROGRAMS is for generated programs")
+	}
 	dir := t.TempDir()
 	sources := oracleWriteModule(t, dir, oracleShape{
 		programs: len(oracleIssues),
@@ -222,9 +227,6 @@ func TestOracleIssues(t *testing.T) {
 				"var _ *zerolog.Event\n\nfunc f(ctx context.Context, c0, c1, c2 bool) {\n%s}\n", pkg, oracleIssues[i].body)
 		},
 	})
-	if len(sources) != len(oracleIssues) {
-		t.Skipf("ZLC_ORACLE_PROGRAMS asks for %d programs, and this test has %d", len(sources), len(oracleIssues))
-	}
 	reported := oracleAnalyze(t, dir)
 	sites := oracleRun(t, dir)
 	for i, issue := range oracleIssues {

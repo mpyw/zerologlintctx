@@ -1867,7 +1867,7 @@ The runs are a sample of the paths, so the result has limits:
 
 Two more tests run programs on zerolog the same way:
 
-- `TestOracleIssues` (`oracle_issues_test.go`) has the small programs that issues about `Ctx` in place found. Each says whether a run loses the context, and zerolog and the analyzer must both agree.
+- `TestIssuesOnOracle` (`oracle_issues_test.go`) has the small programs that issues about `Ctx` in place found. Each says whether a run loses the context, and zerolog and the analyzer must both agree.
 - `TestModelRunsAgreeWithZerolog` (`model_runs_test.go`, build tags `leanmodel` and `oracle`) holds the runs of the Lean model to those of zerolog, on generated programs with `Ctx` in place and no loop.
 
 ### Test Organization
