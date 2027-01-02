@@ -163,6 +163,11 @@ var oracleIssues = []oracleIssue{
 	f.Ctx(context.Background())
 	e.Msg("x")
 `},
+	{"#467: a Ctx call on another event leaves the fresh one", true, oracleTwoPhis + `	g := log.Debug()
+	f.Ctx(context.Background())
+	g.Ctx(ctx)
+	e.Msg("x")
+`},
 	{"#442: a Ctx call on what Discard returns", true, `	e := log.Info()
 	d := e
 	if c0 {

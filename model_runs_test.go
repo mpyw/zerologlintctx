@@ -24,7 +24,7 @@ const oracleRunsPerCondition = 3
 // TestModelRunsAgreeWithZerolog runs the programs of
 // TestCtxInPlaceAgreesWithLean on zerolog and as the Lean model does, and
 // requires each terminator to log the context, or an event without it, on as
-// many runs of one as of the other. The run of the model takes the steps of
+// many runs of one as of the other, for each value of the conditions. The run of the model takes the steps of
 // Prog.step and Prog.gstep (Prog.runAs in proof/Main.lean), with each branch
 // taken as the conditions say, so it is one that inPlace_sound and
 // deferred_sound speak of. They ask for a program with no loop
@@ -62,7 +62,9 @@ func TestModelRunsAgreeWithZerolog(t *testing.T) {
 
 	counts := map[string]int{}
 	for i, answer := range leanmodel.Ask(t, requests) {
-		var runs [][2]int // for each terminator, with the context and without
+		// For each terminator and value of the conditions, with the context
+		// and without
+		var runs [][8][2]int
 		if err := json.Unmarshal(answer, &runs); err != nil {
 			t.Fatal(err)
 		}
@@ -73,11 +75,14 @@ func TestModelRunsAgreeWithZerolog(t *testing.T) {
 		counts["programs"]++
 		ir := results[i].ir
 		for k, run := range runs {
-			with, without := run[0]*oracleRunsPerCondition, run[1]*oracleRunsPerCondition
 			got := sites[fmt.Sprintf("p%04d:%d", i, ir.TermLines[k])]
-			if got.With != with || got.Without != without || got.Panic != 0 {
-				t.Errorf("program %d, line %d: zerolog logs with the context %d times, without it %d times and %d times in a panic, and the Lean model %d and %d\n%s",
-					i, ir.TermLines[k], got.With, got.Without, got.Panic, with, without, numberedProgram(results[i].source))
+			var with, without [8]int
+			for c, n := range run {
+				with[c], without[c] = n[0]*oracleRunsPerCondition, n[1]*oracleRunsPerCondition
+			}
+			if got.WithBy != with || got.WithoutBy != without || got.Panic != 0 {
+				t.Errorf("program %d, line %d: for each value of the conditions, zerolog logs with the context %v times and without it %v times, and %d times in a panic, and the Lean model %v and %v\n%s",
+					i, ir.TermLines[k], got.WithBy, got.WithoutBy, got.Panic, with, without, numberedProgram(results[i].source))
 			}
 			oracleCountRuns(counts, run, ir.TermDeferred[k])
 		}
@@ -85,7 +90,7 @@ func TestModelRunsAgreeWithZerolog(t *testing.T) {
 	t.Logf("counts: %v", counts)
 	// Each floor is about three quarters of what the programs have.
 	for name, floor := range map[string]int{
-		"programs": 218, "terminators": 650, "deferred": 190, "with and without": 35, "with only": 284, "without only": 184, "not on every run": 262,
+		"programs": 218, "terminators": 650, "logged": 503, "deferred": 190, "with and without": 35, "with only": 284, "without only": 184, "not on every run": 262,
 	} {
 		if counts[name] < floor {
 			t.Errorf("%s: %d, below its floor of %d", name, counts[name], floor)
@@ -93,9 +98,14 @@ func TestModelRunsAgreeWithZerolog(t *testing.T) {
 	}
 }
 
-// oracleCountRuns counts a terminator that logs run[0] times with the context
-// and run[1] times without it.
-func oracleCountRuns(counts map[string]int, run [2]int, deferred bool) {
+// oracleCountRuns counts a terminator by what it logs, with the context and
+// without it, for each value of the conditions.
+func oracleCountRuns(counts map[string]int, byConds [8][2]int, deferred bool) {
+	var run [2]int
+	for _, n := range byConds {
+		run[0] += n[0]
+		run[1] += n[1]
+	}
 	counts["terminators"]++
 	if deferred {
 		counts["deferred"]++
@@ -107,6 +117,9 @@ func oracleCountRuns(counts map[string]int, run [2]int, deferred bool) {
 		counts["with only"]++
 	case run[1] > 0:
 		counts["without only"]++
+	}
+	if run[0]+run[1] > 0 {
+		counts["logged"]++
 	}
 	// A nil event, or a run that does not get to the terminator
 	if run[0]+run[1] < 8 {

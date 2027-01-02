@@ -21,9 +21,9 @@ var traceOrderTerminator = regexp.MustCompile(`^(\t+)(?:defer )?(\S.*)\.(?:Msg\(
 // TestTraceOrderOfGeneratedPrograms holds the answer for each terminator of a
 // generated program to the answer when it is the only one: what the tracer
 // kept for the terminators before it must not change it. Two shapes mix
-// parts that the Lean model does not have together, so no proof says it of them:
-// two merges of the tracer still go through or (verdict.or), and whether a
-// loop can close a cycle through one is open (proof/INVARIANTS.md).
+// parts that the Lean model does not have together, so no proof says it of them.
+// No program gets to the two merges that go through or (verdict.or), so whether
+// a loop can close a cycle through one stays open (proof/INVARIANTS.md).
 // Each program has a loop and two terminators, since the answer can depend on
 // the order only through a cycle. Each floor is about three quarters of what
 // the programs have.

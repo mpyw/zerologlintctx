@@ -60,11 +60,14 @@ func literal that does more (see Not modeled below).
 `verdict.or`: a pointer parameter and a field or element address, both in
 `traceCommon`. The model has neither. Whether a loop can close a cycle
 through one is open, and `Sound.Prov.sound` holds if one does: it would
-cost a false positive, not a missed report. `TestTraceOrderOfGeneratedPrograms`
-looks for one: on generated programs that mix memory, func literals, closures
-and `Ctx` calls, the answer for each terminator must be the one it has alone.
-Its mutant is "a verdict kept for a frame is used once the frame is gone, on
-generated programs".
+cost a false positive, not a missed report. No test looks for one. The
+fixtures reach both calls, with a pointer picked from more than 16, and no
+generated program does.
+
+`TestTraceOrderOfGeneratedPrograms` holds the rest of the tracer to the same
+rule on generated programs that mix memory, func literals, closures and `Ctx`
+calls: the answer for each terminator is the one it has alone. Its mutant is "a
+verdict kept for a frame is used once the frame is gone, on generated programs".
 
 ## A silent terminator has context on every path (`Sound.lean`, `Value.lean`, `Prog.lean`, `Tracer.lean`, `Adequate.lean`, `Memory.lean`, `Silent.lean`)
 
@@ -666,9 +669,12 @@ the analyzer, and this holds its runs to zerolog.
 
 | Claim | Go check | Mutant |
 | --- | --- | --- |
-| For each value of the conditions, the run of `Prog.step` and `Prog.gstep` that takes each branch as they say gets to the terminators that zerolog's does, a deferred one at the return included, and logs the context at the same ones (`Prog.runAs`, `Main.lean`) | `TestModelRunsAgreeWithZerolog`, on the programs of `TestCtxInPlaceAgreesWithLean` with no loop | "a terminator of the model logs the value it reads, not the state of its event" |
+| For each value of the conditions, the run of `Prog.step` and `Prog.gstep` that takes each branch as they say logs at the terminators that zerolog's does, a deferred one at the return included, and with the context at the same ones (`Prog.runAs`, `Main.lean`) | `TestModelRunsAgreeWithZerolog`, on the programs of `TestCtxInPlaceAgreesWithLean` with no loop | "a terminator of the model logs the value it reads, not the state of its event" |
 
 * The test needs the tags `leanmodel` and `oracle` both.
+* About a fifth of the terminators (195 of 866) log on no run of either side: the
+  event is nil, or no run gets there. For those the test says only that the two
+  agree on that. A floor holds the number of those that log.
 * The runs of memory, closures and func literals, which `silent_sound` speaks
   of, have no such check. Nor do loops.
 * The model is more lenient than zerolog in one place. A `Ctx` call given a

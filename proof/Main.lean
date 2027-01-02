@@ -368,9 +368,10 @@ def call (j : Json) : Except String Json := do
         [("silent", toJson (p.silentDeferred t)), ("atPoint", toJson (p.silentAt t)), ("met", toJson ([] : List String))]
       else Json.mkObj [("silent", toJson (p.silentAt t)), ("met", toJson (p.inPlaceMet t))])
   | "runs" =>
-    -- for each terminator, on how many of the runs, one for each value of the
-    -- three conditions, it logs the context, and on how many an event without
-    -- it. Null for a program that `inPlace_sound` does not speak of
+    -- for each terminator, and each value of the three conditions, how many
+    -- times the run logs the context, and how many times an event without it.
+    -- Bit i of the index is condition i. Null for a program that
+    -- `inPlace_sound` does not speak of
     let p ← progOf j
     if !p.wfPlace then return .null
     let terms ← j.getObjValAs? (List Nat) "terms"
@@ -380,7 +381,7 @@ def call (j : Json) : Except String Json := do
     let logged ← (List.range 8).mapM fun c =>
       p.runAs branches terms deferred [c % 2 == 1, c / 2 % 2 == 1, c / 4 % 2 == 1] fuel
         (p.initSt [] []) Ghost.init [] []
-    return toJson (terms.map fun t => [logged.flatten.count (t, true), logged.flatten.count (t, false)])
+    return toJson (terms.map fun t => logged.map fun run => [run.count (t, true), run.count (t, false)])
   | "catalog" => return Json.arr (catalog.map entryJson).toArray
   | other => throw s!"unknown fn {other}"
 

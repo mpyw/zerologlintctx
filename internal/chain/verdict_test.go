@@ -139,8 +139,9 @@ func TestVerdictsOf(t *testing.T) {
 	}
 }
 
-// TestVerdictMergeLaws checks, on every list of up to five verdicts, what lets
-// a trace take the sources of a value in any order and any grouping.
+// TestVerdictMergeLaws checks, on every list of up to five verdicts, what all
+// and some give, and what lets a trace take the sources of a value in any order
+// and any grouping.
 func TestVerdictMergeLaws(t *testing.T) {
 	t.Parallel()
 	mirror := func(v verdict) verdict {
@@ -162,10 +163,19 @@ func TestVerdictMergeLaws(t *testing.T) {
 	if want := 1 + 3 + 9 + 27 + 81 + 243; len(lists) != want {
 		t.Fatalf("%d lists, want %d", len(lists), want)
 	}
-	for name, merge := range map[string]func(iter.Seq[verdict]) verdict{"all": all, "some": some} {
-		of := func(in ...verdict) verdict { return merge(slices.Values(in)) }
+	for name, law := range map[string]struct {
+		merge func(iter.Seq[verdict]) verdict
+		wins  verdict // what the merge gives for a list that has it
+	}{"all": {all, no}, "some": {some, yes}} {
+		of := func(in ...verdict) verdict { return law.merge(slices.Values(in)) }
 		for _, in := range lists {
 			want := of(in...)
+			if len(in) == 1 && want != in[0] {
+				t.Errorf("%s(%v) = %v, want %v, its only verdict", name, in, want, in[0])
+			}
+			if slices.Contains(in, law.wins) && want != law.wins {
+				t.Errorf("%s(%v) = %v, want %v, which it has", name, in, want, law.wins)
+			}
 			for i := range in {
 				if swapped := append(slices.Clone(in[i:]), in[:i]...); of(swapped...) != want {
 					t.Errorf("%s(%v) = %v, and %v in another order, %v", name, in, want, of(swapped...), swapped)
