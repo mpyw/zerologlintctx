@@ -1,0 +1,21 @@
+a terminator of the model logs the value it reads, not the state of its event
+
+A Ctx call in place then gives nothing to the event of another value.
+
+Check: go test -tags leanmodel,oracle -count=1 -run TestModelRunsAgreeWithZerolog .
+
+diff --git a/proof/Main.lean b/proof/Main.lean
+index 7e66e7b3ed55..0805e1817361 100644
+--- a/proof/Main.lean
++++ b/proof/Main.lean
+@@ -303,7 +303,9 @@
+   | 0, _, _, _, _ => throw "the run does not end"
+   | fuel + 1, s, g, ds, out => do
+     let some b := p.blocks[s.blk]? | throw s!"no block {s.blk}"
+-    let logs := fun (t : Nat) => ((p.termRecv t).bind g.logsCtx).map (t, ·)
++    let logs := fun (t : Nat) => ((p.termRecv t).bind fun r => match lookup s.log r with
++      | some (.bits v) => some (v.event || v.context || v.stored)
++      | _ => none).map (t, ·)
+     match b.instrs[s.idx]? with
+     | some x =>
+       let waits := deferred.contains x

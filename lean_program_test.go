@@ -70,15 +70,21 @@ func writeProgramPackages(t *testing.T, sources []string) (string, []string) {
 }
 
 // programResult is what one generated program came to.
+//
+//declscope:shared // the test of the model's runs reads the exported program
 type programResult struct {
-	source   string
-	ir       *exportedProgram
-	err      error
+	source string
+	ir     *exportedProgram
+	err    error
+	//declscope:private
 	reported map[int]bool // the lines the analyzer reports
-	verdicts []string     // of the terminators, by the Lean model
+	//declscope:private
+	verdicts []string // of the terminators, by the Lean model
 }
 
 // runPrograms runs the exporter and the analyzer on each source.
+//
+//declscope:shared // the test of the model's runs exports its programs by it
 func runPrograms(t *testing.T, sources []string) []*programResult {
 	t.Helper()
 	dir, names := writeProgramPackages(t, sources)
@@ -415,6 +421,8 @@ func requireProgramFloors(t *testing.T, shapes, floors map[string]int) {
 }
 
 // numberedProgram prefixes each line of src with its number.
+//
+//declscope:shared // the test of the model's runs prints a program by it
 func numberedProgram(src string) string {
 	lines := strings.Split(src, "\n")
 	for i := range lines {

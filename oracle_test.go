@@ -141,10 +141,12 @@ func oracleRunFile(pkg, src string) string {
 
 // oracleSite is what the runs logged at one terminator (rec.Site).
 type oracleSite struct {
-	With    int    `json:"with"`
-	Without int    `json:"without"`
-	Panic   int    `json:"panic"`
-	Lost    string `json:"lost"`
+	With      int    `json:"with"`
+	Without   int    `json:"without"`
+	WithBy    [8]int `json:"withBy"` // by the value of c0, c1 and c2, bits 0, 1 and 2
+	WithoutBy [8]int `json:"withoutBy"`
+	Panic     int    `json:"panic"`
+	Lost      string `json:"lost"`
 }
 
 // oracleEnv is the environment of each go command on the module of the

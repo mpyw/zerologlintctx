@@ -61,6 +61,10 @@ A theorem compares two definitions: what the analyzer does, and what the library
 
 The test checks the port against zerolog too: each entry's `file:line` and result type against the loaded package, and each exported method of `Event`, `Context` and `Logger` against the port, so a new method fails the test until its source is read. `internal/zerologapi/testdata/zerolog` pins the version, and Dependabot bumps it.
 
+## Keep one program out of Lean
+
+A theorem that one program is silent or reported, with a run beside it, says what a test says, and the test runs zerolog and not a model of it. Add the program to `TestIssuesOnOracle` (`oracle_issues_test.go`). A program belongs in Lean when it shows that a guard, or a hypothesis of a theorem, is needed.
+
 ## Scope each hypothesis to what the call reads
 
 A hypothesis over every value of the world holds for no real program, so the theorem applies to none. State it over what the call reads, then prove a witness: a concrete world that meets the hypotheses, passed through the theorem itself, so that the theorem's conclusion holds for it (`Cycle.loopWorld_yes` goes through `trace_eq_yes_iff`). A separate example that never calls the theorem doesn't show the hypotheses can be met.
@@ -89,6 +93,7 @@ A soundness theorem rests on two ports. Each port needs a differential test on g
 | The trace without its memo | `traceMemo` | `TestTraceMemoAgreesWithLean`, `internal/chain/lean_memo_test.go` |
 | The trace state | `traceState` | `TestTraceStateAgreesWithLean`, `internal/chain/lean_tracing_test.go` |
 | zerolog's effect on the context | `zerologapi.Classify`, on every function and method of zerolog | `TestLibraryModelAgreesWithLean`, `internal/zerologapi/lean_test.go` |
+| The runs of a program with `Ctx` in place (`Prog.step`, `Prog.gstep`) | zerolog, run on generated programs | `TestModelRunsAgreeWithZerolog`, `model_runs_test.go` (build tags `leanmodel` and `oracle`). Nothing holds the runs of memory and closures to zerolog |
 | The walk for `Ctx` in place | `eventCtxSetInPlace` | `TestCtxInPlaceAgreesWithLean`, `lean_inplace_test.go` |
 | The answer for a deferred terminator, at the returns | `ctxSetAfterDefer` | `TestCtxInPlaceAgreesWithLean`, `lean_inplace_test.go` |
 | The analyzer, `Classify` included | zerolog, run on generated programs | `TestOracle`, `oracle_test.go` (build tag `oracle`). It tests the Go code, not the port: the port is tied to zerolog by reading, by the `file:line` check, and by `TestLibraryModelAgreesWithLean` against `Classify` |

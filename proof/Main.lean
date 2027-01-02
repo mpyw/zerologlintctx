@@ -264,6 +264,70 @@ def ZerologLintCtx.Prog.inPlaceMet (p : Prog) (t : Nat) : List String :=
       (if inChain then ["fresh call in a chain with context"] else []) ++ met.eraseDups
   | _, _ => []
 
+/-- What a run does at the end of a block that leads to two: the exporter reads
+it from the `ssa.If` there, since `Prog` leaves the choice free. -/
+inductive Branch where
+  /-- The condition `k` that the function is given. -/
+  | cond (k : Nat)
+  /-- `v == nil`, or `v != nil` when `eq` is false. -/
+  | isNil (v : Nat) (eq : Bool)
+
+def branchOf (j : Json) : Except String (Option Branch) := do
+  match j.getObjVal? "branch" with
+  | .error _ => return none
+  | .ok b =>
+    match b.getObjValAs? Nat "nil" with
+    | .ok v => return some (.isNil v (← b.getObjValAs? Bool "eq"))
+    | .error _ => return some (.cond (← b.getObjValAs? Nat "cond"))
+
+/-- Whether a terminator on `r` logs the context of the run, or `none` for a nil
+event, which logs nothing. The state of an event (`Ghost.logged`) keeps the
+source `stored` past a `Ctx` call given a fresh context, which is the analyzer's
+policy (`Entry.results`) and not what zerolog does, so `stored` counts here only
+while no such call has run on the event. -/
+def ZerologLintCtx.Ghost.logsCtx (g : Ghost) (r : Nat) : Option Bool :=
+  match g.org r, g.logged r with
+  | some a, .bits s => some (s.event || s.context || (s.stored && g.clean a))
+  | _, _ => none
+
+/-- The run of `p` that takes each branch as the conditions `conds` say, from
+`s` and `g`, as a run of zerolog with those conditions does: what each
+terminator of `terms` that it gets to logs (`Ghost.logsCtx`). Those in
+`deferred` log at the end, and `ds` are the ones that wait. Each step is one of
+`Prog.step`, and the ghost is `Prog.gstep`'s, so the run is one that
+`inPlace_sound` and `deferred_sound` speak of (`GReach`). It fails when no step
+of `Prog.step` is the one to take. `fuel` is enough at the number of
+instructions and blocks, for a program with no loop. -/
+def ZerologLintCtx.Prog.runAs (p : Prog) (branches : List (Option Branch)) (terms deferred : List Nat)
+    (conds : List Bool) : Nat → St → Ghost → List Nat → List (Nat × Bool) → Except String (List (Nat × Bool))
+  | 0, _, _, _, _ => throw "the run does not end"
+  | fuel + 1, s, g, ds, out => do
+    let some b := p.blocks[s.blk]? | throw s!"no block {s.blk}"
+    let logs := fun (t : Nat) => ((p.termRecv t).bind g.logsCtx).map (t, ·)
+    match b.instrs[s.idx]? with
+    | some x =>
+      let waits := deferred.contains x
+      let out := if terms.contains x && !waits then out ++ (logs x).toList else out
+      let next := p.step s
+      -- The model lets an event of the global Logger hold anything. The
+      -- recorder's (testdata/oracle/rec) has no context.
+      let real := next.find? fun t => next.length == 1 || lookup t.log x == some (.bits Sources.empty)
+      let some t := real | throw s!"no step runs the instruction {x}"
+      p.runAs branches terms deferred conds fuel t (p.gstep s t g) (if waits then x :: ds else ds) out
+    | none =>
+      if b.succs.isEmpty then return out ++ ds.filterMap logs
+      let i ← match b.succs, (branches[s.blk]?).join with
+        | [_], _ => pure 0
+        | _, some (.cond k) =>
+          let some c := conds[k]? | throw s!"no condition {k}"
+          pure (if c then 0 else 1)
+        | _, some (.isNil v eq) =>
+          let some w := lookup s.log v | throw s!"a nil check of {v}, which has no value"
+          pure (if (w == .nil) == eq then 0 else 1)
+        | _, none => throw s!"the branch of block {s.blk} is not read"
+      let some t := (p.step s).find? fun t => b.succs[i]? == some t.blk | throw s!"no step takes the branch of block {s.blk}"
+      p.runAs branches terms deferred conds fuel t (p.gstep s t g) ds out
+
 def call (j : Json) : Except String Json := do
   let fn ← j.getObjValAs? String "fn"
   match fn with
@@ -303,6 +367,21 @@ def call (j : Json) : Except String Json := do
       if deferred.contains t then Json.mkObj
         [("silent", toJson (p.silentDeferred t)), ("atPoint", toJson (p.silentAt t)), ("met", toJson ([] : List String))]
       else Json.mkObj [("silent", toJson (p.silentAt t)), ("met", toJson (p.inPlaceMet t))])
+  | "runs" =>
+    -- for each terminator, and each value of the three conditions, how many
+    -- times the run logs the context, and how many times an event without it.
+    -- Bit i of the index is condition i. Null for a program that
+    -- `inPlace_sound` does not speak of
+    let p ← progOf j
+    if !p.wfPlace then return .null
+    let terms ← j.getObjValAs? (List Nat) "terms"
+    let deferred ← j.getObjValAs? (List Nat) "deferred"
+    let branches ← (← j.getObjValAs? (List Json) "blocks").mapM branchOf
+    let fuel := (p.blocks.map fun b => b.instrs.length + 1).sum + 1
+    let logged ← (List.range 8).mapM fun c =>
+      p.runAs branches terms deferred [c % 2 == 1, c / 2 % 2 == 1, c / 4 % 2 == 1] fuel
+        (p.initSt [] []) Ghost.init [] []
+    return toJson (terms.map fun t => logged.map fun run => [run.count (t, true), run.count (t, false)])
   | "catalog" => return Json.arr (catalog.map entryJson).toArray
   | other => throw s!"unknown fn {other}"
 

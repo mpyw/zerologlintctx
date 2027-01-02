@@ -1,9 +1,7 @@
 a Ctx call in place on another Phi of the same event does not count
 
 #448: a Ctx call on another Phi with the same root as the Phi the path
-carries runs on the same event. This is the rule before #448. The Lean
-model's own counts with that rule does not build: inPlace_samePhi_silent
-decides its program is silent.
+carries runs on the same event. This is the rule before #448.
 
 Check: go test -tags leanmodel -count=1 -run TestCtxInPlaceAgreesWithLean -rapid.shrinktime=1s -rapid.nofailfile .
 

@@ -1,0 +1,19 @@
+a neutral after a no makes some neutral
+
+The laws of the merge, on every short list.
+
+Check: go test -count=1 -run TestVerdictMergeLaws ./internal/chain
+
+diff --git a/internal/chain/verdict.go b/internal/chain/verdict.go
+index 08c990aa9d28..4a7d32def5e9 100644
+--- a/internal/chain/verdict.go
++++ b/internal/chain/verdict.go
+@@ -69,6 +69,8 @@
+ 			return yes
+ 		case no:
+ 			result = no
++		default:
++			result = neutral
+ 		}
+ 	}
+ 	return result

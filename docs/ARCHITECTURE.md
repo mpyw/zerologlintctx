@@ -1865,6 +1865,11 @@ The runs are a sample of the paths, so the result has limits:
 - A false report is a report where no run lost the context. Another input could lose it, so the count is an upper bound.
 - A terminator that no run logs, because its event is nil or its level is off on every path, says nothing about the analyzer.
 
+Two more tests run programs on zerolog the same way:
+
+- `TestIssuesOnOracle` (`oracle_issues_test.go`) has the small programs that issues about `Ctx` in place found. Each says whether a run loses the context, and zerolog and the analyzer must both agree.
+- `TestModelRunsAgreeWithZerolog` (`model_runs_test.go`, build tags `leanmodel` and `oracle`) holds the runs of the Lean model to those of zerolog, on generated programs with `Ctx` in place and no loop.
+
 ### Test Organization
 
 ```

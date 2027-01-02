@@ -29,6 +29,10 @@ type Site struct {
 	// that a panic ran. The analyzer checks a deferred call at the returns
 	// only (the known limitation "Panics").
 	Panic int `json:"panic"`
+	// WithBy and WithoutBy are With and Without for each value of the
+	// conditions: bit i of the index is Ci (Inputs).
+	WithBy    [8]int `json:"withBy"`
+	WithoutBy [8]int `json:"withoutBy"`
 	// Lost is the first input that logged without the context, not counting
 	// a panic.
 	Lost string `json:"lost,omitempty"`
@@ -38,6 +42,7 @@ var (
 	mu    sync.Mutex
 	sites = map[string]*Site{}
 	input string
+	conds int // the conditions of input, as an index of Site.WithBy
 )
 
 // Hook records each event at the terminator its message names.
@@ -56,10 +61,12 @@ func (Hook) Run(e *zerolog.Event, _ zerolog.Level, msg string) {
 	switch {
 	case with:
 		s.With++
+		s.WithBy[conds]++
 	case inPanic:
 		s.Panic++
 	default:
 		s.Without++
+		s.WithoutBy[conds]++
 		if s.Lost == "" {
 			s.Lost = input
 		}
@@ -105,6 +112,17 @@ type Input struct {
 	Loops      int
 	N, M       int
 	Q          int
+}
+
+// conds is the conditions as a number: bit i is Ci, as Inputs counts them.
+func (in Input) conds() int {
+	n := 0
+	for i, c := range []bool{in.C0, in.C1, in.C2} {
+		if c {
+			n |= 1 << i
+		}
+	}
+	return n
 }
 
 // Inputs is every Input with N, M and Q drawn from ns, ms and qs.
@@ -159,7 +177,7 @@ func Main(w io.Writer, programs []Program) error {
 				return err
 			}
 			mu.Lock()
-			input = string(b)
+			input, conds = string(b), in.conds()
 			mu.Unlock()
 			run(ctx, p.Run, in)
 			if err := wait(base); err != nil {
